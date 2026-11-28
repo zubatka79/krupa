@@ -52,6 +52,8 @@ class BtcL2Regime:
     d1_dir: int            # +1 (bullish) or -1 (bearish)
     atr1d_pct: float
     in_storm: bool         # True when strictly closed 1D ATR(14)% > storm_atr_pct (4.0%)
+    btc_1h_up: bool = False
+    bar_ts_1h: int = 0
 
     @property
     def allow_long(self) -> bool:
@@ -75,11 +77,42 @@ class BtcL2Regime:
         return f"⚪ НЕЙТРАЛ / СПИМ (4H={('UP' if self.v1_long else ('DN' if self.v1_short else 'FLAT'))}, 1D={('UP' if self.d1_dir == 1 else 'DN')}){storm_tag}"
 
 
+def evaluate_btc_1h_up(
+    df_btc_1h_raw: Optional[pd.DataFrame],
+    now_ms: int,
+) -> Tuple[bool, int]:
+    """
+    Evaluate strictly closed BTC 1H trend (Close_1h > EMA20_1h > EMA50_1h).
+    Zero lookahead: strips forming 1H candle (timestamp + H1_MS > now_ms).
+    Returns (False, 0) safely if 1H candles are absent or insufficient (< 51 closed bars).
+    """
+    if df_btc_1h_raw is None or df_btc_1h_raw.empty:
+        return False, 0
+
+    df1 = (
+        df_btc_1h_raw.drop_duplicates(subset=["timestamp"])
+        .sort_values("timestamp")
+        .reset_index(drop=True)
+    )
+    df1["timestamp"] = df1["timestamp"].astype(np.int64)
+    closed_1h = df1[(df1["timestamp"] + H1_MS) <= now_ms].reset_index(drop=True)
+    if len(closed_1h) < 51:
+        return False, 0
+
+    c1 = closed_1h["close"].to_numpy(float)
+    e20_1 = ema_arr(c1, 20)
+    e50_1 = ema_arr(c1, 50)
+    idx = len(c1) - 1
+    is_up = bool((c1[idx] > e20_1[idx]) and (e20_1[idx] > e50_1[idx]))
+    return is_up, int(closed_1h["timestamp"].iloc[idx])
+
+
 def evaluate_btc_l2_regime(
     df_btc_4h_raw: pd.DataFrame,
     now_ms: int,
     *,
     storm_atr_pct: float = 4.0,
+    df_btc_1h_raw: Optional[pd.DataFrame] = None,
 ) -> BtcL2Regime:
     """
     Evaluate strictly closed BTC 4H V1 + strictly closed previous UTC day 1D EMA20 & 1D ATR(14).
@@ -129,6 +162,15 @@ def evaluate_btc_l2_regime(
     cur_atr1d_pct = float(atr1d[id1])
     in_storm = bool(cur_atr1d_pct > storm_atr_pct)
 
+    btc_1h_up = False
+    bar_ts_1h = 0
+    if df_btc_1h_raw is not None:
+        try:
+            btc_1h_up, bar_ts_1h = evaluate_btc_1h_up(df_btc_1h_raw, now_ms)
+        except Exception as exc:
+            logger.warning("Failed evaluating BTC 1H trend (%s) — defaulting btc_1h_up=False.", exc)
+            btc_1h_up, bar_ts_1h = False, 0
+
     return BtcL2Regime(
         bar_ts_4h=int(closed_4h["timestamp"].iloc[i4]),
         close_4h=float(c4[i4]),
@@ -142,6 +184,8 @@ def evaluate_btc_l2_regime(
         d1_dir=d1_dir,
         atr1d_pct=round(cur_atr1d_pct, 2),
         in_storm=in_storm,
+        btc_1h_up=btc_1h_up,
+        bar_ts_1h=bar_ts_1h,
     )
 
 

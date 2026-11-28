@@ -45,6 +45,16 @@
     "storm_sl_pct": 5.0,
     "storm_tp_pct": 1.6
   },
+  "q4_idle_fill": {
+    "enabled": true,
+    "max_open_for_entry": 2,
+    "swing_bars": 12,
+    "wick_min": 0.35,
+    "atr_min_long": 0.10,
+    "atr_max_long": 0.36,
+    "atr_min_short": 0.20,
+    "atr_max_short": 0.48
+  },
   "macro_calendar_path": "config/macro_events_utc.json",
   "macro_pre_minutes": 60,
   "macro_post_minutes": 45,
@@ -64,6 +74,7 @@
     "n2_bbw15_max": 6.5,
     "n2_atr15_pct_max": 1.5,
     "n7_max_pay_funding_bps": 1.5,
+    "n7_enabled_long": true,
     "t4_min_4h_ema50_slope_pct": 0.15,
     "k7_require_candle_dir": true,
     "skip_utc_hours_long": [8, 9, 10, 11],
