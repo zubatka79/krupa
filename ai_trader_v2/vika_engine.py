@@ -25,6 +25,7 @@ DAY_MS = 24 * 60 * 60 * 1000
 
 DEFAULT_FUNDING_INTERVAL_HOURS: Dict[str, float] = {
     "ENAUSDT": 4.0,
+    "ONDOUSDT": 4.0,
     "PENGUUSDT": 4.0,
     "PUMPFUNUSDT": 4.0,
     "TAOUSDT": 4.0,
@@ -46,6 +47,7 @@ KEY_SHORT_NAMES: Dict[str, str] = {
     "S3_RSI7_OVERBOUGHT": "S3 (RSI7 OB)",
     "N1_EMA20_RECLAIM_S": "N1 (EMA20 Reclaim)",
     "N2_BB_SQZ_REJECT_S": "N2 (BB Sqz Reject)",
+    "Q4_QUIET_SWING_TRAP": "Q4 (Swing Trap)",
 }
 
 
@@ -79,6 +81,7 @@ class CoinEvaluation:
     block_reason: Optional[str] = None   # why raw_signal was blocked, if any
     funding_interval_hours: float = 8.0
     funding_bps_8h: float = 0.0
+    tier: int = 1
 
     @property
     def div4h_label(self) -> str:
@@ -336,6 +339,8 @@ def evaluate_coin(
     btc_allow_short: Optional[bool] = None,
     btc_allow_long: Optional[bool] = None,
     funding_interval_hours: Optional[float] = None,
+    q4_cfg: Optional[Dict[str, Any]] = None,
+    tier: int = 1,
 ) -> CoinEvaluation:
     """
     Evaluate the latest CLOSED 15m candle for `symbol` using its assigned VIKA key
@@ -415,9 +420,10 @@ def evaluate_coin(
     i = len(ts) - 1
     c_op, c_hi, c_lo, c_cl = op[i], hi[i], lo[i], cl[i]
     c_cl_p = cl[i - 1]
-    c_rng = max(c_hi - c_lo, 1e-12)
-    u_wick = (c_hi - max(c_op, c_cl)) / c_rng
-    l_wick = (min(c_op, c_cl) - c_lo) / c_rng
+    raw_span = c_hi - c_lo
+    c_rng = max(raw_span, 1e-12)
+    u_wick = ((c_hi - max(c_op, c_cl)) / raw_span) if raw_span > 1e-12 else 0.0
+    l_wick = ((min(c_op, c_cl) - c_lo) / raw_span) if raw_span > 1e-12 else 0.0
     c_rvol = float(rvol_arr[i])
     c_adx15 = float(adx15_arr[i])
     c_bbw15 = float(bbw15_arr[i])
@@ -528,6 +534,23 @@ def evaluate_coin(
             and (c_cl < bb_hi[i]) and (c_cl < mid_p1)
             and (c_cl < c_op) and ((-c_body_r) >= 0.35)
             and (c_rvol >= 1.05) and (rsi[i] > 42.0)
+        )
+    elif base_key == "Q4_QUIET_SWING_TRAP":
+        q4c = q4_cfg or filters_cfg.get("q4_idle_fill") or {}
+        q4_swing = max(1, int(q4c.get("swing_bars", 12)))
+        q4_wick = float(q4c.get("wick_min", 0.35))
+        q4_atr_min = float(q4c.get("atr_min_short", 0.20))
+        q4_atr_max = float(q4c.get("atr_max_short", 0.48))
+        hi_sw = pd.Series(hi).shift(1).rolling(q4_swing, min_periods=q4_swing).max().fillna(cl[0]).to_numpy(float)
+        sig_s = bool(
+            (i >= q4_swing)
+            and h1_dn
+            and h4_dn
+            and (q4_atr_min <= c_atr15_pct <= q4_atr_max)
+            and (c_hi > hi_sw[i])
+            and (c_cl < hi_sw[i])
+            and (u_wick >= q4_wick)
+            and (c_cl < c_op)
         )
     else:
         raise ValueError(f"Unsupported VIKA key: {key}")
@@ -663,4 +686,5 @@ def evaluate_coin(
         block_reason=block_reason,
         funding_interval_hours=eff_fi_hours,
         funding_bps_8h=round(fr_bps_8h, 2),
+        tier=int(tier),
     )

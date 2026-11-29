@@ -245,6 +245,11 @@ class VikaTelegramUI:
         dca_split = "30/70" if snap["in_storm"] else "35/65"
         res_icon = "🔴" if snap["reserve_pct"] >= 78.0 else ("🟡" if snap["reserve_pct"] >= 60.0 else "🟢")
 
+        q4_state = (
+            f"🟢 вкл (добор при ≤{self.executor.q4_max_open_for_entry} слотах)"
+            if self.executor.q4_idle_enabled
+            else "⚪ выкл"
+        )
         lines = [
             f"📊 <b>СТАТУС Vika Hybrid | Bybit {self.executor.mode.upper()}</b>",
             f"Состояние: <b>{run_state}</b> | Плечо: <code>{self.executor.leverage}x {self.executor.margin_mode}</code>",
@@ -256,6 +261,7 @@ class VikaTelegramUI:
             f"🏆 Итого: <b>{stats['pnl_usd']:+,.2f}$</b> | Сделок: <code>{stats['trades']}</code> (WR <code>{stats['wr']:.1f}%</code> | HardSL <code>{stats['sl']}</code> | BE <code>{stats['be']}</code>)",
             "",
             f"🧩 Слоты <b>5×12%</b>: 🟢L <b>{snap['open_long']}/{self.executor.max_same_dir}</b> | 🔴S <b>{snap['open_short']}/{self.executor.max_same_dir}</b> | Всего <b>{snap['open_total']}/{self.executor.max_open}</b>",
+            f"🎯 Добор Q4 (Swing Trap): {q4_state}",
             f"🛡 AntiSalvo: <code>≤{self.executor.max_entries_per_bar_l}L / ≤{self.executor.max_entries_per_bar_s}S за бар, ≤{self.executor.max_same_key}/ключ</code>",
             f"💼 Кап слота: <code>{cap_tag}</code> | {res_icon} Резерв Bybit: <b>{snap['reserve_pct']:.1f}% / {snap['limit_pct']:.0f}%</b> (<code>${snap['reserved_usd']:,.1f}</code>)",
             f"🪜 DCA ({dca_split}): <code>{snap['dca_pending']}</code> в стакане | <code>{snap['dca_filled']}</code> залито | BE <code>+1.0% → +0.30%</code> + отмена DCA",
@@ -288,6 +294,7 @@ class VikaTelegramUI:
             sym = p["symbol"]
             badge = "🟢 LONG" if p["side"] == "LONG" else "🔴 SHORT"
             k_short = KEY_SHORT_NAMES.get(p["key_name"], LONG_KEY_SHORT_NAMES.get(p["key_name"], p["key_name"]))
+            q4_tag = " [Добор]" if p["key_name"] == "Q4_QUIET_SWING_TRAP" else ""
             be_txt = "🛡 <b>BE +0.30% активен</b>" if p["be_active"] else f"⏳ BE при <code>{p['be_trigger_price']}</code>"
             storm_tag = " ⚡ШТОРМ" if p.get("in_storm") else ""
 
@@ -299,7 +306,7 @@ class VikaTelegramUI:
 
             res_m = float(p.get("reserved_margin_usd") or p["margin_usd"])
             lines.append(
-                f"\n<b>{sym}</b> {badge} <code>{p['leverage']}x</code>{storm_tag} | <code>{k_short}</code>\n"
+                f"\n<b>{sym}</b> {badge} <code>{p['leverage']}x</code>{storm_tag}{q4_tag} | <code>{k_short}</code>\n"
                 f"  Средняя: <code>{p['entry_price']}</code> | PnL: {upnl_txt}\n"
                 f"  TP: <code>{p['tp_price']}</code> | SL: <code>{p['sl_price']}</code> | {be_txt}\n"
                 f"  {_dca_status_badge(p)}\n"
@@ -431,8 +438,11 @@ class VikaTelegramUI:
             dt = datetime.fromtimestamp(int(r["closed_at"]) / 1000, tz=timezone.utc).strftime("%m-%d %H:%M")
             side_s = "L" if r["side"] == "LONG" else "S"
             dca_s = "+DCA" if r.get("dca_status") == "FILLED" else ""
+            kn = str(r.get("key_name") or "")
+            k_lbl = KEY_SHORT_NAMES.get(kn, LONG_KEY_SHORT_NAMES.get(kn, kn.split("_")[0] if kn else ""))
+            k_tag = f" {k_lbl}" if kn == "Q4_QUIET_SWING_TRAP" else ""
             lines.append(
-                f"{icon} <code>{dt}</code> <b>{r['symbol'][:-4]}</b>({side_s}{dca_s}) [{reason}] "
+                f"{icon} <code>{dt}</code> <b>{r['symbol'][:-4]}</b>({side_s}{dca_s}){k_tag} [{reason}] "
                 f"<b>{pnl:+,.2f}$ ({pct:+.1f}%)</b>"
             )
         return "\n".join(lines)
@@ -446,10 +456,11 @@ class VikaTelegramUI:
         ok_cnt = sum(1 for v in lev_status.values() if v.startswith("OK") or v.startswith("DRY_RUN"))
         ls_max_z = float(self.cfg.get("filters", {}).get("retail_ls_max_abs_z", 1.0))
 
+        q4_txt = f"вкл (при ≤{self.executor.q4_max_open_for_entry} слотах)" if self.executor.q4_idle_enabled else "выкл"
         lines = [
             f"🤖 <b>ЗАПУСК: Vika Hybrid (All-Thick-18)</b>",
             f"Биржа: <code>Bybit {self.executor.mode.upper()} | {self.executor.leverage}x {self.executor.margin_mode} ({ok_cnt}/{n_uniq})</code>",
-            f"Пул: <b>{self.n_long} LONG + {self.n_short} SHORT</b> | Retail L/S: <code>z &gt; +{ls_max_z:.1f}</code> (LONG), <code>z &lt; -{ls_max_z:.1f}</code> (SHORT)",
+            f"Пул: <b>{self.n_long} LONG + {self.n_short} SHORT</b> | Добор <code>Q4 (Swing Trap)</code>: <b>{q4_txt}</b> | Retail L/S: <code>z &gt; +{ls_max_z:.1f}</code> (LONG), <code>z &lt; -{ls_max_z:.1f}</code> (SHORT)",
             f"Риск: <b>5×12%</b> | Кап <code>${self.executor.max_margin_usd:,.0f}</code> (шторм <code>${self.executor.storm_max_margin_usd:,.0f}</code>) | Резерв <code>≤{self.executor.max_total_margin_pct*100:.0f}%</code>",
             f"DCA: <code>35/65 (-1.5% / SL -4% / TP +1.5%)</code> | Шторм: <code>30/70 (-2% / SL -5% / TP +1.6%)</code>",
             f"BE: <code>+1.0% → +0.30%</code> + авто-снятие DCA | AC 6ч &amp; Probation: <code>только Hard SL</code>",

@@ -55,6 +55,40 @@ import update_macro_calendar
 logger = logging.getLogger("vika.runner")
 
 
+def build_ordered_entry_candidates(
+    long_evals: Dict[str, Any],
+    short_evals: Dict[str, Any],
+    q4_evals: List[Any],
+    q4_enabled: bool,
+) -> List[Any]:
+    """
+    Order entry signals strictly by priority:
+      1) ALL passing Tier-1 core signals sorted by RVOL descending.
+      2) If q4_enabled, passing Tier-2 Q4 signals sorted by RVOL descending
+         (only for (symbol, side) without a Tier-1 trigger).
+    """
+    tier1: List[Any] = []
+    for ev in long_evals.values():
+        if ev.final_signal == "LONG":
+            tier1.append(ev)
+    for ev in short_evals.values():
+        if ev.final_signal == "SHORT":
+            tier1.append(ev)
+    tier1.sort(key=lambda e: float(e.rvol), reverse=True)
+
+    if not q4_enabled:
+        return tier1
+
+    tier1_pairs = {(str(e.symbol), str(e.final_signal)) for e in tier1}
+    tier2: List[Any] = []
+    for ev in q4_evals:
+        sig = str(ev.final_signal or "")
+        if sig in ("LONG", "SHORT") and (str(ev.symbol), sig) not in tier1_pairs:
+            tier2.append(ev)
+    tier2.sort(key=lambda e: float(e.rvol), reverse=True)
+    return tier1 + tier2
+
+
 def setup_logging(log_path: str) -> None:
     p = ROOT / log_path
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -125,6 +159,8 @@ class VikaRunner:
 
         self.long_coins: List[Dict[str, Any]] = list(cfg.get("long_coins", []))
         self.short_coins: List[Dict[str, Any]] = list(cfg.get("short_coins", cfg.get("coins", [])))
+        self.q4_cfg: Dict[str, Any] = dict(cfg.get("q4_idle_fill") or {})
+        self.q4_enabled: bool = bool(self.q4_cfg.get("enabled", False))
 
         cal_rel = str(cfg.get("macro_calendar_path", "config/macro_events_utc.json"))
         self.macro_cal_path = Path(cal_rel) if Path(cal_rel).is_absolute() else (ROOT / cal_rel)
@@ -161,7 +197,10 @@ class VikaRunner:
         self._evals_lock = threading.Lock()
         self._latest_long_evals: Dict[str, LongCoinEvaluation] = {}
         self._latest_short_evals: Dict[str, CoinEvaluation] = {}
+        self._latest_q4_candidates: List[Any] = []
         self._latest_btc_regime: Optional[BtcL2Regime] = None
+        self.last_btc_1h_fetch_ms: float = 0.0
+        self.last_scan_elapsed_sec: float = 0.0
         self._stop_evt = threading.Event()
         self.version = "unknown"
         self.run_state: Optional[RunState] = None
@@ -199,6 +238,10 @@ class VikaRunner:
     def get_btc_regime(self) -> Optional[BtcL2Regime]:
         with self._evals_lock:
             return self._latest_btc_regime
+
+    def get_latest_q4_candidates(self) -> List[Any]:
+        with self._evals_lock:
+            return list(self._latest_q4_candidates)
 
     def get_macro_status(self) -> MacroCalendarStatus:
         return self.macro_guard.evaluate()
@@ -278,9 +321,25 @@ class VikaRunner:
         t0 = time.monotonic()
         now_ms = int(time.time() * 1000)
 
-        # 1. BTC 4H V1 + strictly closed previous-UTC-day 1D EMA20 & 1D ATR(14)
+        # 1. BTC 4H V1 + strictly closed previous-UTC-day 1D EMA20 & 1D ATR(14) + optional BTC 1H (for Q4 LONG)
         df_btc_4h = fetch_recent_klines(self.client, "BTCUSDT", "240", limit=600)
-        btc_regime = evaluate_btc_l2_regime(df_btc_4h, now_ms, storm_atr_pct=self.storm_atr_thresh)
+        df_btc_1h: Optional[pd.DataFrame] = None
+        btc_1h_ok = False
+        t_b1h = time.monotonic()
+        try:
+            df_btc_1h = fetch_recent_klines(self.client, "BTCUSDT", "60", limit=120)
+            self.last_btc_1h_fetch_ms = round((time.monotonic() - t_b1h) * 1000.0, 1)
+            btc_1h_ok = not df_btc_1h.empty
+        except Exception as exc:
+            self.last_btc_1h_fetch_ms = round((time.monotonic() - t_b1h) * 1000.0, 1)
+            logger.warning("BTCUSDT 1H kline fetch failed (%s) — skipping Q4 LONG in this scan cycle.", exc)
+
+        btc_regime = evaluate_btc_l2_regime(
+            df_btc_4h,
+            now_ms,
+            storm_atr_pct=self.storm_atr_thresh,
+            df_btc_1h_raw=df_btc_1h,
+        )
         with self.executor._lock:
             self.executor.last_btc_regime = btc_regime
         btc_4h_compat = BtcRegimeState(
@@ -307,13 +366,20 @@ class VikaRunner:
             "max_coin_dist4h_ema50_pct": float(self.filters_cfg.get("max_coin_dist4h_ema50_pct", 10.0)),
             "min_atr15_pct": float(self.filters_cfg.get("min_atr15_pct_long", 0.10)),
             "max_atr15_pct": float(self.filters_cfg.get("max_atr15_pct_long", 1.80)),
+            "n7_enabled_long": bool(self.filters_cfg.get("n7_enabled_long", True)),
+            "n7_max_pay_funding_bps": float(self.filters_cfg.get("n7_max_pay_funding_bps", 1.5)),
+            "funding_interval_hours_map": self.filters_cfg.get("funding_interval_hours_map"),
+            "q4_idle_fill": self.q4_cfg,
         }
         short_filters = dict(self.filters_cfg)
         short_filters["allowed_directions"] = "only_short"
+        short_filters["q4_idle_fill"] = self.q4_cfg
         vika_long_filters = dict(self.filters_cfg)
         vika_long_filters["allowed_directions"] = "only_long"
+        vika_long_filters["q4_idle_fill"] = self.q4_cfg
 
-        def _eval_symbol(sym: str) -> Tuple[str, Optional[Any], Optional[CoinEvaluation]]:
+        def _eval_symbol(sym: str) -> Tuple[str, Optional[Any], Optional[CoinEvaluation], List[Any]]:
+            q4_list: List[Any] = []
             try:
                 df15 = fetch_recent_klines(self.client, sym, "15", limit=600)
                 df1h = fetch_recent_klines(self.client, sym, "60", limit=240)
@@ -345,6 +411,7 @@ class VikaRunner:
                             btc_allow_long=btc_regime.allow_long,
                             btc_allow_short=False,
                             funding_interval_hours=fi_hours,
+                            tier=1,
                         )
                     else:
                         ev_l = evaluate_long_coin(
@@ -359,6 +426,9 @@ class VikaRunner:
                             filters_cfg=long_filters,
                             retail_ls_z=ls_z,
                             btc_1d_up=(btc_regime.d1_dir == 1),
+                            btc_1h_up=btc_regime.btc_1h_up,
+                            funding_interval_hours=fi_hours,
+                            tier=1,
                         )
                 if sym in short_map:
                     ev_s = evaluate_coin(
@@ -374,29 +444,77 @@ class VikaRunner:
                         btc_allow_short=btc_regime.allow_short,
                         btc_allow_long=False,
                         funding_interval_hours=fi_hours,
+                        tier=1,
                     )
-                return sym, ev_l, ev_s
+                if self.q4_enabled:
+                    if sym in long_map and btc_1h_ok and (ev_l is None or ev_l.final_signal != "LONG"):
+                        ev_q4_l = evaluate_long_coin(
+                            symbol=sym,
+                            key="Q4_QUIET_SWING_TRAP",
+                            df15_raw=df15,
+                            df1h_raw=df1h,
+                            df4h_raw=df4h,
+                            btc_regime=btc_4h_compat,
+                            funding_rate=fr,
+                            now_ms=now_ms,
+                            filters_cfg=long_filters,
+                            retail_ls_z=ls_z,
+                            btc_1d_up=(btc_regime.d1_dir == 1),
+                            btc_1h_up=btc_regime.btc_1h_up,
+                            funding_interval_hours=fi_hours,
+                            q4_cfg=self.q4_cfg,
+                            tier=2,
+                        )
+                        q4_list.append(ev_q4_l)
+                    if sym in short_map and (ev_s is None or ev_s.final_signal != "SHORT"):
+                        ev_q4_s = evaluate_coin(
+                            symbol=sym,
+                            key="Q4_QUIET_SWING_TRAP",
+                            df15_raw=df15,
+                            df1h_raw=df1h,
+                            df4h_raw=df4h,
+                            funding_rate=fr,
+                            now_ms=now_ms,
+                            filters_cfg=short_filters,
+                            retail_ls_z=ls_z,
+                            btc_allow_short=btc_regime.allow_short,
+                            btc_allow_long=False,
+                            funding_interval_hours=fi_hours,
+                            q4_cfg=self.q4_cfg,
+                            tier=2,
+                        )
+                        q4_list.append(ev_q4_s)
+                return sym, ev_l, ev_s, q4_list
             except Exception as exc:
                 logger.error("Failed evaluating %s: %s", sym, exc)
-                return sym, None, None
+                return sym, None, None, q4_list
 
         long_evals: Dict[str, LongCoinEvaluation] = {}
         short_evals: Dict[str, CoinEvaluation] = {}
+        q4_evals: List[Any] = []
         with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
-            for sym, ev_l, ev_s in pool.map(_eval_symbol, unique_syms):
+            for sym, ev_l, ev_s, q4_items in pool.map(_eval_symbol, unique_syms):
                 if ev_l is not None:
                     long_evals[sym] = ev_l
                 if ev_s is not None:
                     short_evals[sym] = ev_s
+                if q4_items:
+                    q4_evals.extend(q4_items)
 
+        elapsed = time.monotonic() - t0
+        self.last_scan_elapsed_sec = round(elapsed, 2)
+        q4_pass = sum(1 for e in q4_evals if e.final_signal in ("LONG", "SHORT"))
         logger.info(
-            "Scanned Vika Hybrid pool (%dL / %dS, %d unique) in %.2fs | %s",
-            len(long_evals), len(short_evals), len(unique_syms), time.monotonic() - t0, btc_regime.mode_label,
+            "Scanned Vika Hybrid pool (%dL / %dS, %d unique, Q4=%s:%d/%d pass) in %.2fs (BTC 1H %.1fms) | %s",
+            len(long_evals), len(short_evals), len(unique_syms),
+            "ON" if self.q4_enabled else "OFF", q4_pass, len(q4_evals),
+            elapsed, self.last_btc_1h_fetch_ms, btc_regime.mode_label,
         )
         with self._evals_lock:
             self._latest_btc_regime = btc_regime
             self._latest_long_evals = long_evals
             self._latest_short_evals = short_evals
+            self._latest_q4_candidates = q4_evals
         return btc_regime, long_evals, short_evals
 
     # ------------------------------------------------------------------
@@ -447,9 +565,13 @@ class VikaRunner:
                     )
             print("=" * 124)
             ok_lev = sum(1 for v in lev_status.values() if v.startswith("OK") or v.startswith("DRY_RUN"))
+            q4_pass_cands = [e for e in self.get_latest_q4_candidates() if e.final_signal in ("LONG", "SHORT")]
             print(
                 f"Summary: instruments={len(specs)}/{n_total} | lev_15x={ok_lev}/{n_total} | "
-                f"LONG={len(long_evals)}/{len(self.long_coins)} | SHORT={len(short_evals)}/{len(self.short_coins)}"
+                f"LONG={len(long_evals)}/{len(self.long_coins)} | SHORT={len(short_evals)}/{len(self.short_coins)} | "
+                f"BTC_1H_UP={btc_regime.btc_1h_up} (fetch={self.last_btc_1h_fetch_ms:.1f}ms) | "
+                f"Q4_IDLE={'ON' if self.q4_enabled else 'OFF'}(<={self.executor.q4_max_open_for_entry}, pass={len(q4_pass_cands)}) | "
+                f"scan={self.last_scan_elapsed_sec:.2f}s"
             )
             return 0 if (all_ok and ok_lev == n_total) else 1
         finally:
@@ -525,15 +647,13 @@ class VikaRunner:
                     for sym, (bts, cpx) in price_by_sym.items():
                         self.executor.check_breakeven_on_closed_bar(sym, bts, cpx)
 
-                    # 2. Rank passing LONG + SHORT candidates by RVOL descending
-                    candidates: List[Any] = []
-                    for ev in long_evals.values():
-                        if ev.final_signal == "LONG":
-                            candidates.append(ev)
-                    for ev in short_evals.values():
-                        if ev.final_signal == "SHORT":
-                            candidates.append(ev)
-                    candidates.sort(key=lambda e: float(e.rvol), reverse=True)
+                    # 2. Rank passing Tier-1 core signals FIRST, then Tier-2 Q4 signals (each sorted by RVOL descending)
+                    candidates = build_ordered_entry_candidates(
+                        long_evals,
+                        short_evals,
+                        self.get_latest_q4_candidates(),
+                        self.q4_enabled,
+                    )
 
                     for ev in candidates:
                         try:

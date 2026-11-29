@@ -24,6 +24,14 @@ H1_MS = 60 * 60 * 1000
 H4_MS = 4 * 60 * 60 * 1000
 DAY_MS = 24 * 60 * 60 * 1000
 
+DEFAULT_FUNDING_INTERVAL_HOURS: Dict[str, float] = {
+    "ENAUSDT": 4.0,
+    "ONDOUSDT": 4.0,
+    "PENGUUSDT": 4.0,
+    "PUMPFUNUSDT": 4.0,
+    "TAOUSDT": 4.0,
+}
+
 LONG_KEY_SHORT_NAMES: Dict[str, str] = {
     "T1_BB_BOUNCE": "T1 (BB Dip)",
     "T2_KELTNER_PULLBACK": "T2 (Keltner)",
@@ -46,6 +54,7 @@ LONG_KEY_SHORT_NAMES: Dict[str, str] = {
     "K6_VWAP_RECLAIM_L": "K6L (VWAP Reclaim)",
     "K7_SFP_LIQ_SWEEP_L": "K7L (SFP Sweep)",
     "K8_SUPERTREND_BO_L": "K8L (Supertrend BO)",
+    "Q4_QUIET_SWING_TRAP": "Q4 (Swing Trap)",
 }
 
 
@@ -98,6 +107,10 @@ class LongCoinEvaluation:
     retail_ls_available: bool = False
     retail_ls_blocked: bool = False
     btc_1d_up: bool = True
+    btc_1h_up: bool = False
+    funding_interval_hours: float = 8.0
+    funding_bps_8h: float = 0.0
+    tier: int = 1
 
     @property
     def div4h_label(self) -> str:
@@ -109,7 +122,10 @@ class LongCoinEvaluation:
 
     @property
     def funding_label(self) -> str:
-        return f"{self.funding_bps:+.2f} bps"
+        s = f"{self.funding_bps:+.2f} bps"
+        if self.n7_blocked_long:
+            return f"{s} (блок LONG)"
+        return s
 
 
 # ---------------------------------------------------------------------------
@@ -228,6 +244,10 @@ def evaluate_long_coin(
     *,
     retail_ls_z: Optional[float] = None,
     btc_1d_up: Optional[bool] = None,
+    btc_1h_up: Optional[bool] = None,
+    funding_interval_hours: Optional[float] = None,
+    q4_cfg: Optional[Dict[str, Any]] = None,
+    tier: int = 1,
 ) -> LongCoinEvaluation:
     """Evaluate a single coin strictly on the latest CLOSED 15m/1H/4H candles."""
     fcfg = filters_cfg or {}
@@ -236,6 +256,11 @@ def evaluate_long_coin(
     max_dist4h = float(fcfg.get("max_coin_dist4h_ema50_pct", 10.0))
     min_atr = float(fcfg.get("min_atr15_pct", 0.10))
     max_atr = float(fcfg.get("max_atr15_pct", 1.80))
+    q4c = q4_cfg or fcfg.get("q4_idle_fill") or {}
+    q4_swing = max(1, int(q4c.get("swing_bars", 12)))
+    q4_wick = float(q4c.get("wick_min", 0.35))
+    q4_atr_min = float(q4c.get("atr_min_long", 0.10))
+    q4_atr_max = float(q4c.get("atr_max_long", 0.36))
 
     df15 = strip_forming_bars(df15_raw, M15_MS, now_ms)
     df1h = strip_forming_bars(df1h_raw, H1_MS, now_ms)
@@ -288,9 +313,10 @@ def evaluate_long_coin(
     lo16 = pd.Series(lo).shift(1).rolling(16, min_periods=16).min().fillna(cl[0]).to_numpy(float)
     hi20 = pd.Series(hi).shift(1).rolling(20, min_periods=20).max().fillna(cl[0]).to_numpy(float)
 
-    rng = max(hi[idx] - lo[idx], 1e-12)
-    body_ratio = (cl[idx] - op[idx]) / rng
-    l_wick = (min(op[idx], cl[idx]) - lo[idx]) / rng
+    raw_span = hi[idx] - lo[idx]
+    rng = max(raw_span, 1e-12)
+    body_ratio = ((cl[idx] - op[idx]) / raw_span) if raw_span > 1e-12 else 0.0
+    l_wick = ((min(op[idx], cl[idx]) - lo[idx]) / raw_span) if raw_span > 1e-12 else 0.0
     mid_p1 = 0.5 * (op[idx - 1] + cl[idx - 1])
     green = cl[idx] > op[idx]
     red_p1 = cl[idx - 1] < op[idx - 1]
@@ -345,6 +371,22 @@ def evaluate_long_coin(
             and (cl[idx] > bb_lo[idx]) and (cl[idx] > mid_p1)
             and green and (body_ratio >= 0.35) and (rvol[idx] >= 1.05) and (r14[idx] < 58.0)
         )
+    elif key == "Q4_QUIET_SWING_TRAP":
+        lo_sw = (
+            lo12
+            if q4_swing == 12
+            else pd.Series(lo).shift(1).rolling(q4_swing, min_periods=q4_swing).min().fillna(cl[0]).to_numpy(float)
+        )
+        fired = bool(
+            (idx >= q4_swing)
+            and h1_up
+            and h4_up
+            and (q4_atr_min <= atr_pct[idx] <= q4_atr_max)
+            and (lo[idx] < lo_sw[idx])
+            and (cl[idx] > lo_sw[idx])
+            and (l_wick >= q4_wick)
+            and green
+        )
     else:
         raise ValueError(f"Unknown VIKA_LONG_V1 key: {key}")
 
@@ -359,12 +401,33 @@ def evaluate_long_coin(
     ls_blocked = False
     d1_lock_on = bool(fcfg.get("btc_1d_ema20_lock", False))
     d1_ok = True if btc_1d_up is None else bool(btc_1d_up)
+    b1h_ok = bool(btc_1h_up)
+
+    # Filter 8h-N7: Funding Rate crowding normalized to 8h equivalent (symmetric with SHORTs)
+    eff_fi_hours = (
+        float(funding_interval_hours)
+        if (funding_interval_hours is not None and float(funding_interval_hours) > 0)
+        else float(
+            (fcfg.get("funding_interval_hours_map") or {}).get(
+                symbol, DEFAULT_FUNDING_INTERVAL_HOURS.get(symbol, 8.0)
+            )
+        )
+    )
+    if eff_fi_hours <= 0:
+        eff_fi_hours = 8.0
+    fr_bps = float(funding_rate) * 10000.0
+    fr_bps_8h = fr_bps * (8.0 / eff_fi_hours)
+    n7_on = bool(fcfg.get("n7_enabled_long", True))
+    max_pay_bps = float(fcfg.get("n7_max_pay_funding_bps", 1.5))
+    n7_blocked_long = bool(n7_on and (round(fr_bps_8h, 6) >= max_pay_bps))
 
     if raw_sig == "LONG":
         if btc_switch_on and (not btc_regime.is_4h_up):
             reasons.append("BTC_4H_DOWN")
         if d1_lock_on and (not d1_ok):
             reasons.append("BTC_1D_BELOW_EMA20")
+        if key == "Q4_QUIET_SWING_TRAP" and (not b1h_ok):
+            reasons.append("BTC_1H_NOT_UP")
         if ls_enabled and ls_avail and ls_z_val > ls_max_z:
             ls_blocked = True
             reasons.append(f"RETAIL_LS_z={ls_z_val:+.2f}")
@@ -372,6 +435,8 @@ def evaluate_long_coin(
             reasons.append(f"UTC_{utc_hour:02d}_CHOP")
         if max_dist4h > 0 and dist4h_pct >= max_dist4h:
             reasons.append(f"4H_STRETCH_{dist4h_pct:+.1f}%")
+        if n7_blocked_long:
+            reasons.append(f"N7_FUNDING_{fr_bps_8h:+.2f}bps>=+{max_pay_bps:g}")
         if reasons:
             final_sig = None
 
@@ -389,11 +454,16 @@ def evaluate_long_coin(
         btc_4h_up=btc_regime.is_4h_up,
         utc_hour=utc_hour,
         funding_rate=float(funding_rate),
-        funding_bps=round(float(funding_rate) * 10000.0, 2),
+        funding_bps=round(fr_bps, 2),
+        n7_blocked_long=n7_blocked_long,
         retail_ls_z=round(ls_z_val, 3),
         retail_ls_available=ls_avail,
         retail_ls_blocked=ls_blocked,
         btc_1d_up=d1_ok,
+        btc_1h_up=b1h_ok,
+        funding_interval_hours=eff_fi_hours,
+        funding_bps_8h=round(fr_bps_8h, 2),
+        tier=int(tier),
         raw_signal=raw_sig,
         final_signal=final_sig,
         block_reason=", ".join(reasons) if reasons else None,

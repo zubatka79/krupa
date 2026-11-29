@@ -25,10 +25,21 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from ai_trader_v2.journal import VikaJournal
 from ai_trader_v2.l2_market_data import BtcL2Regime
 from ai_trader_v2.macro_calendar import MacroCalendarGuard, MacroCalendarStatus
-from ai_trader_v2.vika_engine import CoinEvaluation, M15_MS
+from ai_trader_v2.vika_engine import CoinEvaluation, KEY_SHORT_NAMES, M15_MS
+from ai_trader_v2_long.long_engine import LONG_KEY_SHORT_NAMES
 from bot.bybit_client import BybitClient, InstrumentSpec, fmt_num, round_step_down, round_tick
 
 logger = logging.getLogger("vika.executor")
+
+
+def format_key_badge(key_name: str, max_open_idle: int = 2) -> str:
+    """Format readable key name + key code for Telegram alerts without raw HTML brackets."""
+    short = KEY_SHORT_NAMES.get(key_name, LONG_KEY_SHORT_NAMES.get(key_name, key_name))
+    if key_name == "Q4_QUIET_SWING_TRAP":
+        return f"<b>{short}</b> [Добор ≤{max_open_idle}] (<code>{key_name}</code>)"
+    if short != key_name:
+        return f"<b>{short}</b> (<code>{key_name}</code>)"
+    return f"<code>{key_name}</code>"
 
 
 def _is_entry_limit_order(order: Dict[str, Any]) -> bool:
@@ -110,6 +121,9 @@ class VikaExecutor:
         self.max_total_margin_pct = float(cfg.get("max_total_margin_pct", 85.0)) / 100.0
         self.margin_fee_reserve_mult = float(cfg.get("margin_fee_reserve_mult", 1.01))
         self.daily_loss_limit_pct = float(cfg.get("daily_loss_limit_pct", 6.0))
+        q4_cfg = cfg.get("q4_idle_fill") or {}
+        self.q4_idle_enabled = bool(q4_cfg.get("enabled", False))
+        self.q4_max_open_for_entry = int(q4_cfg.get("max_open_for_entry", 2))
 
         self.cooldown_bars_long = int(cfg.get("cooldown_bars_long", 3))
         self.cooldown_bars_short = int(cfg.get("cooldown_bars_short", cfg.get("cooldown_bars_after_close", 4)))
@@ -665,6 +679,11 @@ class VikaExecutor:
             if side not in ("LONG", "SHORT"):
                 return None
 
+            is_q4_tier2 = (int(getattr(ev, "tier", 1)) >= 2) or (str(ev.key) == "Q4_QUIET_SWING_TRAP")
+            if is_q4_tier2 and not self.q4_idle_enabled:
+                logger.info("Skip %s %s: Q4 idle-fill disabled (q4_idle_fill.enabled=false)", sym, side)
+                return None
+
             if side == "LONG" and self.allowed_directions not in ("long_short", "only_long"):
                 return None
             if side == "SHORT" and self.allowed_directions not in ("long_short", "only_short"):
@@ -717,6 +736,12 @@ class VikaExecutor:
                 return None
 
             active = self.journal.get_active_positions()
+            if is_q4_tier2 and len(active) > self.q4_max_open_for_entry:
+                logger.info(
+                    "Skip %s %s [Q4 Tier-2]: active positions %d > max_open_for_entry %d",
+                    sym, side, len(active), self.q4_max_open_for_entry,
+                )
+                return None
             if any(p["symbol"] == sym for p in active):
                 logger.info("Skip %s %s: symbol already active", sym, side)
                 return None
@@ -938,7 +963,7 @@ class VikaExecutor:
             ls_txt = f"{getattr(ev, 'retail_ls_z', 0.0):+.2f}" if getattr(ev, "retail_ls_available", False) else "n/a"
             msg = (
                 f"🚀 <b>ВХОД Vika Hybrid{mode_tag}{storm_tag} | {sym} {badge}</b>\n"
-                f"Ключ: <code>{ev.key}</code> | {side}: <b>{same_dir_cnt + 1}/{self.max_same_dir}</b> | Всего: <b>{len(active) + 1}/{self.max_open}</b>\n"
+                f"Ключ: {format_key_badge(str(ev.key), self.q4_max_open_for_entry)} | {side}: <b>{same_dir_cnt + 1}/{self.max_same_dir}</b> | Всего: <b>{len(active) + 1}/{self.max_open}</b>\n"
                 f"1-я нога ({int(round(leg1_frac*100))}% Market): <code>{entry_price}</code> (qty <code>{fill_qty}</code>)\n"
                 f"{dca_line}\n"
                 f"TP (Maker): <code>{tp_price}</code> (+{tp_pct*100:.1f}%) | SL (атом.): <code>{sl_price}</code> (-{sl_pct*100:.1f}%)\n"
@@ -1352,7 +1377,7 @@ class VikaExecutor:
         dca_lbl = " (2-я нога залита)" if pos.get("dca_status") in ("FILLED", "PARTIAL_FILLED") else ""
         msg = (
             f"{icon} <b>ЗАКРЫТИЕ ({reason}) | {sym} {badge}{dca_lbl}</b>\n"
-            f"Ключ: <code>{pos['key_name']}</code>\n"
+            f"Ключ: {format_key_badge(str(pos['key_name']), self.q4_max_open_for_entry)}\n"
             f"Вход: <code>{pos['entry_price']}</code> → Выход: <code>{exit_px}</code>\n"
             f"Результат: <b>{pnl_usd:+,.2f} USDT ({pnl_pct:+.2f}% к марже)</b>\n"
             f"Баланс: <code>${ds['current_equity']:,.2f}</code> | День: <code>{ds['daily_pnl_usd']:+,.2f} ({ds['daily_pnl_pct']:+.2f}%)</code>"
