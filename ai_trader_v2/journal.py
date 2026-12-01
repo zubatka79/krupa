@@ -119,6 +119,24 @@ class VikaJournal:
     def set_paused(self, paused: bool) -> None:
         self.set_kv("paused", "1" if paused else "0")
 
+    def get_deposit_pct_mode(self) -> int:
+        v = self.get_kv("deposit_pct_mode", "100")
+        return 50 if str(v) == "50" else 100
+
+    def set_deposit_pct_mode(self, mode: int) -> int:
+        val = 50 if int(mode) == 50 else 100
+        self.set_kv("deposit_pct_mode", str(val))
+        return val
+
+    def get_dca_auto_mode(self) -> str:
+        v = str(self.get_kv("dca_auto_mode", "AUTO") or "AUTO").upper()
+        return "MANUAL" if v == "MANUAL" else "AUTO"
+
+    def set_dca_auto_mode(self, mode: str) -> str:
+        val = "MANUAL" if str(mode).upper() in ("MANUAL", "OFF", "0") else "AUTO"
+        self.set_kv("dca_auto_mode", val)
+        return val
+
     def get_cooldown_until_ms(self, symbol: str, side: Optional[str] = None) -> int:
         if side:
             v = self.get_kv(f"cd_{symbol}_{side.upper()}", "")
@@ -294,6 +312,11 @@ class VikaJournal:
                 "SELECT * FROM positions WHERE status IN ('PENDING_OPEN', 'PENDING', 'OPEN') ORDER BY id ASC"
             ).fetchall()
             return [dict(r) for r in rows]
+
+    def get_position_by_id(self, pos_id: int) -> Optional[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM positions WHERE id = ?", (int(pos_id),)).fetchone()
+            return dict(row) if row else None
 
     def get_pending_open_positions(self) -> List[Dict[str, Any]]:
         with self._lock, self._connect() as conn:

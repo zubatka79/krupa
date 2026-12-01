@@ -112,7 +112,7 @@ class VikaExecutor:
 
         self.margin_pct = float(cfg.get("margin_pct_per_trade", 12.0)) / 100.0
         self.max_margin_usd = float(cfg.get("max_margin_usd", 5000.0))
-        self.storm_max_margin_usd = float(cfg.get("storm_max_margin_usd", 2500.0))
+        self.storm_max_margin_usd = float(cfg.get("storm_max_margin_usd", 5000.0))
         self.max_open = int(cfg.get("max_open_positions", 7))
         self.max_same_dir = int(cfg.get("max_same_direction", 5))
         self.max_same_key = int(cfg.get("max_same_key", 2))
@@ -121,6 +121,7 @@ class VikaExecutor:
         self.max_total_margin_pct = float(cfg.get("max_total_margin_pct", 85.0)) / 100.0
         self.margin_fee_reserve_mult = float(cfg.get("margin_fee_reserve_mult", 1.01))
         self.daily_loss_limit_pct = float(cfg.get("daily_loss_limit_pct", 6.0))
+        self.entry_confirm_grace_ms = int(cfg.get("entry_confirm_grace_ms", 30000))
         q4_cfg = cfg.get("q4_idle_fill") or {}
         self.q4_idle_enabled = bool(q4_cfg.get("enabled", False))
         self.q4_max_open_for_entry = int(q4_cfg.get("max_open_for_entry", 2))
@@ -144,7 +145,7 @@ class VikaExecutor:
         self.be_trigger_pct = float(dca_cfg.get("be_trigger_pct", 1.0)) / 100.0
         self.be_lock_pct = float(dca_cfg.get("be_lock_pct", 0.30)) / 100.0
 
-        self.storm_size_mult = float(dca_cfg.get("storm_size_mult", 0.50))
+        self.storm_size_mult = float(dca_cfg.get("storm_size_mult", 1.0))
         self.storm_leg1_pct = float(dca_cfg.get("storm_leg1_pct", 30.0)) / 100.0
         self.storm_step_pct = float(dca_cfg.get("storm_step_pct", 2.0)) / 100.0
         self.storm_sl_pct = float(dca_cfg.get("storm_sl_pct", 5.0)) / 100.0
@@ -165,6 +166,7 @@ class VikaExecutor:
         self._last_margin_warn_ts: float = 0.0
         self._last_news_notified_iso: str = ""
         self._last_horizon_warn_ts: float = 0.0
+        self._last_closed_pnl_debug: Dict[int, Any] = {}
 
     # ------------------------------------------------------------------
     # Startup Setup: Instruments, Isolated 15x Leverage, Stale Check
@@ -404,13 +406,20 @@ class VikaExecutor:
                         sym, side, pos["id"], fill_qty, dca_status, dca_oid,
                     )
                 else:
+                    age_ms = now_ms - int(pos.get("opened_at") or 0)
+                    if age_ms < self.entry_confirm_grace_ms:
+                        logger.info(
+                            "PENDING_OPEN %s %s id=%s within entry_confirm_grace_ms (%d < %d ms); waiting.",
+                            sym, side, pos["id"], age_ms, self.entry_confirm_grace_ms,
+                        )
+                        continue
                     for o in ex_ord_list:
                         if str(o.get("symbol", "")) == sym and o.get("orderId"):
                             try:
                                 self.client.cancel_order(sym, str(o["orderId"]))
                             except Exception as exc:
                                 logger.warning("Recovery cancel order failed for %s: %s", sym, exc)
-                    self._reconcile_missing_position(pos, now_ms)
+                    self._reconcile_missing_position(pos, now_ms, trigger_source="recover_pending_open")
 
     def cleanup_stale_entry_orders(self) -> List[str]:
         """On startup, cancel ONLY untracked stale Limit orders (>45m); preserve active L2_news DCA limits!"""
@@ -560,7 +569,7 @@ class VikaExecutor:
             daily_pnl_usd = eq - start_eq
             daily_pnl_pct = (daily_pnl_usd / start_eq * 100.0) if start_eq > 0 else 0.0
 
-            if (not ds["halted"]) and daily_pnl_pct <= -self.daily_loss_limit_pct:
+            if self.daily_loss_limit_pct > 0 and (not ds["halted"]) and daily_pnl_pct <= -self.daily_loss_limit_pct:
                 self.journal.mark_daily_halted(notified=True)
                 ds["halted"] = True
                 msg = (
@@ -763,9 +772,11 @@ class VikaExecutor:
                 return None
 
             in_storm = bool(regime.in_storm) if regime is not None else False
-            s_mult = self.storm_size_mult if in_storm else 1.0
-            eff_cap = self.storm_max_margin_usd if in_storm else self.max_margin_usd
-            full_margin = min(wb * self.margin_pct * s_mult, eff_cap)
+            s_mult = 1.0
+            eff_cap = self.max_margin_usd
+            dep_mode = self.journal.get_deposit_pct_mode()
+            dep_mult = dep_mode / 100.0
+            full_margin = min(wb * self.margin_pct * s_mult * dep_mult, eff_cap)
             if full_margin < 10.0:
                 return None
 
@@ -792,6 +803,8 @@ class VikaExecutor:
             spec = self.specs[sym]
             ref_price = round_tick(float(ev.close_price), spec.tick_size)
 
+            dca_auto_mode = self.journal.get_dca_auto_mode()
+            auto_dca = self.dca_enabled and (dca_auto_mode == "AUTO")
             if self.dca_enabled:
                 leg1_frac = self.storm_leg1_pct if in_storm else self.dca_leg1_pct
                 dca_step = self.storm_step_pct if in_storm else self.dca_step_pct
@@ -818,7 +831,7 @@ class VikaExecutor:
 
             # 0. Persist PENDING_OPEN draft to SQLite BEFORE sending market entry order (crash/restart atomic guard)
             dca_qty_plan = 0.0
-            if self.dca_enabled and m2 >= 5.0 and dca_px > 0:
+            if auto_dca and m2 >= 5.0 and dca_px > 0:
                 cand_dq = round_step_down((m2 * self.leverage) / dca_px, spec.qty_step)
                 if cand_dq >= spec.min_order_qty and (cand_dq * dca_px) >= max(spec.min_notional, 5.0):
                     dca_qty_plan = cand_dq
@@ -831,6 +844,8 @@ class VikaExecutor:
                 "funding_bps": float(getattr(ev, "funding_bps", 0.0)),
                 "in_storm": in_storm,
                 "dca_step_pct": round(dca_step * 100.0, 2),
+                "deposit_pct_mode": dep_mode,
+                "dca_auto_mode": dca_auto_mode,
             }
             pos_id = self.journal.add_position(
                 symbol=sym,
@@ -879,22 +894,35 @@ class VikaExecutor:
 
             self.journal.set_last_signal_bar_ts(sym, int(ev.bar_ts), side)
 
-            # 2. Confirm actual Leg-1 fill price & qty from exchange
-            if not self.dry_run and self.client.has_credentials:
-                for _ in range(3):
-                    time.sleep(0.35)
+            # 2. Confirm actual Leg-1 fill price & qty from exchange (6 x 0.5s = 3.0s)
+            confirmed = self.dry_run or (not self.client.has_credentials)
+            if not confirmed:
+                for _ in range(6):
+                    time.sleep(0.5)
                     try:
                         ex_p = self.client.get_positions(sym)
-                        if ex_p:
+                        if ex_p and float(ex_p[0].get("size") or 0.0) > 0:
                             avg_p = float(ex_p[0].get("avgPrice") or 0.0)
                             ex_sz = float(ex_p[0].get("size") or 0.0)
                             if avg_p > 0:
                                 entry_price = avg_p
                             if ex_sz > 0:
                                 fill_qty = ex_sz
+                            confirmed = True
                             break
                     except Exception as exc:
                         logger.warning("Post-market fill lookup retry for %s: %s", sym, exc)
+
+            if not confirmed:
+                self._bar_entry_counts[bar_key] = used_bar + 1
+                if len(self._bar_entry_counts) > 32:
+                    for old_k in sorted(self._bar_entry_counts.keys())[:-16]:
+                        self._bar_entry_counts.pop(old_k, None)
+                logger.warning(
+                    "Leg-1 position %s %s (id=%s, orderId=%s) not confirmed on Bybit after 3.0s; keeping in PENDING_OPEN for recover_pending_open_positions.",
+                    sym, side, pos_id, mkt_oid,
+                )
+                return pos_id
 
             tp_price, actual_sl, be_trig_px, be_lock_px, dca_px = self._calc_levels_for(
                 sym, side, entry_price, in_storm=in_storm, tp_pct=tp_pct
@@ -910,13 +938,13 @@ class VikaExecutor:
             if self.tp_order_type == "Limit":
                 self._place_limit_tp(sym, side, fill_qty, tp_price)
 
-            # 4. Place resting Leg-2 Limit GTC DCA order (65% normal / 70% storm)
+            # 4. Place resting Leg-2 Limit GTC DCA order (only when dca_auto_mode == AUTO)
             dca_oid = ""
             dca_qty = 0.0
             dca_status = "NONE"
             actual_m1 = round(fill_qty * entry_price / self.leverage, 2)
             reserved_total = actual_m1
-            if self.dca_enabled and m2 >= 5.0 and dca_px > 0:
+            if auto_dca and m2 >= 5.0 and dca_px > 0:
                 dca_qty = round_step_down((m2 * self.leverage) / dca_px, spec.qty_step)
                 if dca_qty >= spec.min_order_qty and (dca_qty * dca_px) >= max(spec.min_notional, 5.0):
                     try:
@@ -1066,6 +1094,19 @@ class VikaExecutor:
         # Replace Leg-1 Limit Maker TP with full-size Limit Maker TP at recalculated avgPrice
         self._replace_limit_tp_for_qty(sym, side, new_qty, new_tp, ex_ord_list)
 
+        # Preserve server-side SL at original Leg-1 level (recalculate only TP and BE)
+        orig_sl = float(pos.get("sl_price") or 0.0)
+        if orig_sl > 0 and (not self.dry_run) and self.client.has_credentials:
+            spec = self.specs.get(sym)
+            tick = spec.tick_size if spec else 1e-6
+            ex_sl = float(ep_ex.get("stopLoss") or 0.0)
+            if ex_sl <= 0 or abs(ex_sl - orig_sl) >= tick:
+                try:
+                    self.client.set_trading_stop(sym, orig_sl)
+                    logger.info("Preserved original Leg-1 server SL for %s @ %s after DCA fill", sym, orig_sl)
+                except Exception as exc:
+                    logger.warning("Failed preserving original Leg-1 SL %s for %s: %s", orig_sl, sym, exc)
+
         self.journal.update_dca_filled(
             pos["id"],
             new_entry_price=new_ep,
@@ -1178,13 +1219,34 @@ class VikaExecutor:
                 has_dca_ord = bool(dca_oid and dca_oid in ex_ord_map)
 
                 if not has_pos:
+                    # 2 retry checks of get_positions(sym) to guard against Bybit API eventual consistency
+                    for _ in range(2):
+                        time.sleep(0.3)
+                        try:
+                            retry_pos = self.client.get_positions(sym)
+                            if retry_pos and float(retry_pos[0].get("size") or 0.0) > 0:
+                                ex_pos_map[sym] = retry_pos[0]
+                                self.last_exchange_positions[sym] = retry_pos[0]
+                                has_pos = True
+                                break
+                        except Exception as exc:
+                            logger.warning("sync_with_exchange retry get_positions(%s) failed: %s", sym, exc)
+
+                if not has_pos:
+                    age_ms = now_ms - int(pos.get("opened_at") or 0)
+                    if age_ms < self.entry_confirm_grace_ms:
+                        logger.info(
+                            "Position %s %s id=%s missing from get_positions within grace window (%d < %d ms); skipping cancel/reconcile.",
+                            sym, pos["side"], pos["id"], age_ms, self.entry_confirm_grace_ms,
+                        )
+                        continue
                     if has_dca_ord:
                         try:
                             self.client.cancel_order(sym, dca_oid)
                         except Exception as exc:
                             logger.warning("Failed cancelling leftover DCA limit for closed %s: %s", sym, exc)
                     self._cancel_existing_limit_tps(sym, pos["side"], ex_ord_list)
-                    self._reconcile_missing_position(pos, now_ms)
+                    self._reconcile_missing_position(pos, now_ms, trigger_source="sync_with_exchange")
                     continue
 
                 ep_ex = ex_pos_map[sym]
@@ -1268,14 +1330,17 @@ class VikaExecutor:
     def _fetch_position_closed_pnl(self, pos: Dict[str, Any]) -> Tuple[bool, float, float]:
         """Sum ALL partial closedPnl records belonging to this position (weighted avg exit price)."""
         sym = pos["symbol"]
+        pos_id = int(pos["id"])
         opened_at = int(pos["opened_at"])
         fallback_px = float(pos["entry_price"])
         if self.dry_run or not self.client.has_credentials:
+            self._last_closed_pnl_debug[pos_id] = {"dry_run": True, "records": []}
             return False, 0.0, fallback_px
         try:
             closed_list = self.client.get_closed_pnl(sym, start_ms=max(0, opened_at - 60_000), limit=50)
         except Exception as exc:
             logger.warning("get_closed_pnl failed for %s: %s", sym, exc)
+            self._last_closed_pnl_debug[pos_id] = {"error": str(exc)}
             return False, 0.0, fallback_px
 
         last_closed_ms = self.journal.get_last_closed_at_ms(sym)
@@ -1291,6 +1356,13 @@ class VikaExecutor:
             upd = int(item.get("updatedTime") or item.get("createdTime") or 0)
             if upd >= cutoff_ms:
                 matched.append(item)
+
+        self._last_closed_pnl_debug[pos_id] = {
+            "cutoff_ms": cutoff_ms,
+            "raw_count": len(closed_list),
+            "matched_count": len(matched),
+            "matched": matched[:5],
+        }
 
         if not matched:
             return False, 0.0, fallback_px
@@ -1315,20 +1387,30 @@ class VikaExecutor:
             exit_px = fallback_px
         return True, total_pnl, exit_px
 
-    def _reconcile_missing_position(self, pos: Dict[str, Any], now_ms: int) -> None:
+    def _reconcile_missing_position(
+        self, pos: Dict[str, Any], now_ms: int, *, trigger_source: str = "sync_with_exchange"
+    ) -> None:
         sym = pos["symbol"]
         pos_id = pos["id"]
         side = pos["side"]
         found_closed, pnl_usd, exit_px = self._fetch_position_closed_pnl(pos)
+        closed_pnl_debug = self._last_closed_pnl_debug.pop(int(pos_id), None)
 
         if pos["status"] in ("PENDING", "PENDING_OPEN") and not found_closed:
+            logger.info(
+                "CLOSE_EVENT source=%s id=%s symbol=%s side=%s reason=CANCELLED_EXTERNAL entry=%s exit=%s pnl=%.4f found_closed=%s hard_sl=False closed_pnl_resp=%s",
+                trigger_source, pos_id, sym, side, pos["entry_price"], exit_px, pnl_usd, found_closed, closed_pnl_debug,
+            )
             self.journal.mark_cancelled(pos_id, "CANCELLED_EXTERNAL")
             return
 
         # STRICT L2_news SEPARATION (Step 16/17): BE exits NEVER trigger AC 6h or Coin Probation!
         is_be_active = bool(pos.get("be_active"))
         is_hard_sl = False
-        if is_be_active:
+        if (not found_closed) and abs(float(pnl_usd)) < 1e-12:
+            reason = "SYNC_MISSING"
+            is_hard_sl = False
+        elif is_be_active:
             dist_be = abs(exit_px - float(pos["be_lock_price"]))
             dist_tp = abs(exit_px - float(pos["tp_price"]))
             reason = "TP" if (pnl_usd > 0 and dist_tp < dist_be) else "BE"
@@ -1337,6 +1419,11 @@ class VikaExecutor:
         else:
             reason = "HARD_SL"
             is_hard_sl = True
+
+        logger.info(
+            "CLOSE_EVENT source=%s id=%s symbol=%s side=%s reason=%s entry=%s exit=%s pnl=%.4f found_closed=%s hard_sl=%s closed_pnl_resp=%s",
+            trigger_source, pos_id, sym, side, reason, pos["entry_price"], exit_px, pnl_usd, found_closed, is_hard_sl, closed_pnl_debug,
+        )
 
         margin = max(float(pos["margin_usd"]), 1.0)
         pnl_pct = pnl_usd / margin * 100.0
@@ -1370,9 +1457,11 @@ class VikaExecutor:
                 pause_note += f" | Probation {sym}: <code>{sl_cnt}/{self.probation_sl_count}</code> Hard SL за {self.probation_window_days}д"
         elif reason == "BE":
             pause_note = "\n🛡 <i>Выход по BE +0.30%: AC 6ч и Probation НЕ затронуты.</i>"
+        elif reason == "SYNC_MISSING":
+            pause_note = "\n⚠️ <i>Позиция не найдена на бирже и в closedPnl (SYNC_MISSING): AC 6ч и Probation НЕ затронуты.</i>"
 
         ds = self.check_daily_stop()
-        icon = "❌" if is_hard_sl else ("🛡" if reason == "BE" else "✅")
+        icon = "❌" if is_hard_sl else ("⚠️" if reason == "SYNC_MISSING" else ("🛡" if reason == "BE" else "✅"))
         badge = "🟢 LONG" if side == "LONG" else "🔴 SHORT"
         dca_lbl = " (2-я нога залита)" if pos.get("dca_status") in ("FILLED", "PARTIAL_FILLED") else ""
         msg = (
@@ -1568,6 +1657,139 @@ class VikaExecutor:
                 logger.info("Moved %s %s SL to BE +0.30%% (%s), dca_cancelled=%s", sym, pos["side"], lock_px, dca_cancelled)
                 self.notify(msg)
             return moved_any
+
+    # ------------------------------------------------------------------
+    # Manual Leg-2 DCA Market Trigger (preserves original Leg-1 SL)
+    # ------------------------------------------------------------------
+    def trigger_manual_dca(self, pos_id: int) -> Tuple[bool, str]:
+        with self._lock:
+            pos = self.journal.get_position_by_id(pos_id)
+            if not pos or pos["status"] != "OPEN":
+                return False, "❌ Позиция не найдена или уже закрыта."
+            sym = pos["symbol"]
+            side = pos["side"]
+            if pos.get("dca_status") == "FILLED":
+                return False, f"ℹ️ Позиция {sym} уже имеет залитое 2-е колено."
+            if pos.get("be_active"):
+                return False, f"⚠️ Позиция {sym} уже в BE (+0.30%), добор отклонён."
+
+            spec = self.specs.get(sym)
+            qty_step = spec.qty_step if spec and spec.qty_step > 0 else 0.001
+            tick = spec.tick_size if spec and spec.tick_size > 0 else 1e-6
+
+            # Cancel pending resting DCA limit order if one exists
+            dca_oid = str(pos.get("dca_order_id") or "")
+            if pos.get("dca_status") == "PENDING" and dca_oid and (not self.dry_run) and self.client.has_credentials:
+                try:
+                    self.client.cancel_order(sym, dca_oid)
+                except Exception as exc:
+                    logger.warning("Failed cancelling pending DCA order %s before manual DCA for %s: %s", dca_oid, sym, exc)
+
+            # Determine quantity for Leg-2 market add
+            planned_dca_qty = float(pos.get("dca_qty") or 0.0)
+            filled_dca_qty = float(pos.get("dca_filled_qty") or 0.0)
+            add_qty = max(0.0, planned_dca_qty - filled_dca_qty)
+            if add_qty <= 0:
+                in_storm = bool(pos.get("in_storm"))
+                leg1_frac = self.storm_leg1_pct if in_storm else self.dca_leg1_pct
+                leg1_margin = float(pos.get("margin_usd") or 0.0)
+                m2 = leg1_margin * ((1.0 - leg1_frac) / max(leg1_frac, 0.05))
+                cur_px = 0.0
+                if sym in self.last_exchange_positions:
+                    cur_px = float(self.last_exchange_positions[sym].get("markPrice") or 0.0)
+                if cur_px <= 0:
+                    cur_px = float(pos["entry_price"])
+                add_qty = round_step_down((m2 * self.leverage) / max(cur_px, 1e-9), qty_step)
+            else:
+                add_qty = round_step_down(add_qty, qty_step)
+
+            min_qty = spec.min_order_qty if spec else 0.0
+            if add_qty <= 0 or (min_qty > 0 and add_qty < min_qty):
+                return False, f"⚠️ Расчётный объём 2-го колена для {sym} ({add_qty}) меньше минимального лота."
+
+            orig_sl = float(pos.get("sl_price") or 0.0)
+            if self.dry_run or not self.client.has_credentials:
+                cur_px = float(
+                    self.last_exchange_positions.get(sym, {}).get("markPrice")
+                    or pos["entry_price"]
+                )
+                prev_qty = float(pos["qty"])
+                prev_ep = float(pos["entry_price"])
+                new_qty = prev_qty + add_qty
+                new_ep = round_tick(((prev_qty * prev_ep) + (add_qty * cur_px)) / max(new_qty, 1e-9), tick)
+                ep_ex = {"avgPrice": new_ep, "size": new_qty, "stopLoss": orig_sl}
+                ex_ords: List[Dict[str, Any]] = []
+            else:
+                priv = self.client._require_private()
+                bybit_side = "Buy" if side == "LONG" else "Sell"
+                try:
+                    resp = priv.place_order(
+                        category="linear",
+                        symbol=sym,
+                        side=bybit_side,
+                        orderType="Market",
+                        qty=fmt_num(add_qty),
+                        timeInForce="IOC",
+                        reduceOnly=False,
+                    )
+                except Exception as exc:
+                    logger.error("Manual DCA Market order failed for %s: %s", sym, exc)
+                    return False, f"❌ Ошибка ордера 2-го колена {sym}: {exc}"
+                if resp.get("retCode") != 0:
+                    return False, f"❌ Ошибка Bybit при доборе {sym}: {resp.get('retMsg', resp)}"
+
+                time.sleep(0.5)
+                ep_ex = {}
+                ex_ords = []
+                try:
+                    ex_p = self.client.get_positions(sym)
+                    if ex_p:
+                        ep_ex = ex_p[0]
+                    ex_ords = self.client.get_open_orders(sym)
+                except Exception as exc:
+                    logger.warning("Post-manual-DCA exchange lookup warning for %s: %s", sym, exc)
+                if not ep_ex:
+                    ep_ex = {"avgPrice": pos["entry_price"], "size": float(pos["qty"]) + add_qty}
+
+            new_ep, new_qty, new_margin, new_tp, new_be_trig, new_be_lock = self._compute_dca_targets(pos, ep_ex)
+            self._replace_limit_tp_for_qty(sym, side, new_qty, new_tp, ex_ords)
+
+            # Preserve original server-side SL from Leg 1
+            if orig_sl > 0 and (not self.dry_run) and self.client.has_credentials:
+                ex_sl = float(ep_ex.get("stopLoss") or 0.0)
+                if ex_sl <= 0 or abs(ex_sl - orig_sl) >= tick:
+                    try:
+                        self.client.set_trading_stop(sym, orig_sl)
+                    except Exception as exc:
+                        logger.warning("Failed preserving original Leg-1 SL %s after manual DCA for %s: %s", orig_sl, sym, exc)
+
+            tot_dca_filled = filled_dca_qty + add_qty
+            self.journal.update_dca_filled(
+                pos_id,
+                new_entry_price=new_ep,
+                new_qty=new_qty,
+                new_margin_usd=new_margin,
+                new_tp_price=new_tp,
+                new_be_trigger_price=new_be_trig,
+                new_be_lock_price=new_be_lock,
+                dca_status="FILLED",
+                dca_filled_qty=tot_dca_filled,
+            )
+
+            badge = "🟢 LONG" if side == "LONG" else "🔴 SHORT"
+            tp_pct = float(pos.get("tp_pct") or 1.5)
+            msg = (
+                f"🪜 <b>РУЧНОЙ ДОБОР 2-ГО КОЛЕНА | {sym} {badge}</b>\n"
+                f"Докуплено: <code>+{add_qty}</code> | Полный объём: <code>{new_qty}</code>\n"
+                f"Новая средняя: <code>{new_ep}</code> | TP (Maker): <code>{new_tp}</code> (+{tp_pct:.1f}%)\n"
+                f"SL сохранён (1-я нога): <code>{orig_sl}</code> | Новый BE: <code>{new_be_trig} → {new_be_lock}</code>"
+            )
+            logger.info(
+                "Manual Leg-2 DCA executed for %s %s id=%s: add=%s avg=%s qty=%s tp=%s sl_kept=%s",
+                sym, side, pos_id, add_qty, new_ep, new_qty, new_tp, orig_sl,
+            )
+            self.notify(msg)
+            return True, f"✅ Добор 2-го колена {sym}: avg={new_ep}, TP={new_tp}, SL={orig_sl}"
 
     # ------------------------------------------------------------------
     # Panic Close All

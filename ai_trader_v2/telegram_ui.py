@@ -210,6 +210,68 @@ class VikaTelegramUI:
         except Exception:
             pass
 
+    def edit_message_text(
+        self,
+        chat_id: str,
+        message_id: int,
+        text: str,
+        reply_markup: Optional[Dict[str, Any]] = None,
+        parse_mode: str = "HTML",
+    ) -> bool:
+        if not self.enabled:
+            logger.info("[TG DISABLED EDIT] %s", text.replace("\n", " | "))
+            return False
+        payload: Dict[str, Any] = {
+            "chat_id": str(chat_id),
+            "message_id": int(message_id),
+            "text": text[:4090],
+            "parse_mode": parse_mode,
+            "disable_web_page_preview": True,
+        }
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
+        try:
+            with self._send_lock:
+                r = self._send_session.post(f"{self.api_base}/editMessageText", json=payload, timeout=15)
+            data = r.json()
+            if not data.get("ok"):
+                logger.warning("Telegram editMessageText failed (chat=%s msg=%s): %s", chat_id, message_id, data)
+                return False
+            return True
+        except Exception as exc:
+            logger.warning("Telegram editMessageText exception (chat=%s msg=%s): %s", chat_id, message_id, exc)
+            return False
+
+    def _status_inline_keyboard(self) -> Dict[str, Any]:
+        dep_mode = self.journal.get_deposit_pct_mode()
+        dca_mode = self.journal.get_dca_auto_mode()
+        dep_txt = f"💼 Депозит: {dep_mode}%"
+        dca_txt = "🪜 2-е колено: АВТО" if dca_mode == "AUTO" else "🪜 2-е колено: РУЧНОЕ (ВЫКЛ)"
+        return {
+            "inline_keyboard": [
+                [{"text": dep_txt, "callback_data": "toggle_deposit_pct"}],
+                [{"text": dca_txt, "callback_data": "toggle_dca_auto"}],
+            ]
+        }
+
+    def _positions_inline_keyboard(self) -> Optional[Dict[str, Any]]:
+        active = self.journal.get_active_positions()
+        rows: List[List[Dict[str, str]]] = []
+        for p in active:
+            if p.get("status") != "OPEN":
+                continue
+            if p.get("dca_status") == "FILLED" or p.get("be_active"):
+                continue
+            sym_short = str(p["symbol"]).replace("USDT", "")
+            side_icon = "🟢" if p["side"] == "LONG" else "🔴"
+            rows.append([
+                {
+                    "text": f"➕ Добор 2-го колена: {side_icon} {sym_short} ({p['side']})",
+                    "callback_data": f"manual_dca:{p['id']}",
+                }
+            ])
+        return {"inline_keyboard": rows} if rows else None
+
     # ------------------------------------------------------------------
     # L2_news View Formatters
     # ------------------------------------------------------------------
@@ -241,7 +303,11 @@ class VikaTelegramUI:
         probs = self.journal.get_all_active_probations(now_ms)
         prob_txt = ", ".join(s.replace("USDT", "") for s, _ in probs) if probs else "нет"
 
-        cap_tag = f"${snap['effective_cap_usd']:,.0f}" + (" ⚡ШТОРМ" if snap["in_storm"] else " (шторм $2,500)")
+        dep_mode = self.journal.get_deposit_pct_mode()
+        dca_mode = self.journal.get_dca_auto_mode()
+        dca_mode_lbl = "АВТО" if dca_mode == "AUTO" else "РУЧНОЕ (ВЫКЛ)"
+        limit_lbl = f"-{self.executor.daily_loss_limit_pct:.0f}%" if self.executor.daily_loss_limit_pct > 0 else "выкл"
+        cap_tag = f"${snap['effective_cap_usd']:,.0f}" + (" ⚡ШТОРМ" if snap["in_storm"] else "")
         dca_split = "30/70" if snap["in_storm"] else "35/65"
         res_icon = "🔴" if snap["reserve_pct"] >= 78.0 else ("🟡" if snap["reserve_pct"] >= 60.0 else "🟢")
 
@@ -257,14 +323,14 @@ class VikaTelegramUI:
             f"Макроокно [-60m..+45m]: {macro_line}",
             "",
             f"💰 Баланс: <b>${ds['current_equity']:,.2f}</b> (uPnL: <code>{snap['unr_open']:+,.2f}$</code>)",
-            f"📅 День (UTC): <b>{ds['daily_pnl_usd']:+,.2f}$ ({ds['daily_pnl_pct']:+.2f}%)</b> | Лимит: <code>-{self.executor.daily_loss_limit_pct:.0f}%</code>",
+            f"📅 День (UTC): <b>{ds['daily_pnl_usd']:+,.2f}$ ({ds['daily_pnl_pct']:+.2f}%)</b> | Лимит: <code>{limit_lbl}</code>",
             f"🏆 Итого: <b>{stats['pnl_usd']:+,.2f}$</b> | Сделок: <code>{stats['trades']}</code> (WR <code>{stats['wr']:.1f}%</code> | HardSL <code>{stats['sl']}</code> | BE <code>{stats['be']}</code>)",
             "",
-            f"🧩 Слоты <b>5×12%</b>: 🟢L <b>{snap['open_long']}/{self.executor.max_same_dir}</b> | 🔴S <b>{snap['open_short']}/{self.executor.max_same_dir}</b> | Всего <b>{snap['open_total']}/{self.executor.max_open}</b>",
+            f"🧩 Слоты <b>5×12%</b> (Депозит: <b>{dep_mode}%</b>): 🟢L <b>{snap['open_long']}/{self.executor.max_same_dir}</b> | 🔴S <b>{snap['open_short']}/{self.executor.max_same_dir}</b> | Всего <b>{snap['open_total']}/{self.executor.max_open}</b>",
             f"🎯 Добор Q4 (Swing Trap): {q4_state}",
             f"🛡 AntiSalvo: <code>≤{self.executor.max_entries_per_bar_l}L / ≤{self.executor.max_entries_per_bar_s}S за бар, ≤{self.executor.max_same_key}/ключ</code>",
             f"💼 Кап слота: <code>{cap_tag}</code> | {res_icon} Резерв Bybit: <b>{snap['reserve_pct']:.1f}% / {snap['limit_pct']:.0f}%</b> (<code>${snap['reserved_usd']:,.1f}</code>)",
-            f"🪜 DCA ({dca_split}): <code>{snap['dca_pending']}</code> в стакане | <code>{snap['dca_filled']}</code> залито | BE <code>+1.0% → +0.30%</code> + отмена DCA",
+            f"🪜 DCA ({dca_split}, <b>{dca_mode_lbl}</b>): <code>{snap['dca_pending']}</code> в стакане | <code>{snap['dca_filled']}</code> залито | BE <code>+1.0% → +0.30%</code> + отмена DCA",
             "",
             f"🧊 Паузы (только Hard SL):",
             f"  • AC {self.executor.ac_pause_hours}ч LONG: {ac_l}",
@@ -526,19 +592,64 @@ class VikaTelegramUI:
     def _handle_update(self, upd: Dict[str, Any]) -> None:
         if "callback_query" in upd:
             cq = upd["callback_query"]
-            chat = cq.get("message", {}).get("chat", {}) or {}
+            cq_msg = cq.get("message", {}) or {}
+            chat = cq_msg.get("chat", {}) or {}
             user = cq.get("from", {}) or {}
             if not self.is_authorized(chat, user):
                 return
             cid = str(chat.get("id", ""))
+            msg_id = int(cq_msg.get("message_id") or 0)
             cdata = cq.get("data", "")
-            self._answer_callback(cq["id"])
             if cdata == "panic_confirm":
+                self._answer_callback(cq["id"])
                 self.send_message(self.executor.panic_close_all(), chat_id=cid)
             elif cdata == "panic_cancel":
+                self._answer_callback(cq["id"])
                 self.send_message("❌ Panic Close отменён. Vika Hybrid продолжает работу.", chat_id=cid)
+            elif cdata == "toggle_deposit_pct":
+                cur_dep = self.journal.get_deposit_pct_mode()
+                new_dep = self.journal.set_deposit_pct_mode(50 if cur_dep == 100 else 100)
+                self._answer_callback(cq["id"], f"💼 Депозит: {new_dep}%")
+                kb = self._status_inline_keyboard()
+                txt = self.format_status()
+                if msg_id > 0:
+                    self.edit_message_text(cid, msg_id, txt, reply_markup=kb)
+                else:
+                    self.send_message(txt, reply_markup=kb, chat_id=cid)
+            elif cdata == "toggle_dca_auto":
+                cur_dca = self.journal.get_dca_auto_mode()
+                new_dca = self.journal.set_dca_auto_mode("MANUAL" if cur_dca == "AUTO" else "AUTO")
+                lbl = "АВТО" if new_dca == "AUTO" else "РУЧНОЕ (ВЫКЛ)"
+                self._answer_callback(cq["id"], f"🪜 2-е колено: {lbl}")
+                kb = self._status_inline_keyboard()
+                txt = self.format_status()
+                if msg_id > 0:
+                    self.edit_message_text(cid, msg_id, txt, reply_markup=kb)
+                else:
+                    self.send_message(txt, reply_markup=kb, chat_id=cid)
+            elif cdata.startswith("manual_dca:"):
+                try:
+                    pos_id = int(cdata.split(":", 1)[1])
+                except ValueError:
+                    self._answer_callback(cq["id"], "Некорректный ID позиции")
+                    return
+                ok, info_msg = self.executor.trigger_manual_dca(pos_id)
+                self._answer_callback(cq["id"], info_msg[:180])
+                kb = self._positions_inline_keyboard()
+                txt = self.format_open_positions()
+                if msg_id > 0:
+                    self.edit_message_text(cid, msg_id, txt, reply_markup=kb)
+                else:
+                    self.send_message(txt, reply_markup=kb or self.main_keyboard, chat_id=cid)
+                if not ok:
+                    self.send_message(info_msg, chat_id=cid)
             else:
-                self.send_message("🔄 Интерфейс обновлён до <b>Vika Hybrid</b>.\n\n" + self.format_status(), chat_id=cid)
+                self._answer_callback(cq["id"])
+                self.send_message(
+                    "🔄 Интерфейс обновлён до <b>Vika Hybrid</b>.\n\n" + self.format_status(),
+                    reply_markup=self._status_inline_keyboard(),
+                    chat_id=cid,
+                )
             return
 
         msg = upd.get("message")
@@ -556,9 +667,13 @@ class VikaTelegramUI:
         low = text.lower()
 
         if text == BTN_STATUS or cmd in ("/start", "/status", "/menu") or "статус" in low:
-            self.send_message(self.format_status(), chat_id=cid)
+            self.send_message(self.format_status(), reply_markup=self._status_inline_keyboard(), chat_id=cid)
         elif text == BTN_POSITIONS or cmd == "/positions" or "позиции" in low:
-            self.send_message(self.format_open_positions(), chat_id=cid)
+            self.send_message(
+                self.format_open_positions(),
+                reply_markup=self._positions_inline_keyboard() or self.main_keyboard,
+                chat_id=cid,
+            )
         elif text == BTN_MACRO or cmd == "/macro" or "макро" in low or "паузы" in low:
             self.send_message(self.format_macro_and_pauses(), chat_id=cid)
         elif text == self.btn_portfolio or cmd == "/portfolio" or "портфель" in low:
