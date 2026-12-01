@@ -251,6 +251,10 @@ class VikaJournal:
                 (1 if notified else 0, day),
             )
 
+    def clear_daily_halted(self) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("UPDATE daily_state SET halted = 0, halt_notified = 0 WHERE halted != 0 OR halt_notified != 0")
+
     # --- Positions lifecycle ---
     def add_position(
         self,

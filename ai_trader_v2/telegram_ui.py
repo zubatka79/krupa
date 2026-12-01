@@ -294,7 +294,8 @@ class VikaTelegramUI:
         btc = self.get_btc_regime()
         macro_st = self.get_macro_status()
 
-        run_state = "⏸ ПАУЗА" if paused else ("🚨 СТОП -6% UTC" if ds["halted"] else "▶️ В РАБОТЕ")
+        daily_halted = (self.executor.daily_loss_limit_pct > 0) and bool(ds.get("halted"))
+        run_state = "⏸ ПАУЗА" if paused else (f"🚨 СТОП -{self.executor.daily_loss_limit_pct:.0f}% UTC" if daily_halted else "▶️ В РАБОТЕ")
         btc_line = btc.mode_label if btc else "⏳ BTC 4H+1D сканируется..."
         macro_line = macro_st.short_label if macro_st else "⚪ календарь не подключён"
 

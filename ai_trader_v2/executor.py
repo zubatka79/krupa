@@ -167,6 +167,8 @@ class VikaExecutor:
         self._last_news_notified_iso: str = ""
         self._last_horizon_warn_ts: float = 0.0
         self._last_closed_pnl_debug: Dict[int, Any] = {}
+        if self.daily_loss_limit_pct <= 0:
+            self.journal.clear_daily_halted()
 
     # ------------------------------------------------------------------
     # Startup Setup: Instruments, Isolated 15x Leverage, Stale Check
@@ -569,7 +571,12 @@ class VikaExecutor:
             daily_pnl_usd = eq - start_eq
             daily_pnl_pct = (daily_pnl_usd / start_eq * 100.0) if start_eq > 0 else 0.0
 
-            if self.daily_loss_limit_pct > 0 and (not ds["halted"]) and daily_pnl_pct <= -self.daily_loss_limit_pct:
+            if self.daily_loss_limit_pct <= 0:
+                if ds["halted"]:
+                    self.journal.clear_daily_halted()
+                ds["halted"] = False
+                ds["halt_notified"] = False
+            elif (not ds["halted"]) and daily_pnl_pct <= -self.daily_loss_limit_pct:
                 self.journal.mark_daily_halted(notified=True)
                 ds["halted"] = True
                 msg = (
@@ -721,7 +728,7 @@ class VikaExecutor:
                 return None
 
             ds = self.check_daily_stop()
-            if ds["halted"]:
+            if self.daily_loss_limit_pct > 0 and ds["halted"]:
                 logger.info("Skip %s %s: daily -%.1f%% stop active", sym, side, self.daily_loss_limit_pct)
                 return None
 
