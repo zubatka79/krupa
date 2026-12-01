@@ -245,12 +245,15 @@ class VikaTelegramUI:
     def _status_inline_keyboard(self) -> Dict[str, Any]:
         dep_mode = self.journal.get_deposit_pct_mode()
         dca_mode = self.journal.get_dca_auto_mode()
+        slot_mode = self.journal.get_slot_entry_mode()
         dep_txt = f"💼 Депозит: {dep_mode}%"
         dca_txt = "🪜 2-е колено: АВТО" if dca_mode == "AUTO" else "🪜 2-е колено: РУЧНОЕ (ВЫКЛ)"
+        slot_txt = "🎯 Вход в слот: 100%" if slot_mode == "100" else "🎯 Вход в слот: 30/70"
         return {
             "inline_keyboard": [
                 [{"text": dep_txt, "callback_data": "toggle_deposit_pct"}],
                 [{"text": dca_txt, "callback_data": "toggle_dca_auto"}],
+                [{"text": slot_txt, "callback_data": "toggle_slot_entry"}],
             ]
         }
 
@@ -306,10 +309,12 @@ class VikaTelegramUI:
 
         dep_mode = self.journal.get_deposit_pct_mode()
         dca_mode = self.journal.get_dca_auto_mode()
+        slot_mode = self.journal.get_slot_entry_mode()
         dca_mode_lbl = "АВТО" if dca_mode == "AUTO" else "РУЧНОЕ (ВЫКЛ)"
+        slot_mode_lbl = "100% сразу" if slot_mode == "100" else ("30/70 (Шторм)" if snap["in_storm"] else "35/65 (30/70 Шторм)")
         limit_lbl = f"-{self.executor.daily_loss_limit_pct:.0f}%" if self.executor.daily_loss_limit_pct > 0 else "выкл"
         cap_tag = f"${snap['effective_cap_usd']:,.0f}" + (" ⚡ШТОРМ" if snap["in_storm"] else "")
-        dca_split = "30/70" if snap["in_storm"] else "35/65"
+        dca_split = "100%" if slot_mode == "100" else ("30/70" if snap["in_storm"] else "35/65")
         res_icon = "🔴" if snap["reserve_pct"] >= 78.0 else ("🟡" if snap["reserve_pct"] >= 60.0 else "🟢")
 
         q4_state = (
@@ -327,7 +332,7 @@ class VikaTelegramUI:
             f"📅 День (UTC): <b>{ds['daily_pnl_usd']:+,.2f}$ ({ds['daily_pnl_pct']:+.2f}%)</b> | Лимит: <code>{limit_lbl}</code>",
             f"🏆 Итого: <b>{stats['pnl_usd']:+,.2f}$</b> | Сделок: <code>{stats['trades']}</code> (WR <code>{stats['wr']:.1f}%</code> | HardSL <code>{stats['sl']}</code> | BE <code>{stats['be']}</code>)",
             "",
-            f"🧩 Слоты <b>5×12%</b> (Депозит: <b>{dep_mode}%</b>): 🟢L <b>{snap['open_long']}/{self.executor.max_same_dir}</b> | 🔴S <b>{snap['open_short']}/{self.executor.max_same_dir}</b> | Всего <b>{snap['open_total']}/{self.executor.max_open}</b>",
+            f"🧩 Слоты <b>5×12%</b> (Депозит: <b>{dep_mode}%</b> | Вход: <b>{slot_mode_lbl}</b>): 🟢L <b>{snap['open_long']}/{self.executor.max_same_dir}</b> | 🔴S <b>{snap['open_short']}/{self.executor.max_same_dir}</b> | Всего <b>{snap['open_total']}/{self.executor.max_open}</b>",
             f"🎯 Добор Q4 (Swing Trap): {q4_state}",
             f"🛡 AntiSalvo: <code>≤{self.executor.max_entries_per_bar_l}L / ≤{self.executor.max_entries_per_bar_s}S за бар, ≤{self.executor.max_same_key}/ключ</code>",
             f"💼 Кап слота: <code>{cap_tag}</code> | {res_icon} Резерв Bybit: <b>{snap['reserve_pct']:.1f}% / {snap['limit_pct']:.0f}%</b> (<code>${snap['reserved_usd']:,.1f}</code>)",
@@ -622,6 +627,17 @@ class VikaTelegramUI:
                 new_dca = self.journal.set_dca_auto_mode("MANUAL" if cur_dca == "AUTO" else "AUTO")
                 lbl = "АВТО" if new_dca == "AUTO" else "РУЧНОЕ (ВЫКЛ)"
                 self._answer_callback(cq["id"], f"🪜 2-е колено: {lbl}")
+                kb = self._status_inline_keyboard()
+                txt = self.format_status()
+                if msg_id > 0:
+                    self.edit_message_text(cid, msg_id, txt, reply_markup=kb)
+                else:
+                    self.send_message(txt, reply_markup=kb, chat_id=cid)
+            elif cdata == "toggle_slot_entry":
+                cur_slot = self.journal.get_slot_entry_mode()
+                new_slot = self.journal.set_slot_entry_mode("SPLIT" if cur_slot == "100" else "100")
+                lbl = "100%" if new_slot == "100" else "30/70"
+                self._answer_callback(cq["id"], f"🎯 Вход в слот: {lbl}")
                 kb = self._status_inline_keyboard()
                 txt = self.format_status()
                 if msg_id > 0:

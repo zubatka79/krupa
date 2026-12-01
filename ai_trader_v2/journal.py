@@ -137,6 +137,15 @@ class VikaJournal:
         self.set_kv("dca_auto_mode", val)
         return val
 
+    def get_slot_entry_mode(self) -> str:
+        v = str(self.get_kv("slot_entry_mode", "100") or "100").upper()
+        return "SPLIT" if v == "SPLIT" else "100"
+
+    def set_slot_entry_mode(self, mode: str) -> str:
+        val = "SPLIT" if str(mode).upper() == "SPLIT" else "100"
+        self.set_kv("slot_entry_mode", val)
+        return val
+
     def get_cooldown_until_ms(self, symbol: str, side: Optional[str] = None) -> int:
         if side:
             v = self.get_kv(f"cd_{symbol}_{side.upper()}", "")

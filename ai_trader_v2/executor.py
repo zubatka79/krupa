@@ -810,11 +810,12 @@ class VikaExecutor:
             spec = self.specs[sym]
             ref_price = round_tick(float(ev.close_price), spec.tick_size)
 
+            slot_entry_mode = self.journal.get_slot_entry_mode()
             dca_auto_mode = self.journal.get_dca_auto_mode()
-            auto_dca = self.dca_enabled and (dca_auto_mode == "AUTO")
+            auto_dca = self.dca_enabled and (slot_entry_mode == "SPLIT") and (dca_auto_mode == "AUTO")
             if self.dca_enabled:
-                leg1_frac = self.storm_leg1_pct if in_storm else self.dca_leg1_pct
-                dca_step = self.storm_step_pct if in_storm else self.dca_step_pct
+                leg1_frac = 1.0 if slot_entry_mode == "100" else (self.storm_leg1_pct if in_storm else self.dca_leg1_pct)
+                dca_step = 0.0 if slot_entry_mode == "100" else (self.storm_step_pct if in_storm else self.dca_step_pct)
                 sl_pct = self.storm_sl_pct if in_storm else self.dca_sl_pct
                 tp_pct = self.storm_tp_pct if in_storm else self.dca_tp_pct
             else:
@@ -853,6 +854,7 @@ class VikaExecutor:
                 "dca_step_pct": round(dca_step * 100.0, 2),
                 "deposit_pct_mode": dep_mode,
                 "dca_auto_mode": dca_auto_mode,
+                "slot_entry_mode": slot_entry_mode,
             }
             pos_id = self.journal.add_position(
                 symbol=sym,
