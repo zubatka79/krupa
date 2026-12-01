@@ -254,6 +254,14 @@ class VikaTelegramUI:
                 [{"text": dep_txt, "callback_data": "toggle_deposit_pct"}],
                 [{"text": dca_txt, "callback_data": "toggle_dca_auto"}],
                 [{"text": slot_txt, "callback_data": "toggle_slot_entry"}],
+                [{"text": "🔓 Сбросить паузы AC", "callback_data": "reset_ac_pauses_status"}],
+            ]
+        }
+
+    def _macro_inline_keyboard(self) -> Dict[str, Any]:
+        return {
+            "inline_keyboard": [
+                [{"text": "🔓 Сбросить паузы AC", "callback_data": "reset_ac_pauses"}],
             ]
         }
 
@@ -644,6 +652,24 @@ class VikaTelegramUI:
                     self.edit_message_text(cid, msg_id, txt, reply_markup=kb)
                 else:
                     self.send_message(txt, reply_markup=kb, chat_id=cid)
+            elif cdata == "reset_ac_pauses":
+                self.journal.clear_ac_pauses()
+                self._answer_callback(cq["id"], "🔓 Паузы AC 6ч (LONG и SHORT) сброшены")
+                kb = self._macro_inline_keyboard()
+                txt = self.format_macro_and_pauses()
+                if msg_id > 0:
+                    self.edit_message_text(cid, msg_id, txt, reply_markup=kb)
+                else:
+                    self.send_message(txt, reply_markup=kb, chat_id=cid)
+            elif cdata == "reset_ac_pauses_status":
+                self.journal.clear_ac_pauses()
+                self._answer_callback(cq["id"], "🔓 Паузы AC 6ч (LONG и SHORT) сброшены")
+                kb = self._status_inline_keyboard()
+                txt = self.format_status()
+                if msg_id > 0:
+                    self.edit_message_text(cid, msg_id, txt, reply_markup=kb)
+                else:
+                    self.send_message(txt, reply_markup=kb, chat_id=cid)
             elif cdata.startswith("manual_dca:"):
                 try:
                     pos_id = int(cdata.split(":", 1)[1])
@@ -692,7 +718,7 @@ class VikaTelegramUI:
                 chat_id=cid,
             )
         elif text == BTN_MACRO or cmd == "/macro" or "макро" in low or "паузы" in low:
-            self.send_message(self.format_macro_and_pauses(), chat_id=cid)
+            self.send_message(self.format_macro_and_pauses(), reply_markup=self._macro_inline_keyboard(), chat_id=cid)
         elif text == self.btn_portfolio or cmd == "/portfolio" or "портфель" in low:
             self.send_message(self.format_portfolio(), chat_id=cid)
         elif text == BTN_HISTORY or cmd == "/history" or "история" in low:

@@ -182,6 +182,17 @@ class VikaJournal:
         cur = self.get_ac_pause_until_ms(side)
         self.set_kv(f"ac_pause_{side.upper()}", str(max(cur, int(ts_ms))))
 
+    def clear_ac_pauses(self) -> None:
+        self.set_kv("ac_pause_LONG", "0")
+        self.set_kv("ac_pause_SHORT", "0")
+
+    def run_one_time_ac_reset(self, flag_key: str = "ac_reset_20261202_done") -> bool:
+        if self.get_kv(flag_key, "0") == "1":
+            return False
+        self.clear_ac_pauses()
+        self.set_kv(flag_key, "1")
+        return True
+
     # --- Coin Probation (2 Hard SLs within 21d -> 14d quarantine; Hard SL ONLY) ---
     def get_coin_probation_until_ms(self, symbol: str) -> int:
         v = self.get_kv(f"prob_until_{symbol}", "0")

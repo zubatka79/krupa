@@ -169,6 +169,8 @@ class VikaExecutor:
         self._last_closed_pnl_debug: Dict[int, Any] = {}
         if self.daily_loss_limit_pct <= 0:
             self.journal.clear_daily_halted()
+        if self.journal.run_one_time_ac_reset("ac_reset_20261202_done"):
+            logger.info("One-time AC 6h pause reset executed (ac_reset_20261202_done).")
 
     # ------------------------------------------------------------------
     # Startup Setup: Instruments, Isolated 15x Leverage, Stale Check
