@@ -32,6 +32,8 @@ from bot.bybit_client import BybitClient, InstrumentSpec, fmt_num, round_step_do
 
 logger = logging.getLogger("vika.executor")
 
+SYNC_MISSING_BACKFILL_MS = 24 * 3_600_000
+
 
 def format_key_badge(key_name: str, max_open_idle: int = 2) -> str:
     """Format readable key name + key code for Telegram alerts without raw HTML brackets."""
@@ -168,6 +170,7 @@ class VikaExecutor:
         self._last_news_notified_iso: str = ""
         self._last_horizon_warn_ts: float = 0.0
         self._last_closed_pnl_debug: Dict[int, Any] = {}
+        self._sync_missing_retry: Dict[int, Tuple[int, int]] = {}
         if self.daily_loss_limit_pct <= 0:
             self.journal.clear_daily_halted()
         if self.journal.run_one_time_ac_reset("ac_reset_20261202_done"):
@@ -1432,9 +1435,15 @@ class VikaExecutor:
                         sym_ords_for_check = ex_ord_list
                 self._ensure_server_tpsl(sym, pos, ep_ex, sym_ords_for_check)
 
+            try:
+                self._backfill_sync_missing_exits(now_ms)
+            except Exception as exc:
+                logger.warning("SYNC_MISSING backfill failed: %s", exc)
             self.check_daily_stop()
 
-    def _fetch_position_closed_pnl(self, pos: Dict[str, Any]) -> Tuple[bool, float, float]:
+    def _fetch_position_closed_pnl(
+        self, pos: Dict[str, Any], *, until_ms: int = 0, attempts: int = 0
+    ) -> Tuple[bool, float, float]:
         """Sum ALL partial closedPnl records belonging to this position (weighted avg exit price)."""
         sym = pos["symbol"]
         pos_id = int(pos["id"])
@@ -1451,7 +1460,7 @@ class VikaExecutor:
         else:
             cutoff_ms = opened_at - 30_000
 
-        max_attempts = 5 if pos.get("status") == "OPEN" else 2
+        max_attempts = attempts or (5 if pos.get("status") == "OPEN" else 2)
         closed_list: List[Dict[str, Any]] = []
         matched: List[Dict[str, Any]] = []
         for attempt in range(max_attempts):
@@ -1468,6 +1477,7 @@ class VikaExecutor:
             matched = [
                 item for item in closed_list
                 if int(item.get("updatedTime") or item.get("createdTime") or 0) >= cutoff_ms
+                and (until_ms <= 0 or int(item.get("updatedTime") or item.get("createdTime") or 0) <= until_ms)
             ]
             if matched:
                 break
@@ -1502,6 +1512,91 @@ class VikaExecutor:
             exit_px = fallback_px
         return True, total_pnl, exit_px
 
+    @staticmethod
+    def _exit_reason_for(pos: Dict[str, Any], pnl_usd: float, exit_px: float) -> Tuple[str, bool]:
+        if bool(pos.get("be_active")):
+            dist_be = abs(exit_px - float(pos["be_lock_price"]))
+            dist_tp = abs(exit_px - float(pos["tp_price"]))
+            return ("TP" if (pnl_usd > 0 and dist_tp < dist_be) else "BE"), False
+        if pnl_usd > 0:
+            return "TP", False
+        return "HARD_SL", True
+
+    def _backfill_sync_missing_exits(self, now_ms: int) -> int:
+        """Bybit publishes closedPnl a few seconds after the fill, so an exit can be journaled as SYNC_MISSING
+        with pnl=0. Re-query those rows with a growing delay and store the real result."""
+        fixed = 0
+        pending = self.journal.get_sync_missing_closed(now_ms - SYNC_MISSING_BACKFILL_MS)
+        pending_ids = {int(p["id"]) for p in pending}
+        for stale_id in [k for k in self._sync_missing_retry if k not in pending_ids]:
+            self._sync_missing_retry.pop(stale_id, None)
+
+        for pos in pending:
+            pos_id = int(pos["id"])
+            tries, next_ms = self._sync_missing_retry.get(pos_id, (0, 0))
+            if now_ms < next_ms:
+                continue
+            closed_at = int(pos.get("closed_at") or now_ms)
+            found_closed, pnl_usd, exit_px = self._fetch_position_closed_pnl(
+                pos, until_ms=closed_at + 60_000, attempts=1
+            )
+            closed_pnl_debug = self._last_closed_pnl_debug.pop(pos_id, None)
+            if not found_closed:
+                delay_ms = min(30_000 * (2 ** tries), 900_000)
+                self._sync_missing_retry[pos_id] = (tries + 1, now_ms + delay_ms)
+                continue
+
+            sym = pos["symbol"]
+            side = pos["side"]
+            reason, is_hard_sl = self._exit_reason_for(pos, pnl_usd, exit_px)
+            pnl_pct = pnl_usd / max(float(pos["margin_usd"]), 1.0) * 100.0
+            ac_until = closed_at + self.ac_pause_hours * 3_600_000
+            res = self.journal.apply_backfilled_exit(
+                pos_id=pos_id,
+                symbol=sym,
+                side=side,
+                closed_at_ms=closed_at,
+                exit_price=exit_px,
+                exit_reason=reason,
+                pnl_usd=round(pnl_usd, 2),
+                pnl_pct=round(pnl_pct, 2),
+                is_hard_sl=is_hard_sl,
+                ac_pause_until_ms=ac_until,
+                probation_window_days=self.probation_window_days,
+                probation_threshold=self.probation_sl_count,
+                probation_pause_days=self.probation_pause_days,
+            )
+            self._sync_missing_retry.pop(pos_id, None)
+            if res is None:
+                continue
+            fixed += 1
+            logger.info(
+                "CLOSE_EVENT source=backfill id=%s symbol=%s side=%s reason=%s entry=%s exit=%s pnl=%.4f hard_sl=%s closed_pnl_resp=%s",
+                pos_id, sym, side, reason, pos["entry_price"], exit_px, pnl_usd, is_hard_sl, closed_pnl_debug,
+            )
+
+            pause_note = ""
+            if is_hard_sl:
+                prob_hit, sl_cnt, prob_until = res
+                ac_dt = datetime.fromtimestamp(ac_until / 1000, tz=timezone.utc).strftime("%H:%M UTC")
+                pause_note = f"\n🧊 <b>AC {self.ac_pause_hours}ч ({side}):</b> пауза до <code>{ac_dt}</code>"
+                if prob_hit:
+                    pr_dt = datetime.fromtimestamp(prob_until / 1000, tz=timezone.utc).strftime("%d.%m %H:%M UTC")
+                    pause_note += f"\n⛔ <b>Probation ({sym}):</b> {sl_cnt}/{self.probation_sl_count} Hard SL → карантин {self.probation_pause_days}д до <code>{pr_dt}</code>"
+                else:
+                    pause_note += f" | Probation {sym}: <code>{sl_cnt}/{self.probation_sl_count}</code> Hard SL за {self.probation_window_days}д"
+            icon = "❌" if is_hard_sl else ("🛡" if reason == "BE" else "✅")
+            badge = "🟢 LONG" if side == "LONG" else "🔴 SHORT"
+            self.notify(
+                f"{icon} <b>РЕЗУЛЬТАТ УТОЧНЁН ({reason}) | {sym} {badge}</b>\n"
+                f"Биржа прислала запись о закрытии с задержкой, сделка была записана как SYNC_MISSING.\n"
+                f"Вход: <code>{pos['entry_price']}</code> → Выход: <code>{exit_px}</code>\n"
+                f"Результат: <b>{pnl_usd:+,.2f} USDT ({pnl_pct:+.2f}% к марже)</b>"
+                f"{pause_note}"
+            )
+            logger.info("Backfilled %s %s id=%s (%s): pnl=%.2f USDT hard_sl=%s", sym, side, pos_id, reason, pnl_usd, is_hard_sl)
+        return fixed
+
     def _reconcile_missing_position(
         self, pos: Dict[str, Any], now_ms: int, *, trigger_source: str = "sync_with_exchange"
     ) -> None:
@@ -1520,20 +1615,12 @@ class VikaExecutor:
             return
 
         # STRICT L2_news SEPARATION (Step 16/17): BE exits NEVER trigger AC 6h or Coin Probation!
-        is_be_active = bool(pos.get("be_active"))
         is_hard_sl = False
         if (not found_closed) and abs(float(pnl_usd)) < 1e-12:
             reason = "SYNC_MISSING"
             is_hard_sl = False
-        elif is_be_active:
-            dist_be = abs(exit_px - float(pos["be_lock_price"]))
-            dist_tp = abs(exit_px - float(pos["tp_price"]))
-            reason = "TP" if (pnl_usd > 0 and dist_tp < dist_be) else "BE"
-        elif pnl_usd > 0:
-            reason = "TP"
         else:
-            reason = "HARD_SL"
-            is_hard_sl = True
+            reason, is_hard_sl = self._exit_reason_for(pos, pnl_usd, exit_px)
 
         logger.info(
             "CLOSE_EVENT source=%s id=%s symbol=%s side=%s reason=%s entry=%s exit=%s pnl=%.4f found_closed=%s hard_sl=%s closed_pnl_resp=%s",

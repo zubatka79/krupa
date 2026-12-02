@@ -802,6 +802,70 @@ class TestAuditFixes(unittest.TestCase):
         self.assertAlmostEqual(ev_8h.funding_bps_8h, -1.0, places=2)
         self.assertEqual(ev_8h.final_signal, "SHORT")
 
+    def test_11_sync_missing_exit_is_backfilled_when_closed_pnl_arrives_late(self) -> None:
+        cfg = _load_cfg()
+        with tempfile.TemporaryDirectory() as tmp, patch("ai_trader_v2.executor.time.sleep"):
+            journal = VikaJournal(Path(tmp) / "t11.db")
+            mock = _AuditMockClient(wallet_balance=2000.0)
+            mock.market_prices["DOTUSDT"] = 100.0
+            mock.market_prices["LTCUSDT"] = 100.0
+            ex = VikaExecutor(cfg, mock, journal, macro_guard=MacroCalendarGuard(ROOT / "config" / "macro_events_utc.json"))
+            _attach_specs(ex)
+            ex.last_btc_regime = _regime(in_storm=False)
+
+            ex.open_signal(_short_ev("DOTUSDT", "K1_EMA_TREND_PB"))
+            ex.open_signal(_short_ev("LTCUSDT", "K6_VWAP_RECLAIM"))
+            self.assertEqual(len(journal.get_active_positions()), 2)
+
+            # Both positions vanish from the exchange before Bybit publishes their closedPnl records
+            mock.positions.clear()
+            ex.sync_with_exchange()
+            closed = {r["symbol"]: r for r in journal.get_recent_closed(limit=5)}
+            for sym in ("DOTUSDT", "LTCUSDT"):
+                self.assertEqual(closed[sym]["exit_reason"], "SYNC_MISSING")
+                self.assertEqual(float(closed[sym]["pnl_usd"]), 0.0)
+            self.assertEqual(journal.get_ac_pause_until_ms("SHORT"), 0)
+            self.assertEqual(journal.get_total_realized_stats()["trades"], 0)
+
+            dot_closed_at = int(closed["DOTUSDT"]["closed_at"])
+            ltc_closed_at = int(closed["LTCUSDT"]["closed_at"])
+            mock.closed_pnl_by_sym["DOTUSDT"] = [
+                # belongs to a later trade on the same symbol and must be ignored
+                {"updatedTime": str(dot_closed_at + 120_000), "closedPnl": "50.00", "closedSize": "1.0", "avgExitPrice": "90.0"},
+                {"updatedTime": str(dot_closed_at), "closedPnl": "-12.50", "closedSize": "2.0", "avgExitPrice": "105.0"},
+            ]
+            mock.closed_pnl_by_sym["LTCUSDT"] = [
+                {"updatedTime": str(ltc_closed_at), "closedPnl": "7.25", "closedSize": "2.0", "avgExitPrice": "98.5"},
+            ]
+
+            # The next attempt is delayed, so an immediate sync changes nothing
+            ex.sync_with_exchange()
+            self.assertEqual(journal.get_position_by_id(closed["DOTUSDT"]["id"])["exit_reason"], "SYNC_MISSING")
+
+            later_ms = int(time.time() * 1000) + 31_000
+            self.assertEqual(ex._backfill_sync_missing_exits(later_ms), 2)
+
+            dot = journal.get_position_by_id(closed["DOTUSDT"]["id"])
+            self.assertEqual(dot["exit_reason"], "HARD_SL")
+            self.assertAlmostEqual(float(dot["pnl_usd"]), -12.50, places=2)
+            self.assertAlmostEqual(float(dot["exit_price"]), 105.0, places=4)
+            self.assertEqual(int(dot["closed_at"]), dot_closed_at)
+            self.assertEqual(journal.get_ac_pause_until_ms("SHORT"), dot_closed_at + ex.ac_pause_hours * 3_600_000)
+            self.assertEqual(json.loads(journal.get_kv("sl_hist_DOTUSDT", "[]")), [dot_closed_at])
+
+            ltc = journal.get_position_by_id(closed["LTCUSDT"]["id"])
+            self.assertEqual(ltc["exit_reason"], "TP")
+            self.assertAlmostEqual(float(ltc["pnl_usd"]), 7.25, places=2)
+            self.assertEqual(json.loads(journal.get_kv("sl_hist_LTCUSDT", "[]")), [])
+
+            stats = journal.get_total_realized_stats()
+            self.assertEqual(stats["trades"], 2)
+            self.assertAlmostEqual(stats["pnl_usd"], -5.25, places=2)
+
+            # Repeated runs find nothing left to fix and do not count the Hard SL twice
+            self.assertEqual(ex._backfill_sync_missing_exits(later_ms + 3_600_000), 0)
+            self.assertEqual(json.loads(journal.get_kv("sl_hist_DOTUSDT", "[]")), [dot_closed_at])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
