@@ -172,9 +172,11 @@ def test_1_configs_and_macro_calendar() -> None:
         assert c["probation_sl_count"] == 2
         assert c["probation_window_days"] == 21
         assert c["probation_pause_days"] == 14
+        assert c["daily_loss_limit_pct"] == 0.0
         assert c["dca"]["be_lock_pct"] == 0.30
-        assert c["dca"]["leg1_pct"] == 35.0 and c["dca"]["leg2_pct"] == 65.0
-        assert c["dca"]["storm_leg1_pct"] == 30.0 and c["dca"]["storm_leg2_pct"] == 70.0
+        assert c["dca"]["leg1_pct"] == 50.0 and c["dca"]["leg2_pct"] == 50.0
+        assert c["dca"]["storm_size_mult"] == 0.50
+        assert c["dca"]["storm_leg1_pct"] == 40.0 and c["dca"]["storm_leg2_pct"] == 60.0
 
     assert len(cfg_main["long_coins"]) == 18 and len(cfg_main["short_coins"]) == 18
     assert len(cfg_long["coins"]) == 18
@@ -255,6 +257,7 @@ def test_3_executor_dca_be_hard_sl_antisalvo_and_telegram() -> None:
     cfg = json.loads((ROOT / "ai_trader_v2" / "config_ai_trader.json").read_text(encoding="utf-8"))
     cfg["mode"] = "demo"
     cfg["dry_run"] = False
+    cfg["entry_confirm_grace_ms"] = 0
 
     with tempfile.TemporaryDirectory() as tmp:
         journal = VikaJournal(Path(tmp) / "l2_test.db")
@@ -295,9 +298,9 @@ def test_3_executor_dca_be_hard_sl_antisalvo_and_telegram() -> None:
 
         act = journal.get_active_positions()
         assert len(act) == 2
-        # Verify 2-Step DCA placed: Leg 1 = 35% of $240 ($84), Leg 2 = 65% ($156), reserved = ~$240
+        # Verify 2-Step DCA placed: Leg 1 = 50% of $240 ($120), Leg 2 = 50% ($120), reserved = ~$240
         assert act[0]["dca_status"] == "PENDING" and act[0]["dca_order_id"]
-        assert abs(float(act[0]["margin_usd"]) - 84.0) < 3.0
+        assert abs(float(act[0]["margin_usd"]) - 120.0) < 3.0
         assert abs(float(act[0]["reserved_margin_usd"]) - 240.0) < 5.0
         assert abs(float(act[0]["be_lock_price"]) - 99.70) < 1e-3  # SHORT +0.30% profit lock
 
@@ -365,7 +368,8 @@ def test_3_executor_dca_be_hard_sl_antisalvo_and_telegram() -> None:
             assert "<" not in cleaned_html and ">" not in cleaned_html, f"Unescaped HTML bracket in Telegram msg: {cleaned_html}"
 
         assert "Vika Hybrid" in welcome and "Vika Hybrid" in status
-        assert "15x ISOLATED" in status and "5×12%" in status and "Резерв Bybit" in status and "DCA (35/65)" in status
+        assert "50/50" in welcome and "40/60" in welcome and "×0.5" in welcome
+        assert "15x ISOLATED" in status and "5×12%" in status and "Резерв Bybit" in status and "DCA (50/50" in status
         assert "Probation (14д)" in status
         assert "FOMC" in macro_v and "CPI" in macro_v and "NFP" in macro_v and "AC 6ч" in macro_v
         assert "2 Hard SL / 21д → 14д" in macro_v
@@ -374,13 +378,14 @@ def test_3_executor_dca_be_hard_sl_antisalvo_and_telegram() -> None:
         assert "⛔ <code>LTC" in portfolio and "🟢 <code>DOT" in portfolio and "⚪ <code>HBAR" in portfolio
         assert "[HARD_SL]" in history and "[BE]" in history
 
-        # Storm DCA (30/70) check
+        # Storm DCA (40/60) check
         ex.last_btc_regime = BtcL2Regime(
             bar_ts_4h=1_795_000_000_000, close_4h=95000, ema20_4h=94000, ema50_4h=92000,
             v1_long=False, v1_short=True, day_ts_1d=1_794_960_000_000, close_1d=95000, ema20_1d=96000,
             d1_dir=-1, atr1d_pct=5.0, in_storm=True,
         )
-        assert "DCA (30/70)" in tg.format_status()
+        storm_status = tg.format_status()
+        assert "DCA (40/60" in storm_status and "$2,500 ⚡ШТОРМ ×0.5" in storm_status
 
         # Test interactive Telegram update router (buttons + panic inline confirm)
         tg.chat_id = "12345"
@@ -399,7 +404,7 @@ def test_3_executor_dca_be_hard_sl_antisalvo_and_telegram() -> None:
         tg_l = VikaLongTelegramUI(cfg_l, ex_l, journal, get_latest_evals=lambda: {}, get_btc_regime=lambda: ex.last_btc_regime)
         assert "Vika Hybrid" in tg_l.format_status()
 
-    print("[PASS] 3. Executor L2_news (15x, DCA, BE+0.30%+cancel, HardSL vs BE, AntiSalvo) & Rebuilt Telegram UI")
+    print("[PASS] 3. Executor L2_news (15x, DCA 50/50, BE+0.30%+cancel, HardSL vs BE, AntiSalvo) & Rebuilt Telegram UI")
 
 
 def test_4_secret_hygiene() -> None:
@@ -437,9 +442,69 @@ def test_4_secret_hygiene() -> None:
     print(f"[PASS] 4. Secret hygiene clean across all {len(files_to_check)} files (.env gitignored)")
 
 
+def test_5_m2_slot12_migration_and_storm_sizing() -> None:
+    cfg = json.loads((ROOT / "ai_trader_v2" / "config_ai_trader.json").read_text(encoding="utf-8"))
+    cfg["mode"] = "demo"
+    cfg["dry_run"] = False
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / "legacy_vika.db"
+        j_pre = VikaJournal(db_path)
+        # Simulate pre-M2_slot12 live DB state (100% entry, MANUAL DCA, 50% deposit)
+        j_pre.set_slot_entry_mode("100")
+        j_pre.set_dca_auto_mode("MANUAL")
+        j_pre.set_deposit_pct_mode(50)
+
+        mock = _MockClient(equity=2000.0)
+        guard = MacroCalendarGuard(ROOT / "config" / "macro_events_utc.json")
+        ex = VikaExecutor(cfg, mock, j_pre, macro_guard=guard)
+
+        # First startup MUST migrate once to SPLIT + AUTO + 100%
+        assert j_pre.get_slot_entry_mode() == "SPLIT"
+        assert j_pre.get_dca_auto_mode() == "AUTO"
+        assert j_pre.get_deposit_pct_mode() == 100
+
+        # Subsequent manual toggle via Telegram MUST persist across restarts!
+        j_pre.set_slot_entry_mode("100")
+        j_pre.set_dca_auto_mode("MANUAL")
+        j_pre.set_deposit_pct_mode(50)
+        ex2 = VikaExecutor(cfg, mock, j_pre, macro_guard=guard)
+        assert ex2.journal.get_slot_entry_mode() == "100"
+        assert ex2.journal.get_dca_auto_mode() == "MANUAL"
+        assert ex2.journal.get_deposit_pct_mode() == 50
+
+        # Verify Storm sizing: storm_size_mult=0.5, storm_leg1=40%, storm_max_margin_usd=2500
+        j_pre.set_slot_entry_mode("SPLIT")
+        j_pre.set_dca_auto_mode("AUTO")
+        j_pre.set_deposit_pct_mode(100)
+        for sym in ex.coin_cfg_map:
+            ex.specs[sym] = InstrumentSpec(sym, sym[:-4], "USDT", "Trading", 0.01, 0.01, 5.0, 0.001, 1.0, 50.0)
+            mock.market_prices[sym] = 100.0
+        ex.last_btc_regime = BtcL2Regime(
+            bar_ts_4h=1_795_000_000_000, close_4h=95000, ema20_4h=94000, ema50_4h=92000,
+            v1_long=False, v1_short=True, day_ts_1d=1_794_960_000_000, close_1d=95000, ema20_1d=96000,
+            d1_dir=-1, atr1d_pct=5.2, in_storm=True,
+        )
+        ev_s = CoinEvaluation(
+            symbol="DOTUSDT", key="K1_EMA_TREND_PB", bar_ts=1_795_000_000_000, close_price=100.0, rvol=1.6,
+            adx15=22.0, bbw15=2.1, atr15_pct=0.5, funding_rate=0.0, funding_bps=0.0,
+            div4h_bear_strong=False, div4h_bull_strong=False, n2_blocked=False, slope4h_pct=-0.4,
+            retail_ls_z=0.1, retail_ls_available=True, raw_signal="SHORT", final_signal="SHORT",
+        )
+        pid = ex.open_signal(ev_s)
+        assert pid is not None
+        pos = j_pre.get_position_by_id(pid)
+        assert pos is not None
+        # $2000 * 12% * 0.5 = $120 full storm slot -> 40% Leg 1 ($48), 60% Leg 2 ($72), reserved = $120
+        assert abs(float(pos["margin_usd"]) - 48.0) < 2.0, f"Unexpected storm Leg-1 margin: {pos['margin_usd']}"
+        assert abs(float(pos["reserved_margin_usd"]) - 120.0) < 4.0, f"Unexpected storm reserved: {pos['reserved_margin_usd']}"
+    print("[PASS] 5. M2_slot12_base one-time DB migration (idempotent) & Storm 0.5x / 40-60 sizing verified")
+
+
 if __name__ == "__main__":
     test_1_configs_and_macro_calendar()
     test_2_strict_closed_1d_causality()
     test_3_executor_dca_be_hard_sl_antisalvo_and_telegram()
     test_4_secret_hygiene()
+    test_5_m2_slot12_migration_and_storm_sizing()
     print("\nALL L2_NEWS PRE-DEPLOYMENT CHECKS PASSED!")

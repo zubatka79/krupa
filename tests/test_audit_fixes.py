@@ -49,6 +49,7 @@ def _load_cfg() -> Dict[str, Any]:
     cfg = json.loads((ROOT / "ai_trader_v2" / "config_ai_trader.json").read_text(encoding="utf-8"))
     cfg["mode"] = "demo"
     cfg["dry_run"] = False
+    cfg["entry_confirm_grace_ms"] = 0
     return cfg
 
 

@@ -113,7 +113,7 @@ class VikaExecutor:
 
         self.margin_pct = float(cfg.get("margin_pct_per_trade", 12.0)) / 100.0
         self.max_margin_usd = float(cfg.get("max_margin_usd", 5000.0))
-        self.storm_max_margin_usd = float(cfg.get("storm_max_margin_usd", 5000.0))
+        self.storm_max_margin_usd = float(cfg.get("storm_max_margin_usd", 2500.0))
         self.max_open = int(cfg.get("max_open_positions", 7))
         self.max_same_dir = int(cfg.get("max_same_direction", 5))
         self.max_same_key = int(cfg.get("max_same_key", 2))
@@ -121,7 +121,7 @@ class VikaExecutor:
         self.max_entries_per_bar_s = int(cfg.get("max_entries_per_bar_short", 2))
         self.max_total_margin_pct = float(cfg.get("max_total_margin_pct", 85.0)) / 100.0
         self.margin_fee_reserve_mult = float(cfg.get("margin_fee_reserve_mult", 1.01))
-        self.daily_loss_limit_pct = float(cfg.get("daily_loss_limit_pct", 6.0))
+        self.daily_loss_limit_pct = float(cfg.get("daily_loss_limit_pct", 0.0))
         self.entry_confirm_grace_ms = int(cfg.get("entry_confirm_grace_ms", 30000))
         q4_cfg = cfg.get("q4_idle_fill") or {}
         self.q4_idle_enabled = bool(q4_cfg.get("enabled", False))
@@ -139,15 +139,15 @@ class VikaExecutor:
 
         dca_cfg = cfg.get("dca", {}) or {}
         self.dca_enabled = bool(dca_cfg.get("enabled", True))
-        self.dca_leg1_pct = float(dca_cfg.get("leg1_pct", 35.0)) / 100.0
+        self.dca_leg1_pct = float(dca_cfg.get("leg1_pct", 50.0)) / 100.0
         self.dca_step_pct = float(dca_cfg.get("step_pct", 1.5)) / 100.0
         self.dca_sl_pct = float(dca_cfg.get("sl_pct", 4.0)) / 100.0
         self.dca_tp_pct = float(dca_cfg.get("tp_pct", 1.5)) / 100.0
         self.be_trigger_pct = float(dca_cfg.get("be_trigger_pct", 1.0)) / 100.0
         self.be_lock_pct = float(dca_cfg.get("be_lock_pct", 0.30)) / 100.0
 
-        self.storm_size_mult = float(dca_cfg.get("storm_size_mult", 1.0))
-        self.storm_leg1_pct = float(dca_cfg.get("storm_leg1_pct", 30.0)) / 100.0
+        self.storm_size_mult = float(dca_cfg.get("storm_size_mult", 0.50))
+        self.storm_leg1_pct = float(dca_cfg.get("storm_leg1_pct", 40.0)) / 100.0
         self.storm_step_pct = float(dca_cfg.get("storm_step_pct", 2.0)) / 100.0
         self.storm_sl_pct = float(dca_cfg.get("storm_sl_pct", 5.0)) / 100.0
         self.storm_tp_pct = float(dca_cfg.get("storm_tp_pct", 1.6)) / 100.0
@@ -172,6 +172,11 @@ class VikaExecutor:
             self.journal.clear_daily_halted()
         if self.journal.run_one_time_ac_reset("ac_reset_20261202_done"):
             logger.info("One-time AC 6h pause reset executed (ac_reset_20261202_done).")
+        if self.journal.run_one_time_m2_slot12_migration("m2_slot12_migration_20261202_done"):
+            logger.info(
+                "One-time M2_slot12_base migration executed (m2_slot12_migration_20261202_done): "
+                "slot_entry_mode=SPLIT, dca_auto_mode=AUTO, deposit_pct_mode=100."
+            )
 
     # ------------------------------------------------------------------
     # Startup Setup: Instruments, Isolated 15x Leverage, Stale Check
@@ -785,8 +790,8 @@ class VikaExecutor:
                 return None
 
             in_storm = bool(regime.in_storm) if regime is not None else False
-            s_mult = 1.0
-            eff_cap = self.max_margin_usd
+            s_mult = self.storm_size_mult if in_storm else 1.0
+            eff_cap = self.storm_max_margin_usd if in_storm else self.max_margin_usd
             dep_mode = self.journal.get_deposit_pct_mode()
             dep_mult = dep_mode / 100.0
             full_margin = min(wb * self.margin_pct * s_mult * dep_mult, eff_cap)

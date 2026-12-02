@@ -18,7 +18,7 @@ import os
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
 
@@ -242,13 +242,19 @@ class VikaTelegramUI:
             logger.warning("Telegram editMessageText exception (chat=%s msg=%s): %s", chat_id, message_id, exc)
             return False
 
+    def _split_labels(self) -> Tuple[str, str]:
+        l1 = int(round(self.executor.dca_leg1_pct * 100))
+        s1 = int(round(self.executor.storm_leg1_pct * 100))
+        return f"{l1}/{100 - l1}", f"{s1}/{100 - s1}"
+
     def _status_inline_keyboard(self) -> Dict[str, Any]:
         dep_mode = self.journal.get_deposit_pct_mode()
         dca_mode = self.journal.get_dca_auto_mode()
         slot_mode = self.journal.get_slot_entry_mode()
+        norm_lbl, _ = self._split_labels()
         dep_txt = f"💼 Депозит: {dep_mode}%"
         dca_txt = "🪜 2-е колено: АВТО" if dca_mode == "AUTO" else "🪜 2-е колено: РУЧНОЕ (ВЫКЛ)"
-        slot_txt = "🎯 Вход в слот: 100%" if slot_mode == "100" else "🎯 Вход в слот: 30/70"
+        slot_txt = "🎯 Вход в слот: 100%" if slot_mode == "100" else f"🎯 Вход в слот: {norm_lbl}"
         return {
             "inline_keyboard": [
                 [{"text": dep_txt, "callback_data": "toggle_deposit_pct"}],
@@ -318,11 +324,13 @@ class VikaTelegramUI:
         dep_mode = self.journal.get_deposit_pct_mode()
         dca_mode = self.journal.get_dca_auto_mode()
         slot_mode = self.journal.get_slot_entry_mode()
+        norm_lbl, storm_lbl = self._split_labels()
         dca_mode_lbl = "АВТО" if dca_mode == "AUTO" else "РУЧНОЕ (ВЫКЛ)"
-        slot_mode_lbl = "100% сразу" if slot_mode == "100" else ("30/70 (Шторм)" if snap["in_storm"] else "35/65 (30/70 Шторм)")
+        slot_mode_lbl = "100% сразу" if slot_mode == "100" else (f"{storm_lbl} (Шторм)" if snap["in_storm"] else f"{norm_lbl} ({storm_lbl} Шторм)")
         limit_lbl = f"-{self.executor.daily_loss_limit_pct:.0f}%" if self.executor.daily_loss_limit_pct > 0 else "выкл"
-        cap_tag = f"${snap['effective_cap_usd']:,.0f}" + (" ⚡ШТОРМ" if snap["in_storm"] else "")
-        dca_split = "100%" if slot_mode == "100" else ("30/70" if snap["in_storm"] else "35/65")
+        storm_mult_note = f" ×{self.executor.storm_size_mult:g}" if (snap["in_storm"] and self.executor.storm_size_mult < 1.0) else ""
+        cap_tag = f"${snap['effective_cap_usd']:,.0f}" + (f" ⚡ШТОРМ{storm_mult_note}" if snap["in_storm"] else "")
+        dca_split = "100%" if slot_mode == "100" else (storm_lbl if snap["in_storm"] else norm_lbl)
         res_icon = "🔴" if snap["reserve_pct"] >= 78.0 else ("🟡" if snap["reserve_pct"] >= 60.0 else "🟢")
 
         q4_state = (
@@ -546,13 +554,21 @@ class VikaTelegramUI:
         ls_max_z = float(self.cfg.get("filters", {}).get("retail_ls_max_abs_z", 1.0))
 
         q4_txt = f"вкл (при ≤{self.executor.q4_max_open_for_entry} слотах)" if self.executor.q4_idle_enabled else "выкл"
+        norm_lbl, storm_lbl = self._split_labels()
+        dep_mode = self.journal.get_deposit_pct_mode()
+        dca_mode = self.journal.get_dca_auto_mode()
+        slot_mode = self.journal.get_slot_entry_mode()
+        dca_mode_lbl = "АВТО" if dca_mode == "AUTO" else "РУЧНОЕ (ВЫКЛ)"
+        slot_mode_lbl = "100% сразу" if slot_mode == "100" else f"{norm_lbl} ({storm_lbl} Шторм)"
+        limit_lbl = f"-{self.executor.daily_loss_limit_pct:.0f}%" if self.executor.daily_loss_limit_pct > 0 else "выкл"
         lines = [
             f"🤖 <b>ЗАПУСК: Vika Hybrid (All-Thick-18)</b>",
             f"Биржа: <code>Bybit {self.executor.mode.upper()} | {self.executor.leverage}x {self.executor.margin_mode} ({ok_cnt}/{n_uniq})</code>",
             f"Пул: <b>{self.n_long} LONG + {self.n_short} SHORT</b> | Добор <code>Q4 (Swing Trap)</code>: <b>{q4_txt}</b> | Retail L/S: <code>z &gt; +{ls_max_z:.1f}</code> (LONG), <code>z &lt; -{ls_max_z:.1f}</code> (SHORT)",
-            f"Риск: <b>5×12%</b> | Кап <code>${self.executor.max_margin_usd:,.0f}</code> (шторм <code>${self.executor.storm_max_margin_usd:,.0f}</code>) | Резерв <code>≤{self.executor.max_total_margin_pct*100:.0f}%</code>",
-            f"DCA: <code>35/65 (-1.5% / SL -4% / TP +1.5%)</code> | Шторм: <code>30/70 (-2% / SL -5% / TP +1.6%)</code>",
-            f"BE: <code>+1.0% → +0.30%</code> + авто-снятие DCA | AC 6ч &amp; Probation: <code>только Hard SL</code>",
+            f"Риск: <b>5×12%</b> | Кап <code>${self.executor.max_margin_usd:,.0f}</code> (шторм <code>${self.executor.storm_max_margin_usd:,.0f}</code>, ×{self.executor.storm_size_mult:g}) | Резерв <code>≤{self.executor.max_total_margin_pct*100:.0f}%</code> | Дн.стоп: <code>{limit_lbl}</code>",
+            f"DCA: <code>{norm_lbl} (-{self.executor.dca_step_pct*100:g}% / SL -{self.executor.dca_sl_pct*100:g}% / TP +{self.executor.dca_tp_pct*100:g}%)</code> | Шторм: <code>{storm_lbl} (-{self.executor.storm_step_pct*100:g}% / SL -{self.executor.storm_sl_pct*100:g}% / TP +{self.executor.storm_tp_pct*100:g}%)</code>",
+            f"Режим: вход <b>{slot_mode_lbl}</b> | 2-е колено <b>{dca_mode_lbl}</b> | депозит <b>{dep_mode}%</b>",
+            f"BE: <code>+1.0% → +0.30%</code> (по закрытию 15m) + авто-снятие DCA | AC 6ч &amp; Probation: <code>только Hard SL</code>",
             f"Баланс: <b>${ds['current_equity']:,.2f}</b> | Резерв: <code>{snap['reserve_pct']:.1f}%</code>",
             f"BTC: {btc.mode_label if btc else '⏳ сканируется'}",
             f"Макро: {macro_st.short_label if macro_st else '⚪ выкл'}",
@@ -653,7 +669,8 @@ class VikaTelegramUI:
             elif cdata == "toggle_slot_entry":
                 cur_slot = self.journal.get_slot_entry_mode()
                 new_slot = self.journal.set_slot_entry_mode("SPLIT" if cur_slot == "100" else "100")
-                lbl = "100%" if new_slot == "100" else "30/70"
+                norm_lbl, _ = self._split_labels()
+                lbl = "100%" if new_slot == "100" else norm_lbl
                 self._answer_callback(cq["id"], f"🎯 Вход в слот: {lbl}")
                 kb = self._status_inline_keyboard()
                 txt = self.format_status()

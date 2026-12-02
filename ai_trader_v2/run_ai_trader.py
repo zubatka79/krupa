@@ -543,8 +543,8 @@ class VikaRunner:
             all_ok = (len(long_evals) == len(self.long_coins)) and (len(short_evals) == len(self.short_coins))
             slot_entry_mode = self.journal.get_slot_entry_mode()
             dep_mult = self.journal.get_deposit_pct_mode() / 100.0
-            eff_cap = self.executor.max_margin_usd
-            s_mult = 1.0
+            eff_cap = self.executor.storm_max_margin_usd if btc_regime.in_storm else self.executor.max_margin_usd
+            s_mult = self.executor.storm_size_mult if btc_regime.in_storm else 1.0
             leg1_frac = 1.0 if slot_entry_mode == "100" else (self.executor.storm_leg1_pct if btc_regime.in_storm else self.executor.dca_leg1_pct)
             wb_size = self.executor.last_wallet_balance
             m1 = min(wb_size * self.executor.margin_pct * s_mult * dep_mult, eff_cap) * leg1_frac

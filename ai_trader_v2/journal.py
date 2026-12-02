@@ -138,8 +138,8 @@ class VikaJournal:
         return val
 
     def get_slot_entry_mode(self) -> str:
-        v = str(self.get_kv("slot_entry_mode", "100") or "100").upper()
-        return "SPLIT" if v == "SPLIT" else "100"
+        v = str(self.get_kv("slot_entry_mode", "SPLIT") or "SPLIT").upper()
+        return "100" if v == "100" else "SPLIT"
 
     def set_slot_entry_mode(self, mode: str) -> str:
         val = "SPLIT" if str(mode).upper() == "SPLIT" else "100"
@@ -190,6 +190,16 @@ class VikaJournal:
         if self.get_kv(flag_key, "0") == "1":
             return False
         self.clear_ac_pauses()
+        self.set_kv(flag_key, "1")
+        return True
+
+    def run_one_time_m2_slot12_migration(self, flag_key: str = "m2_slot12_migration_20261202_done") -> bool:
+        """One-time migration to M2_slot12_base runtime defaults (SPLIT + AUTO-DCA + 100% deposit)."""
+        if self.get_kv(flag_key, "0") == "1":
+            return False
+        self.set_slot_entry_mode("SPLIT")
+        self.set_dca_auto_mode("AUTO")
+        self.set_deposit_pct_mode(100)
         self.set_kv(flag_key, "1")
         return True
 
