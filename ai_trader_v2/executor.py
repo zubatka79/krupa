@@ -16,6 +16,7 @@ Features:
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -305,12 +306,13 @@ class VikaExecutor:
         self,
         ex_pos_list: Optional[List[Dict[str, Any]]] = None,
         ex_ord_list: Optional[List[Dict[str, Any]]] = None,
-    ) -> None:
+    ) -> set[str]:
         """Recover any PENDING_OPEN drafts left by a crash/restart mid-entry before stale cleanup runs."""
         with self._lock:
+            recovered_syms: set[str] = set()
             pending_opens = self.journal.get_pending_open_positions()
             if not pending_opens or self.dry_run or not self.client.has_credentials:
-                return
+                return recovered_syms
             try:
                 if ex_pos_list is None:
                     ex_pos_list = self.client.get_positions()
@@ -318,7 +320,7 @@ class VikaExecutor:
                     ex_ord_list = self.client.get_open_orders()
             except Exception as exc:
                 logger.warning("Failed recovering PENDING_OPEN positions: %s", exc)
-                return
+                return recovered_syms
 
             ex_pos_map = {p["symbol"]: p for p in ex_pos_list}
             now_ms = int(time.time() * 1000)
@@ -405,6 +407,7 @@ class VikaExecutor:
                         dca_status=dca_status,
                         dca_filled_qty=dca_filled_qty,
                     )
+                    recovered_syms.add(sym)
                     logger.info(
                         "Recovered PENDING_OPEN %s %s id=%s -> OPEN (qty=%s dca=%s/%s)",
                         sym, side, pos["id"], fill_qty, dca_status, dca_oid,
@@ -424,6 +427,7 @@ class VikaExecutor:
                             except Exception as exc:
                                 logger.warning("Recovery cancel order failed for %s: %s", sym, exc)
                     self._reconcile_missing_position(pos, now_ms, trigger_source="recover_pending_open")
+            return recovered_syms
 
     def cleanup_stale_entry_orders(self) -> List[str]:
         """On startup, cancel ONLY untracked stale Limit orders (>45m); preserve active L2_news DCA limits!"""
@@ -903,6 +907,8 @@ class VikaExecutor:
                     self.journal.mark_cancelled(pos_id, "ORDER_FAILED")
                     raise
 
+            if mkt_oid:
+                self.journal.set_order_id(pos_id, mkt_oid)
             self.journal.set_last_signal_bar_ts(sym, int(ev.bar_ts), side)
 
             # 2. Confirm actual Leg-1 fill price & qty from exchange (6 x 0.5s = 3.0s)
@@ -938,7 +944,7 @@ class VikaExecutor:
             tp_price, actual_sl, be_trig_px, be_lock_px, dca_px = self._calc_levels_for(
                 sym, side, entry_price, in_storm=in_storm, tp_pct=tp_pct
             )
-            if (not self.dry_run) and self.client.has_credentials and abs(actual_sl - sl_price) >= spec.tick_size:
+            if (not self.dry_run) and self.client.has_credentials and abs(actual_sl - sl_price) >= spec.tick_size * 0.5:
                 try:
                     self.client.set_trading_stop(sym, actual_sl)
                     sl_price = actual_sl
@@ -1111,7 +1117,7 @@ class VikaExecutor:
             spec = self.specs.get(sym)
             tick = spec.tick_size if spec else 1e-6
             ex_sl = float(ep_ex.get("stopLoss") or 0.0)
-            if ex_sl <= 0 or abs(ex_sl - orig_sl) >= tick:
+            if ex_sl <= 0 or abs(ex_sl - orig_sl) >= tick * 0.5:
                 try:
                     self.client.set_trading_stop(sym, orig_sl)
                     logger.info("Preserved original Leg-1 server SL for %s @ %s after DCA fill", sym, orig_sl)
@@ -1215,7 +1221,12 @@ class VikaExecutor:
                 logger.warning("Exchange sync error: %s", exc)
                 return
 
-            self.recover_pending_open_positions(ex_pos_list=ex_pos_list, ex_ord_list=ex_ord_list)
+            recovered_syms = self.recover_pending_open_positions(ex_pos_list=ex_pos_list, ex_ord_list=ex_ord_list)
+            if recovered_syms:
+                try:
+                    ex_ord_list = self.client.get_open_orders()
+                except Exception as exc:
+                    logger.warning("Post-recovery open orders refresh failed: %s", exc)
 
             ex_pos_map = {p["symbol"]: p for p in ex_pos_list}
             ex_ord_map = {str(o.get("orderId", "")): o for o in ex_ord_list if o.get("orderId")}
@@ -1224,6 +1235,8 @@ class VikaExecutor:
 
             for pos in self.journal.get_active_positions():
                 sym = pos["symbol"]
+                if sym in recovered_syms:
+                    continue
                 has_pos = sym in ex_pos_map
                 dca_oid = str(pos.get("dca_order_id") or "")
                 dca_pending = (pos.get("dca_status") == "PENDING") and bool(dca_oid)
@@ -1258,6 +1271,10 @@ class VikaExecutor:
                             logger.warning("Failed cancelling leftover DCA limit for closed %s: %s", sym, exc)
                     self._cancel_existing_limit_tps(sym, pos["side"], ex_ord_list)
                     self._reconcile_missing_position(pos, now_ms, trigger_source="sync_with_exchange")
+                    continue
+
+                if pos.get("status") == "PENDING_OPEN":
+                    self.recover_pending_open_positions(ex_pos_list=[ex_pos_map[sym]], ex_ord_list=ex_ord_list)
                     continue
 
                 ep_ex = ex_pos_map[sym]
@@ -1347,13 +1364,6 @@ class VikaExecutor:
         if self.dry_run or not self.client.has_credentials:
             self._last_closed_pnl_debug[pos_id] = {"dry_run": True, "records": []}
             return False, 0.0, fallback_px
-        try:
-            closed_list = self.client.get_closed_pnl(sym, start_ms=max(0, opened_at - 60_000), limit=50)
-        except Exception as exc:
-            logger.warning("get_closed_pnl failed for %s: %s", sym, exc)
-            self._last_closed_pnl_debug[pos_id] = {"error": str(exc)}
-            return False, 0.0, fallback_px
-
         last_closed_ms = self.journal.get_last_closed_at_ms(sym)
         if last_closed_ms > 0 and last_closed_ms < opened_at:
             cutoff_ms = max(opened_at - 30_000, last_closed_ms + 1)
@@ -1362,11 +1372,26 @@ class VikaExecutor:
         else:
             cutoff_ms = opened_at - 30_000
 
+        max_attempts = 2 if pos.get("status") == "OPEN" else 1
+        closed_list: List[Dict[str, Any]] = []
         matched: List[Dict[str, Any]] = []
-        for item in closed_list:
-            upd = int(item.get("updatedTime") or item.get("createdTime") or 0)
-            if upd >= cutoff_ms:
-                matched.append(item)
+        for attempt in range(max_attempts):
+            if attempt > 0:
+                time.sleep(0.5)
+            try:
+                closed_list = self.client.get_closed_pnl(sym, start_ms=max(0, opened_at - 60_000), limit=50)
+            except Exception as exc:
+                logger.warning("get_closed_pnl failed for %s (attempt %d/%d): %s", sym, attempt + 1, max_attempts, exc)
+                self._last_closed_pnl_debug[pos_id] = {"error": str(exc), "attempt": attempt + 1}
+                if attempt + 1 >= max_attempts:
+                    return False, 0.0, fallback_px
+                continue
+            matched = [
+                item for item in closed_list
+                if int(item.get("updatedTime") or item.get("createdTime") or 0) >= cutoff_ms
+            ]
+            if matched:
+                break
 
         self._last_closed_pnl_debug[pos_id] = {
             "cutoff_ms": cutoff_ms,
@@ -1563,7 +1588,7 @@ class VikaExecutor:
                         sz_after = float(ep_after.get("size") or 0.0)
                         avg_after = float(ep_after.get("avgPrice") or pos["entry_price"])
                         if sz_after > float(pos["qty"]) + eps_qty or (
-                            cancel_res is False and abs(avg_after - float(pos["entry_price"])) >= tick
+                            cancel_res is False and abs(avg_after - float(pos["entry_price"])) >= tick * 0.5
                         ):
                             delta_qty = max(0.0, sz_after - float(pos["qty"]))
                             tot_dca_filled = float(pos.get("dca_filled_qty") or 0.0) + delta_qty
@@ -1687,48 +1712,93 @@ class VikaExecutor:
             spec = self.specs.get(sym)
             qty_step = spec.qty_step if spec and spec.qty_step > 0 else 0.001
             tick = spec.tick_size if spec and spec.tick_size > 0 else 1e-6
+            prev_qty = float(pos["qty"])
+            prev_ep = float(pos["entry_price"])
+            eps_qty = max(qty_step * 0.5, prev_qty * 1e-6, 1e-9)
 
-            # Cancel pending resting DCA limit order if one exists
-            dca_oid = str(pos.get("dca_order_id") or "")
-            if pos.get("dca_status") == "PENDING" and dca_oid and (not self.dry_run) and self.client.has_credentials:
+            opened_slot_mode = "SPLIT"
+            raw_filters = pos.get("filters_json")
+            if raw_filters:
                 try:
-                    self.client.cancel_order(sym, dca_oid)
-                except Exception as exc:
-                    logger.warning("Failed cancelling pending DCA order %s before manual DCA for %s: %s", dca_oid, sym, exc)
+                    fmeta = json.loads(raw_filters) if isinstance(raw_filters, str) else dict(raw_filters)
+                    if isinstance(fmeta, dict) and fmeta.get("slot_entry_mode"):
+                        opened_slot_mode = str(fmeta["slot_entry_mode"]).upper()
+                except Exception:
+                    pass
 
-            # Determine quantity for Leg-2 market add
             planned_dca_qty = float(pos.get("dca_qty") or 0.0)
             filled_dca_qty = float(pos.get("dca_filled_qty") or 0.0)
+            cur_px = float(self.last_exchange_positions.get(sym, {}).get("markPrice") or 0.0)
+
+            # Cancel pending resting DCA limit order (if any) and verify live exchange position first
+            dca_oid = str(pos.get("dca_order_id") or "")
+            cancel_res: Optional[bool] = None
+            if (not self.dry_run) and self.client.has_credentials:
+                if pos.get("dca_status") == "PENDING" and dca_oid:
+                    try:
+                        cancel_res = self.client.cancel_order(sym, dca_oid)
+                    except Exception as exc:
+                        logger.error("Failed cancelling pending DCA order %s before manual DCA for %s: %s", dca_oid, sym, exc)
+                        return False, f"❌ Не удалось отменить лимитку 2-го колена {sym}: {exc}"
+                try:
+                    ex_p_pre = self.client.get_positions(sym)
+                except Exception as exc:
+                    ex_p_pre = None
+                    logger.warning("Pre-manual-DCA position check warning for %s: %s", sym, exc)
+                if ex_p_pre is not None:
+                    if not ex_p_pre or float(ex_p_pre[0].get("size") or 0.0) <= 0:
+                        return False, f"❌ Позиция {sym} уже закрыта на бирже."
+                    ep_pre = ex_p_pre[0]
+                    sz_pre = float(ep_pre.get("size") or 0.0)
+                    mp_pre = float(ep_pre.get("markPrice") or 0.0)
+                    if mp_pre > 0:
+                        cur_px = mp_pre
+                    if sz_pre > prev_qty + eps_qty:
+                        delta_pre = max(0.0, sz_pre - prev_qty)
+                        filled_dca_qty += delta_pre
+                        already_full = (
+                            (planned_dca_qty > 0 and filled_dca_qty >= planned_dca_qty * 0.99)
+                            or (cancel_res is False and planned_dca_qty <= 0)
+                        )
+                        if already_full:
+                            try:
+                                pre_ords = self.client.get_open_orders(sym)
+                            except Exception:
+                                pre_ords = []
+                            self._handle_dca_fill_on_exchange(pos, ep_pre, pre_ords, dca_filled_qty=filled_dca_qty)
+                            return False, f"ℹ️ 2-е колено {sym} уже исполнилось лимиткой и синхронизировано."
+                        prev_qty = sz_pre
+                        prev_ep = float(ep_pre.get("avgPrice") or prev_ep)
+
+            if cur_px <= 0:
+                cur_px = prev_ep
+
+            # Determine quantity for Leg-2 market add
             add_qty = max(0.0, planned_dca_qty - filled_dca_qty)
             if add_qty <= 0:
                 in_storm = bool(pos.get("in_storm"))
                 leg1_frac = self.storm_leg1_pct if in_storm else self.dca_leg1_pct
                 leg1_margin = float(pos.get("margin_usd") or 0.0)
-                m2 = leg1_margin * ((1.0 - leg1_frac) / max(leg1_frac, 0.05))
-                cur_px = 0.0
-                if sym in self.last_exchange_positions:
-                    cur_px = float(self.last_exchange_positions[sym].get("markPrice") or 0.0)
-                if cur_px <= 0:
-                    cur_px = float(pos["entry_price"])
+                if opened_slot_mode == "100":
+                    # Position already entered at 100% of slot -> manual 2nd leg adds 1x slot (capped)
+                    m2 = min(leg1_margin, self.max_margin_usd)
+                else:
+                    # Position entered at Leg-1 split (35% / 30% storm) -> add remaining 65% / 70% of slot
+                    m2 = min(leg1_margin * ((1.0 - leg1_frac) / max(leg1_frac, 0.05)), self.max_margin_usd)
                 add_qty = round_step_down((m2 * self.leverage) / max(cur_px, 1e-9), qty_step)
             else:
                 add_qty = round_step_down(add_qty, qty_step)
 
             min_qty = spec.min_order_qty if spec else 0.0
-            if add_qty <= 0 or (min_qty > 0 and add_qty < min_qty):
-                return False, f"⚠️ Расчётный объём 2-го колена для {sym} ({add_qty}) меньше минимального лота."
+            min_notional = max(spec.min_notional, 5.0) if spec else 5.0
+            if add_qty <= 0 or (min_qty > 0 and add_qty < min_qty) or (add_qty * cur_px) < min_notional:
+                return False, f"⚠️ Расчётный объём 2-го колена для {sym} ({add_qty}) меньше минимального лота/номинала."
 
             orig_sl = float(pos.get("sl_price") or 0.0)
             if self.dry_run or not self.client.has_credentials:
-                cur_px = float(
-                    self.last_exchange_positions.get(sym, {}).get("markPrice")
-                    or pos["entry_price"]
-                )
-                prev_qty = float(pos["qty"])
-                prev_ep = float(pos["entry_price"])
-                new_qty = prev_qty + add_qty
-                new_ep = round_tick(((prev_qty * prev_ep) + (add_qty * cur_px)) / max(new_qty, 1e-9), tick)
-                ep_ex = {"avgPrice": new_ep, "size": new_qty, "stopLoss": orig_sl}
+                new_qty_est = prev_qty + add_qty
+                new_ep_est = round_tick(((prev_qty * prev_ep) + (add_qty * cur_px)) / max(new_qty_est, 1e-9), tick)
+                ep_ex = {"avgPrice": new_ep_est, "size": new_qty_est, "stopLoss": orig_sl}
                 ex_ords: List[Dict[str, Any]] = []
             else:
                 priv = self.client._require_private()
@@ -1749,18 +1819,38 @@ class VikaExecutor:
                 if resp.get("retCode") != 0:
                     return False, f"❌ Ошибка Bybit при доборе {sym}: {resp.get('retMsg', resp)}"
 
-                time.sleep(0.5)
                 ep_ex = {}
                 ex_ords = []
+                confirmed_dca = False
+                for _ in range(6):
+                    time.sleep(0.5)
+                    try:
+                        ex_p = self.client.get_positions(sym)
+                        if ex_p:
+                            cand_ep = ex_p[0]
+                            ep_ex = cand_ep
+                            if float(cand_ep.get("size") or 0.0) > prev_qty + eps_qty:
+                                confirmed_dca = True
+                                break
+                    except Exception as exc:
+                        logger.warning("Post-manual-DCA position lookup retry for %s: %s", sym, exc)
                 try:
-                    ex_p = self.client.get_positions(sym)
-                    if ex_p:
-                        ep_ex = ex_p[0]
                     ex_ords = self.client.get_open_orders(sym)
                 except Exception as exc:
-                    logger.warning("Post-manual-DCA exchange lookup warning for %s: %s", sym, exc)
-                if not ep_ex:
-                    ep_ex = {"avgPrice": pos["entry_price"], "size": float(pos["qty"]) + add_qty}
+                    logger.warning("Post-manual-DCA open orders lookup warning for %s: %s", sym, exc)
+
+                if not confirmed_dca:
+                    est_qty = prev_qty + add_qty
+                    est_ep = round_tick(((prev_qty * prev_ep) + (add_qty * cur_px)) / max(est_qty, 1e-9), tick)
+                    logger.warning(
+                        "Post-manual-DCA size update lagged for %s; using weighted estimate qty=%s avg=%s",
+                        sym, est_qty, est_ep,
+                    )
+                    ep_ex = {
+                        "avgPrice": est_ep,
+                        "size": est_qty,
+                        "stopLoss": ep_ex.get("stopLoss", orig_sl) if ep_ex else orig_sl,
+                    }
 
             new_ep, new_qty, new_margin, new_tp, new_be_trig, new_be_lock = self._compute_dca_targets(pos, ep_ex)
             self._replace_limit_tp_for_qty(sym, side, new_qty, new_tp, ex_ords)
@@ -1768,7 +1858,7 @@ class VikaExecutor:
             # Preserve original server-side SL from Leg 1
             if orig_sl > 0 and (not self.dry_run) and self.client.has_credentials:
                 ex_sl = float(ep_ex.get("stopLoss") or 0.0)
-                if ex_sl <= 0 or abs(ex_sl - orig_sl) >= tick:
+                if ex_sl <= 0 or abs(ex_sl - orig_sl) >= tick * 0.5:
                     try:
                         self.client.set_trading_stop(sym, orig_sl)
                     except Exception as exc:

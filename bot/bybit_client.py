@@ -8,6 +8,7 @@ import os
 import threading
 import time
 from dataclasses import dataclass
+from decimal import Decimal, ROUND_FLOOR, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -98,19 +99,25 @@ class InstrumentSpec:
 
 def round_step_down(value: float, step: float) -> float:
     """Round value down to the nearest valid exchange step size."""
-    if step <= 0:
+    if step <= 0 or not math.isfinite(value) or not math.isfinite(step):
         return value
-    precision = max(0, int(round(-math.log10(step)))) if step < 1 else 0
-    steps = math.floor((value + 1e-12) / step)
-    return round(steps * step, precision)
+    d_step = Decimal(str(step))
+    d_val = Decimal(str(value))
+    ratio = d_val / d_step
+    if ratio > 0:
+        ratio += Decimal("1e-12")
+    steps = ratio.to_integral_value(rounding=ROUND_FLOOR)
+    return float(steps * d_step)
 
 
 def round_tick(value: float, tick: float) -> float:
     """Round price to the nearest valid tick size."""
-    if tick <= 0:
+    if tick <= 0 or not math.isfinite(value) or not math.isfinite(tick):
         return value
-    precision = max(0, int(round(-math.log10(tick)))) if tick < 1 else 0
-    return round(round(value / tick) * tick, precision)
+    d_tick = Decimal(str(tick))
+    d_val = Decimal(str(value))
+    ticks = (d_val / d_tick).to_integral_value(rounding=ROUND_HALF_UP)
+    return float(ticks * d_tick)
 
 
 def fmt_num(value: float) -> str:
@@ -839,16 +846,22 @@ class BybitClient:
     def set_trading_stop(self, symbol: str, stop_loss: float, position_idx: int = 0) -> Dict[str, Any]:
         """Update server-side stop-loss (e.g., move to breakeven +0.15%)."""
         client = self._require_private()
-        resp = client.set_trading_stop(
-            category="linear",
-            symbol=symbol,
-            stopLoss=fmt_num(stop_loss),
-            slTriggerBy="MarkPrice",
-            positionIdx=position_idx,
-        )
-        if resp.get("retCode") != 0:
-            raise RuntimeError(f"set_trading_stop error: {resp}")
-        return resp["result"]
+        try:
+            resp = client.set_trading_stop(
+                category="linear",
+                symbol=symbol,
+                stopLoss=fmt_num(stop_loss),
+                slTriggerBy="MarkPrice",
+                positionIdx=position_idx,
+            )
+            if resp.get("retCode") not in (0, 34040):  # 34040 = not modified
+                raise RuntimeError(f"set_trading_stop error: {resp}")
+            return resp.get("result") or {}
+        except Exception as exc:
+            if "34040" in str(exc):
+                logger.debug("set_trading_stop 34040 (already at %s) for %s", stop_loss, symbol)
+                return {}
+            raise
 
     def get_positions(self, symbol: Optional[str] = None) -> List[Dict[str, Any]]:
         client = self._require_private()

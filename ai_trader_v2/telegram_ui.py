@@ -514,7 +514,16 @@ class VikaTelegramUI:
             pnl = float(r.get("pnl_usd") or 0.0)
             pct = float(r.get("pnl_pct") or 0.0)
             reason = str(r.get("exit_reason") or "CLOSED")
-            icon = "❌" if reason in ("SL", "HARD_SL") else ("🛡" if reason == "BE" else "✅")
+            if reason in ("SL", "HARD_SL"):
+                icon = "❌"
+            elif reason == "BE":
+                icon = "🛡"
+            elif reason == "SYNC_MISSING":
+                icon = "⚠️"
+            elif reason == "PANIC_CLOSE" and pnl <= 0:
+                icon = "🛑"
+            else:
+                icon = "✅"
             dt = datetime.fromtimestamp(int(r["closed_at"]) / 1000, tz=timezone.utc).strftime("%m-%d %H:%M")
             side_s = "L" if r["side"] == "LONG" else "S"
             dca_s = "+DCA" if r.get("dca_status") == "FILLED" else ""
@@ -681,7 +690,7 @@ class VikaTelegramUI:
                 kb = self._positions_inline_keyboard()
                 txt = self.format_open_positions()
                 if msg_id > 0:
-                    self.edit_message_text(cid, msg_id, txt, reply_markup=kb)
+                    self.edit_message_text(cid, msg_id, txt, reply_markup=kb if kb is not None else {"inline_keyboard": []})
                 else:
                     self.send_message(txt, reply_markup=kb or self.main_keyboard, chat_id=cid)
                 if not ok:

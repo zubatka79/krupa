@@ -349,6 +349,13 @@ class VikaJournal:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def set_order_id(self, pos_id: int, order_id: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE positions SET order_id = ? WHERE id = ?",
+                (str(order_id), int(pos_id)),
+            )
+
     def finalize_pending_open(
         self,
         pos_id: int,
@@ -663,7 +670,9 @@ class VikaJournal:
 
     def get_total_realized_stats(self) -> Dict[str, Any]:
         with self._lock, self._connect() as conn:
-            rows = conn.execute("SELECT pnl_usd, exit_reason FROM positions WHERE status = 'CLOSED'").fetchall()
+            rows = conn.execute(
+                "SELECT pnl_usd, exit_reason FROM positions WHERE status = 'CLOSED' AND COALESCE(exit_reason, '') != 'SYNC_MISSING'"
+            ).fetchall()
             n = len(rows)
             pnl = sum(float(r["pnl_usd"] or 0.0) for r in rows)
             wins = sum(1 for r in rows if float(r["pnl_usd"] or 0.0) > 0)
