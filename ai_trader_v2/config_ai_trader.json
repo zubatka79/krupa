@@ -21,7 +21,7 @@
   "max_total_margin_pct": 85.0,
   "margin_fee_reserve_mult": 1.01,
   "max_per_symbol": 1,
-  "daily_loss_limit_pct": 0.0,
+  "daily_loss_limit_pct": 6.0,
   "cooldown_bars_long": 3,
   "cooldown_bars_short": 4,
   "cooldown_bars_after_close": 4,

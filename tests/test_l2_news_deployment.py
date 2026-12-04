@@ -172,7 +172,7 @@ def test_1_configs_and_macro_calendar() -> None:
         assert c["probation_sl_count"] == 2
         assert c["probation_window_days"] == 21
         assert c["probation_pause_days"] == 14
-        assert c["daily_loss_limit_pct"] == 0.0
+        assert c["daily_loss_limit_pct"] == 6.0
         assert c["dca"]["be_lock_pct"] == 0.30
         assert c["dca"]["leg1_pct"] == 50.0 and c["dca"]["leg2_pct"] == 50.0
         assert c["dca"]["storm_size_mult"] == 0.50
