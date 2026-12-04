@@ -16,6 +16,7 @@ Features:
 
 from __future__ import annotations
 
+import html
 import json
 import logging
 import threading
@@ -33,6 +34,8 @@ from bot.bybit_client import BybitClient, InstrumentSpec, fmt_num, round_step_do
 logger = logging.getLogger("vika.executor")
 
 SYNC_MISSING_BACKFILL_MS = 24 * 3_600_000
+SETUP_RETRY_SEC = 900
+SL_ALERT_EVERY_SEC = 600
 
 
 def format_key_badge(key_name: str, max_open_idle: int = 2) -> str:
@@ -171,6 +174,10 @@ class VikaExecutor:
         self._last_horizon_warn_ts: float = 0.0
         self._last_closed_pnl_debug: Dict[int, Any] = {}
         self._sync_missing_retry: Dict[int, Tuple[int, int]] = {}
+        # Symbols whose leverage / isolated margin Bybit did not confirm: no entries there
+        self.setup_failed: Dict[str, str] = {}
+        self._setup_retry_ts: Dict[str, float] = {}
+        self._sl_alert_ts: Dict[str, float] = {}
         if self.daily_loss_limit_pct <= 0:
             self.journal.clear_daily_halted()
         if self.journal.run_one_time_ac_reset("ac_reset_20261202_done"):
@@ -198,14 +205,43 @@ class VikaExecutor:
                 raise RuntimeError(f"Missing symbols on Bybit Linear USDT: {missing}")
             return self.specs
 
-    def ensure_margin_and_leverage(self) -> Dict[str, str]:
-        """Enforce Isolated Margin (tradeMode=1) and configured leverage (15x) for all pool symbols."""
+    def ensure_margin_and_leverage(self, symbols: Optional[List[str]] = None) -> Dict[str, str]:
+        """Enforce Isolated Margin (tradeMode=1) and configured leverage for pool symbols (all by default)."""
+        with self._lock:
+            results = self._setup_margin_and_leverage(list(symbols) if symbols is not None else list(self.coin_cfg_map), alert=symbols is None)
+            for sym, res in results.items():
+                if res.startswith("ERR"):
+                    self.setup_failed[sym] = res
+                else:
+                    self.setup_failed.pop(sym, None)
+            if symbols is None and self.setup_failed:
+                blocked = ", ".join(sorted(self.setup_failed))
+                logger.error("Entries blocked until leverage/margin is confirmed: %s", blocked)
+                self.notify(
+                    f"⛔ <b>Входы заблокированы для {len(self.setup_failed)} монет</b>: Bybit не подтвердил "
+                    f"{self.leverage}x / {self.margin_mode}\n<code>{blocked}</code>\n"
+                    f"Повторю настройку при следующем сигнале, не чаще раза в {SETUP_RETRY_SEC // 60} мин."
+                )
+            return results
+
+    def _retry_symbol_setup(self, sym: str) -> bool:
+        now = time.monotonic()
+        if now - self._setup_retry_ts.get(sym, 0.0) < SETUP_RETRY_SEC:
+            return False
+        self._setup_retry_ts[sym] = now
+        self.ensure_margin_and_leverage([sym])
+        if sym in self.setup_failed:
+            return False
+        logger.info("Leverage/margin for %s confirmed on retry, entries unblocked", sym)
+        return True
+
+    def _setup_margin_and_leverage(self, symbols: List[str], *, alert: bool) -> Dict[str, str]:
         with self._lock:
             results: Dict[str, str] = {}
             mode_lbl = "Isolated" if self.margin_mode == "ISOLATED" else "Cross"
             trade_mode = 1 if self.margin_mode == "ISOLATED" else 0
             if self.dry_run or not self.client.has_credentials:
-                for sym in self.coin_cfg_map:
+                for sym in symbols:
                     results[sym] = f"DRY_RUN ({self.leverage}x {mode_lbl})"
                 return results
 
@@ -233,8 +269,8 @@ class VikaExecutor:
                     uta_margin_err = str(exc)
                     logger.warning("UTA set_margin_mode(REGULAR_MARGIN) error: %s", exc)
 
-            margin_alert_sent = False
-            for sym in self.coin_cfg_map:
+            margin_alert_sent = not alert
+            for sym in symbols:
                 spec = self.specs.get(sym)
                 max_lev = getattr(spec, "max_leverage", None) if spec else None
                 eff_lev = self.leverage
@@ -761,6 +797,10 @@ class VikaExecutor:
             if side == "SHORT" and self.allowed_directions not in ("long_short", "only_short"):
                 return None
 
+            if sym in self.setup_failed and not self._retry_symbol_setup(sym):
+                logger.info("Skip %s %s: leverage/margin not confirmed by Bybit (%s)", sym, side, self.setup_failed.get(sym))
+                return None
+
             regime = btc_regime or self.last_btc_regime
             if regime is not None:
                 if side == "LONG" and not regime.allow_long:
@@ -1108,6 +1148,8 @@ class VikaExecutor:
                 logger.info("Restored missing server-side SL for %s @ %s", sym, pos["sl_price"])
             except Exception as exc:
                 logger.warning("Failed to restore SL for %s: %s", sym, exc)
+                if self._handle_sl_restore_failure(sym, pos, ep_ex, exc):
+                    return
 
         if ex_tp > 0:
             return
@@ -1119,6 +1161,42 @@ class VikaExecutor:
                 ex_sz = float(ep_ex.get("size") or pos["qty"])
                 if ex_sz > 0:
                     self._place_limit_tp(sym, pos["side"], ex_sz, float(pos["tp_price"]))
+
+    def _handle_sl_restore_failure(
+        self, sym: str, pos: Dict[str, Any], ep_ex: Dict[str, Any], exc: Exception
+    ) -> bool:
+        """Position has no server SL and Bybit refused a new one. Returns True when it was closed."""
+        side = str(pos["side"])
+        sl_px = float(pos["sl_price"])
+        mark = float(ep_ex.get("markPrice") or 0.0)
+        size = float(ep_ex.get("size") or 0.0)
+        crossed = mark > 0 and ((side == "LONG" and mark <= sl_px) or (side == "SHORT" and mark >= sl_px))
+        err = exc
+        if crossed and size > 0:
+            close_side = "Sell" if side == "LONG" else "Buy"
+            try:
+                self.client.close_position_market(sym, close_side, size)
+                logger.warning(
+                    "Closed %s %s at market: mark %s already beyond SL %s and server SL could not be restored",
+                    sym, side, mark, sl_px,
+                )
+                self.notify(
+                    f"⚠️ <b>{sym} {side}: стоп не встал, закрыл по рынку</b>\n"
+                    f"Цена <code>{mark}</code> уже за уровнем SL <code>{sl_px}</code>"
+                )
+                return True
+            except Exception as close_exc:
+                logger.error("Market close of %s %s without SL failed: %s", sym, side, close_exc)
+                err = close_exc
+
+        now = time.monotonic()
+        if now - self._sl_alert_ts.get(sym, 0.0) >= SL_ALERT_EVERY_SEC:
+            self._sl_alert_ts[sym] = now
+            self.notify(
+                f"🚨 <b>{sym} {side} без стопа на Bybit</b>\n"
+                f"Не удалось поставить SL <code>{sl_px}</code>: <code>{html.escape(str(err).splitlines()[0][:200])}</code>"
+            )
+        return False
 
     def _compute_dca_targets(
         self, pos: Dict[str, Any], ep_ex: Dict[str, Any]

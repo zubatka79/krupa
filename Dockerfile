@@ -19,4 +19,4 @@ RUN useradd --system --uid 10001 --home-dir /app krupa \
 
 USER krupa
 
-CMD ["python", "-u", "ai_trader_v2/run_ai_trader.py", "--demo"]
+CMD ["python", "-u", "ai_trader_v2/run_ai_trader.py"]

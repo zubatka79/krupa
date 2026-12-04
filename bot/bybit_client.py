@@ -682,6 +682,13 @@ class BybitClient:
         """Ensure the calling thread owns an initialized private pybit.HTTP session."""
         return self._require_private()
 
+    def get_api_key_info(self) -> Dict[str, Any]:
+        client = self._require_private()
+        resp = client.get_api_key_information()
+        if resp.get("retCode") != 0:
+            raise RuntimeError(f"query-api error: {resp}")
+        return resp.get("result") or {}
+
     def get_wallet_balance(self, coin: str = "USDT") -> Dict[str, float]:
         client = self._require_private()
         resp = client.get_wallet_balance(accountType="UNIFIED", coin=coin)
