@@ -59,6 +59,7 @@
     "atr_max_short": 0.48
   },
   "macro_calendar_path": "config/macro_events_utc.json",
+  "macro_auto_refresh_enabled": false,
   "macro_timezone": "Europe/Warsaw",
   "macro_pre_minutes": 60,
   "macro_post_minutes": 45,

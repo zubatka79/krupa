@@ -239,6 +239,7 @@ class VikaRunner:
         db_dir = live_db_path.parent
         self.macro_runtime_path = db_dir / "macro_events_utc.json"
         self.macro_refresh_days = float(cfg.get("macro_refresh_interval_days", 7.0))
+        self.macro_auto_refresh_enabled = bool(cfg.get("macro_auto_refresh_enabled", False))
         self.macro_guard = MacroCalendarGuard(
             self.macro_cal_path,
             runtime_override_path=self.macro_runtime_path,
@@ -277,7 +278,8 @@ class VikaRunner:
         self._stop_evt = threading.Event()
         self.version = "unknown"
         self.run_state: Optional[RunState] = None
-        self.diagnostics = BotDiagnostics()
+        diag_state_path = None if dry_run_override else (db_dir / "diagnostics_state.json")
+        self.diagnostics = BotDiagnostics(state_path=diag_state_path)
         self.diagnostics.attach_to_logger()
 
         self.tg: Optional[VikaTelegramUI] = None
@@ -365,7 +367,9 @@ class VikaRunner:
                 self._macro_refresh_running = False
 
     def maybe_refresh_macro_calendar(self, now_ms: Optional[int] = None) -> bool:
-        """Trigger non-blocking weekly (7d) or low-horizon (<14d) macro calendar refresh inside the bot loop."""
+        """Trigger non-blocking weekly (7d) or low-horizon (<14d) macro calendar refresh if explicitly enabled."""
+        if not self.macro_auto_refresh_enabled:
+            return False
         cur_ms = int(now_ms if now_ms is not None else time.time() * 1000)
         now_mono = time.monotonic()
         # Rate-limit failed/retry attempts to at most once every 12h

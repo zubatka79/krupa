@@ -23,7 +23,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
 
-from ai_trader_v2.diagnostics import BotDiagnostics, ERROR_CATEGORY_LABELS, format_uptime_ru
+from ai_trader_v2.diagnostics import BotDiagnostics, ERROR_CATEGORY_LABELS, format_uptime_ru, short_raw_detail
 from ai_trader_v2.executor import VikaExecutor
 from ai_trader_v2.journal import VikaJournal
 from ai_trader_v2.l2_market_data import BtcL2Regime
@@ -722,7 +722,14 @@ class VikaTelegramUI:
                 dt_s = fmt_warsaw_ts_ms(ev.ts_ms, "%d.%m %H:%M:%S %Z")
                 sym_tag = f" <b>{ev.symbol[:-4] if ev.symbol.endswith('USDT') else ev.symbol}</b>" if ev.symbol else ""
                 ico = "🟡" if ev.recovered else "🔴"
-                lines.append(f"  {ico} <code>{dt_s}</code>{sym_tag} — {ev.summary_ru}")
+                raw_s = short_raw_detail(ev.raw_message, max_len=120)
+                detail_line = f"\n     <code>{raw_s}</code>" if raw_s else ""
+                lines.append(f"  {ico} <code>{dt_s}</code>{sym_tag} — {ev.summary_ru}{detail_line}")
+
+        if self.executor.stale_warnings:
+            lines.append("\nℹ️ <b>Внешние позиции/ордера (не влияют на статус здоровья):</b>")
+            for w in self.executor.stale_warnings[:4]:
+                lines.append(f"  • <code>{short_raw_detail(w, max_len=100)}</code>")
         return "\n".join(lines)
 
     def format_startup_welcome(self, lev_status: Dict[str, str]) -> str:

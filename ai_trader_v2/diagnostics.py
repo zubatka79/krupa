@@ -7,13 +7,16 @@ In-memory 24-hour Diagnostics for Vika Hybrid:
 from __future__ import annotations
 
 import html
+import json
 import logging
+import os
 import re
 import threading
 import time
 from collections import Counter, deque
-from dataclasses import dataclass, field
-from typing import Any, Deque, Dict, Iterable, List, Optional, Tuple
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Deque, Dict, Iterable, List, Optional, Tuple, Union
 
 from ai_trader_v2.macro_calendar import fmt_warsaw_ts_ms
 from ai_trader_v2.vika_engine import KEY_SHORT_NAMES
@@ -338,6 +341,30 @@ def classify_error_record(logger_name: str, level: str, message: str) -> Tuple[s
     return cat, symbol, recovered, summary
 
 
+def is_ignored_informational_warning(message: str) -> bool:
+    """Return True for neutral informational notices (e.g. user's manual external positions/orders)."""
+    low = str(message or "").lower()
+    return any(
+        pat in low
+        for pat in (
+            "pre-existing untracked exchange items",
+            "untracked exchange items",
+            "внешние позиции",
+            "внешние ордера",
+            "preexisting untracked",
+        )
+    )
+
+
+def short_raw_detail(raw_message: str, max_len: int = 120) -> str:
+    """Sanitize and shorten raw log/API text for compact Telegram display."""
+    txt = " ".join(str(raw_message or "").split())
+    txt = re.sub(r"origin_string\[[^\]]*\]", "origin_string[...]", txt)
+    if len(txt) > max_len:
+        txt = txt[: max_len - 1].rstrip() + "…"
+    return _esc(txt)
+
+
 class DiagnosticsLogHandler(logging.Handler):
     """Lightweight logging.Handler capturing WARNING+ messages into BotDiagnostics."""
 
@@ -359,14 +386,21 @@ class DiagnosticsLogHandler(logging.Handler):
 
 
 class BotDiagnostics:
-    """Thread-safe in-memory 24h store for scan diagnostics and bot errors/warnings."""
+    """Thread-safe 24h store for scan diagnostics and bot errors/warnings with optional JSON persistence."""
 
-    def __init__(self, started_at_ms: Optional[int] = None) -> None:
+    def __init__(
+        self,
+        started_at_ms: Optional[int] = None,
+        state_path: Optional[Union[str, Path]] = None,
+    ) -> None:
         self.started_at_ms: int = int(started_at_ms if started_at_ms is not None else time.time() * 1000)
+        self.state_path: Optional[Path] = Path(state_path) if state_path is not None else None
         self._lock = threading.RLock()
         self._scans: Deque[ScanRecord] = deque(maxlen=200)  # ~50h at 15m intervals
         self._errors: Deque[ErrorEvent] = deque(maxlen=500)
         self._log_handler: Optional[DiagnosticsLogHandler] = None
+        if self.state_path is not None:
+            self._load_state()
 
     def attach_to_logger(self, target_logger: Optional[logging.Logger] = None) -> DiagnosticsLogHandler:
         log = target_logger if target_logger is not None else logging.getLogger()
@@ -387,6 +421,83 @@ class BotDiagnostics:
         while self._errors and self._errors[0].ts_ms < cutoff:
             self._errors.popleft()
 
+    def _load_state(self) -> None:
+        if self.state_path is None or not self.state_path.exists():
+            return
+        try:
+            raw = json.loads(self.state_path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                return
+            now_ms = int(time.time() * 1000)
+            cutoff = now_ms - DAY_MS
+            with self._lock:
+                for s in raw.get("scans", []):
+                    ts_ms = int(s.get("ts_ms") or 0)
+                    if ts_ms < cutoff:
+                        continue
+                    cands = [
+                        ScanCandidate(
+                            symbol=str(c.get("symbol", "")),
+                            side=str(c.get("side", "")),
+                            key=str(c.get("key", "")),
+                            rank=int(c.get("rank", 3)),
+                            rvol=float(c.get("rvol", 0.0)),
+                            adx15=float(c.get("adx15", 0.0)),
+                            retail_ls_z=float(c["retail_ls_z"]) if c.get("retail_ls_z") is not None else None,
+                            reason_ru=str(c.get("reason_ru", "")),
+                            categories=list(c.get("categories") or []),
+                        )
+                        for c in (s.get("candidates") or [])
+                    ]
+                    self._scans.append(
+                        ScanRecord(
+                            ts_ms=ts_ms,
+                            bar_ts_ms=int(s.get("bar_ts_ms") or ts_ms),
+                            total_evaluated=int(s.get("total_evaluated") or 0),
+                            raw_signals_count=int(s.get("raw_signals_count") or 0),
+                            passed_count=int(s.get("passed_count") or 0),
+                            opened_count=int(s.get("opened_count") or 0),
+                            rejection_counts={str(k): int(v) for k, v in (s.get("rejection_counts") or {}).items()},
+                            candidates=cands,
+                        )
+                    )
+                for e in raw.get("errors", []):
+                    ts_ms = int(e.get("ts_ms") or 0)
+                    raw_msg = str(e.get("raw_message") or "")
+                    if ts_ms < cutoff or is_ignored_informational_warning(raw_msg):
+                        continue
+                    self._errors.append(
+                        ErrorEvent(
+                            ts_ms=ts_ms,
+                            level=str(e.get("level", "WARNING")),
+                            logger_name=str(e.get("logger_name", "")),
+                            category=str(e.get("category", "other")),
+                            symbol=str(e["symbol"]) if e.get("symbol") else None,
+                            recovered=bool(e.get("recovered", False)),
+                            summary_ru=str(e.get("summary_ru", "")),
+                            raw_message=raw_msg,
+                        )
+                    )
+                self._prune_locked(now_ms)
+        except Exception:
+            pass
+
+    def _save_state_locked(self) -> None:
+        if self.state_path is None:
+            return
+        try:
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "saved_at_ms": int(time.time() * 1000),
+                "scans": [asdict(s) for s in self._scans],
+                "errors": [asdict(e) for e in self._errors],
+            }
+            tmp_path = self.state_path.with_suffix(self.state_path.suffix + ".tmp")
+            tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp_path, self.state_path)
+        except Exception:
+            pass
+
     def record_log_event(
         self,
         *,
@@ -394,7 +505,9 @@ class BotDiagnostics:
         logger_name: str,
         message: str,
         ts_ms: Optional[int] = None,
-    ) -> ErrorEvent:
+    ) -> Optional[ErrorEvent]:
+        if is_ignored_informational_warning(message):
+            return None
         cur = int(ts_ms if ts_ms is not None else time.time() * 1000)
         cat, sym, recovered, summary_ru = classify_error_record(logger_name, level, message)
         ev = ErrorEvent(
@@ -410,6 +523,7 @@ class BotDiagnostics:
         with self._lock:
             self._errors.append(ev)
             self._prune_locked(cur)
+            self._save_state_locked()
         return ev
 
     def record_scan(
@@ -570,6 +684,7 @@ class BotDiagnostics:
         with self._lock:
             self._scans.append(rec)
             self._prune_locked(cur)
+            self._save_state_locked()
         return rec
 
     def get_latest_scan(self) -> Optional[ScanRecord]:

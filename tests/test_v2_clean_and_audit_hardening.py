@@ -892,7 +892,8 @@ def test_telegram_scan_report_and_bot_errors_buttons() -> None:
         ex.last_btc_regime = _regime(allow_l=False, allow_s=True, in_storm=True)
 
         now_ms = int(time.time() * 1000)
-        diag = BotDiagnostics(started_at_ms=now_ms - 3_725_000)  # ~1h 2m uptime
+        state_file = Path(tmp) / "diagnostics_state.json"
+        diag = BotDiagnostics(started_at_ms=now_ms - 3_725_000, state_path=state_file)  # ~1h 2m uptime
         tg = VikaTelegramUI(cfg, ex, journal, get_latest_evals=lambda: {}, diagnostics=diag)
         tg.chat_id = "12345"
         sent: List[str] = []
@@ -964,14 +965,18 @@ def test_telegram_scan_report_and_bot_errors_buttons() -> None:
         assert "HBAR" in scan_msg and "RVOL 0.85 &lt; 1.1" in scan_msg
         assert "Сводка за 24ч" in scan_msg
 
-        # 3. Trigger 🩺 Ошибки бота when clean -> then log 10006 retry + order error + network + macro
-        tg._handle_update({"message": {"chat": {"id": 12345}, "from": {"id": 12345}, "text": BTN_BOT_ERRORS}})
-        err_clean = sent[-1]
-        assert "Всё чисто" in err_clean and "1ч 2м" in err_clean
-
+        # 3. External/manual position warnings MUST NOT count as errors or turn health red
+        ex.stale_warnings = ["POS BTCUSDT Buy qty=0.01"]
         test_logger = logging.getLogger("test.vika.diag")
         handler = diag.attach_to_logger(test_logger)
         try:
+            test_logger.warning("Pre-existing untracked exchange items found: ['POS BTCUSDT Buy qty=0.01']")
+            tg._handle_update({"message": {"chat": {"id": 12345}, "from": {"id": 12345}, "text": BTN_BOT_ERRORS}})
+            err_clean = sent[-1]
+            assert "Всё чисто" in err_clean and "1ч 2м" in err_clean
+            assert "Внешние позиции/ордера" in err_clean and "BTCUSDT" in err_clean
+
+            # Now log real events and verify brief raw API/warning details appear
             test_logger.warning("Bybit retCode=10006 on kline SOLUSDT 15m (attempt 1/4); retrying in 0.5s")
             test_logger.warning("Telegram poll retry: ReadTimeout on network")
             test_logger.warning("In-bot macro calendar refresh failed (timeout) — keeping existing calendar untouched.")
@@ -987,8 +992,17 @@ def test_telegram_scan_report_and_bot_errors_buttons() -> None:
         assert "Выставление ордеров / стопов: <code>1</code>" in err_msg
         assert "Сеть / таймауты: <code>1</code>" in err_msg
         assert "Макрокалендарь: <code>1</code>" in err_msg
-        assert "SOL" in err_msg and "справился автоповтором" in err_msg
-        assert "DOT" in err_msg and "требуется внимание" in err_msg
+        assert "SOL" in err_msg and "справился автоповтором" in err_msg and "retCode=10006" in err_msg
+        assert "DOT" in err_msg and "требуется внимание" in err_msg and "place_order error 110007" in err_msg
+
+        # 4. Verify persistence across restart via diagnostics_state.json
+        assert state_file.exists()
+        diag_reloaded = BotDiagnostics(state_path=state_file)
+        assert diag_reloaded.get_24h_scan_summary()["scans_count"] == 1
+        assert diag_reloaded.get_24h_error_summary()["total"] == 4
+
+        # 5. Verify macro_auto_refresh_enabled is disabled by default in config
+        assert cfg.get("macro_auto_refresh_enabled") is False
 
         # Verify strict Telegram HTML safety & length < 4096
         for txt in (scan_msg, err_clean, err_msg):
