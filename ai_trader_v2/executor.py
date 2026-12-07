@@ -229,6 +229,20 @@ class VikaExecutor:
             return max(1, min(int(self.leverage), int(float(spec.max_leverage))))
         return max(1, int(self.leverage))
 
+    def get_effective_storm_size_mult(self) -> float:
+        """Return 1.0 when storm_slot_pct_mode == 100, else configured storm_size_mult (default 0.50)."""
+        return 1.0 if self.journal.get_storm_slot_pct_mode() == 100 else self.storm_size_mult
+
+    def reset_all_entry_locks(self) -> Dict[str, Any]:
+        """Reset all local entry locks (daily stop, AC 6h, Probation, cooldowns, AntiSalvo bar counter)."""
+        with self._lock:
+            res = self.journal.reset_all_entry_locks(current_equity=self.last_equity)
+            salvo_cnt = len(self._bar_entry_counts)
+            self._bar_entry_counts.clear()
+            res["antisalvo_cleared"] = salvo_cnt
+            logger.info("Manual entry locks reset executed: %s", res)
+            return res
+
     def _safe_sl_pct(self, sym: str, raw_sl_pct: float) -> float:
         """Clamp SL distance inside Isolated Margin liquidation threshold with maintenance margin buffer."""
         if self.margin_mode != "ISOLATED":
@@ -1095,15 +1109,15 @@ class VikaExecutor:
                 return None
 
             in_storm = bool(regime.in_storm) if regime is not None else False
-            s_mult = self.storm_size_mult if in_storm else 1.0
+            s_mult = self.get_effective_storm_size_mult() if in_storm else 1.0
             eff_cap = self.storm_max_margin_usd if in_storm else self.max_margin_usd
             dep_mode = self.journal.get_deposit_pct_mode()
             dep_mult = dep_mode / 100.0
             full_margin = min(wb * self.margin_pct * s_mult * dep_mult, eff_cap)
             if full_margin < 10.0:
                 logger.warning(
-                    "Skip %s %s: slot margin $%.2f < $10.0 minimum (wb=$%.2f, margin_pct=%.1f%%, storm=%s, dep=%d%%)",
-                    sym, side, full_margin, wb, self.margin_pct * 100.0, in_storm, dep_mode,
+                    "Skip %s %s: slot margin $%.2f < $10.0 minimum (wb=$%.2f, margin_pct=%.1f%%, storm=%s, s_mult=%.2f, dep=%d%%)",
+                    sym, side, full_margin, wb, self.margin_pct * 100.0, in_storm, s_mult, dep_mode,
                 )
                 self.notify_throttled(
                     "_last_low_margin_warn_ts",
@@ -1111,7 +1125,7 @@ class VikaExecutor:
                     f"⚠️ <b>ВХОД ПРОПУЩЕН: МАРЖА СЛОТА МЕНЬШЕ $10</b>\n"
                     f"Сигнал <code>{sym} {side}</code> отклонён: расчётная маржа слота <code>${full_margin:.2f} &lt; $10.00</code>\n"
                     f"Баланс: <code>${wb:,.2f}</code> | Слот: <code>{self.margin_pct*100:.0f}%</code> | Депозит: <code>{dep_mode}%</code>"
-                    + (" | ⚡Шторм x0.5" if in_storm else ""),
+                    + (f" | ⚡Шторм x{s_mult:g}" if in_storm else ""),
                 )
                 return None
 

@@ -255,25 +255,74 @@ class VikaTelegramUI:
         dep_mode = self.journal.get_deposit_pct_mode()
         dca_mode = self.journal.get_dca_auto_mode()
         slot_mode = self.journal.get_slot_entry_mode()
+        storm_slot_mode = self.journal.get_storm_slot_pct_mode()
         norm_lbl, _ = self._split_labels()
         dep_txt = f"💼 Депозит: {dep_mode}%"
-        dca_txt = "🪜 2-е колено: АВТО" if dca_mode == "AUTO" else "🪜 2-е колено: РУЧНОЕ (ВЫКЛ)"
+        storm_txt = f"⚡ Шторм слот: {storm_slot_mode}%"
         slot_txt = "🎯 Вход в слот: 100%" if slot_mode == "100" else f"🎯 Вход в слот: {norm_lbl}"
-        return {
-            "inline_keyboard": [
-                [{"text": dep_txt, "callback_data": "toggle_deposit_pct"}],
-                [{"text": dca_txt, "callback_data": "toggle_dca_auto"}],
-                [{"text": slot_txt, "callback_data": "toggle_slot_entry"}],
-                [{"text": "🔓 Сбросить паузы AC", "callback_data": "reset_ac_pauses_status"}],
-            ]
-        }
+        rows: List[List[Dict[str, str]]] = [
+            [{"text": dep_txt, "callback_data": "toggle_deposit_pct"}],
+            [{"text": storm_txt, "callback_data": "toggle_storm_slot_pct"}],
+            [{"text": slot_txt, "callback_data": "toggle_slot_entry"}],
+        ]
+        if slot_mode != "100":
+            dca_txt = "🪜 2-е колено: АВТО" if dca_mode == "AUTO" else "🪜 2-е колено: РУЧНОЕ (ВЫКЛ)"
+            rows.append([{"text": dca_txt, "callback_data": "toggle_dca_auto"}])
+        rows.append([{"text": "🔓 Сброс блокировок", "callback_data": "reset_locks_prompt"}])
+        return {"inline_keyboard": rows}
 
     def _macro_inline_keyboard(self) -> Dict[str, Any]:
         return {
             "inline_keyboard": [
-                [{"text": "🔓 Сбросить паузы AC", "callback_data": "reset_ac_pauses"}],
+                [{"text": "🔓 Сброс блокировок", "callback_data": "reset_locks_prompt"}],
             ]
         }
+
+    @staticmethod
+    def _reset_locks_confirm_keyboard() -> Dict[str, Any]:
+        return {
+            "inline_keyboard": [
+                [
+                    {"text": "✅ Да, сбросить блокировки", "callback_data": "reset_locks_confirm"},
+                    {"text": "❌ Отмена", "callback_data": "reset_locks_cancel"},
+                ]
+            ]
+        }
+
+    def _format_reset_locks_report(self, res: Dict[str, Any]) -> str:
+        cleared: List[str] = []
+        if res.get("daily_stop"):
+            lim_s = f"-{self.executor.daily_loss_limit_pct:g}%" if self.executor.daily_loss_limit_pct > 0 else ""
+            cleared.append(f"• Дневной стоп ({lim_s} UTC) — снят, базовое эквити обновлено")
+        ac_list = res.get("ac_pauses") or []
+        if ac_list:
+            cleared.append(f"• Паузы AC {self.executor.ac_pause_hours}ч: <code>{', '.join(ac_list)}</code>")
+        prob_list = res.get("probations") or []
+        if prob_list:
+            short_p = [s.replace("USDT", "") for s in prob_list]
+            cleared.append(f"• Coin Probation: <code>{', '.join(short_p)}</code>")
+        cd_list = res.get("cooldowns") or []
+        if cd_list:
+            cleared.append(f"• Кулдауны после закрытия: <code>{', '.join(cd_list)}</code>")
+        sl_hist_cnt = int(res.get("sl_histories_cleared") or 0)
+        if sl_hist_cnt > 0:
+            cleared.append(f"• Счётчики Hard SL (Probation): <code>{sl_hist_cnt}</code> монет")
+        salvo_cnt = int(res.get("antisalvo_cleared") or 0)
+        if salvo_cnt > 0:
+            cleared.append(f"• Счётчик AntiSalvo текущего бара: <code>{salvo_cnt}</code>")
+
+        if cleared:
+            body = "\n".join(cleared)
+            return (
+                "🔓 <b>БЛОКИРОВКИ ВХОДОВ СБРОШЕНЫ</b>\n"
+                "Открытые позиции и их SL/TP на бирже не затронуты.\n\n"
+                f"<b>Снято:</b>\n{body}"
+            )
+        return (
+            "🔓 <b>СБРОС БЛОКИРОВОК ВЫПОЛНЕН</b>\n"
+            "Активных локальных блокировок не было — входы свободны 🟢\n"
+            "Открытые позиции и их SL/TP на бирже не затронуты."
+        )
 
     def _positions_inline_keyboard(self) -> Optional[Dict[str, Any]]:
         active = self.journal.get_active_positions()
@@ -336,17 +385,26 @@ class VikaTelegramUI:
         dep_mode = self.journal.get_deposit_pct_mode()
         dca_mode = self.journal.get_dca_auto_mode()
         slot_mode = self.journal.get_slot_entry_mode()
+        storm_slot_mode = self.journal.get_storm_slot_pct_mode()
+        eff_storm_mult = self.executor.get_effective_storm_size_mult()
         norm_lbl, storm_lbl = self._split_labels()
-        dca_mode_lbl = "АВТО" if dca_mode == "AUTO" else "РУЧНОЕ (ВЫКЛ)"
-        slot_mode_lbl = "100% сразу" if slot_mode == "100" else (f"{storm_lbl} (Шторм)" if snap["in_storm"] else f"{norm_lbl} ({storm_lbl} Шторм)")
         limit_lbl = f"-{self.executor.daily_loss_limit_pct:.0f}%" if self.executor.daily_loss_limit_pct > 0 else "выкл"
-        storm_mult_note = f" ×{self.executor.storm_size_mult:g}" if (snap["in_storm"] and self.executor.storm_size_mult < 1.0) else ""
+        storm_mult_note = f" ×{eff_storm_mult:g}" if snap["in_storm"] else ""
         cap_tag = f"${snap['effective_cap_usd']:,.0f}" + (f" ⚡ШТОРМ{storm_mult_note}" if snap["in_storm"] else "")
-        dca_split = "100%" if slot_mode == "100" else (storm_lbl if snap["in_storm"] else norm_lbl)
         res_icon = "🔴" if snap["reserve_pct"] >= 78.0 else ("🟡" if snap["reserve_pct"] >= 60.0 else "🟢")
 
-        slot_pct_i = int(round(self.executor.margin_pct * 100))
-        slots_lbl = f"{self.executor.max_same_dir}×{slot_pct_i}%"
+        norm_slot_pct = self.executor.margin_pct * 100.0
+        storm_slot_pct = norm_slot_pct * eff_storm_mult
+        fcfg = self.cfg.get("filters", {}) or {}
+        min_adx15 = float(fcfg.get("min_adx15", 0.0) or 0.0)
+        min_rvol_l = float(fcfg.get("min_rvol_long", 0.0) or 0.0)
+        sl_n = self.executor.dca_sl_pct * 100.0
+        tp_n = self.executor.dca_tp_pct * 100.0
+        sl_s = self.executor.storm_sl_pct * 100.0
+        tp_s = self.executor.storm_tp_pct * 100.0
+        be_tr = self.executor.be_trigger_pct * 100.0
+        be_lk = self.executor.be_lock_pct * 100.0
+
         q4_dir_note = ""
         if self.executor.q4_idle_enabled:
             if self.executor.q4_short_enabled and not self.executor.q4_long_enabled:
@@ -359,7 +417,7 @@ class VikaTelegramUI:
             else "⚪ выкл"
         )
         lines = [
-            f"📊 <b>СТАТУС Vika Hybrid | Bybit {self.executor.mode.upper()}</b>",
+            f"📊 <b>СТАТУС Vika Hybrid (Вариант 5) | Bybit {self.executor.mode.upper()}</b>",
             f"Состояние: <b>{run_state}</b> | Плечо: <code>{self.executor.leverage}x {self.executor.margin_mode}</code>",
         ]
         if not self.executor.margin_mode_verified:
@@ -367,17 +425,34 @@ class VikaTelegramUI:
             lines.append(f"🚨 <b>ОШИБКА ИЗОЛИРОВАННОЙ МАРЖИ — ВХОДЫ ЗАБЛОКИРОВАНЫ:</b> <code>{safe_err}</code>")
         lines.extend([
             f"Режим BTC: {btc_line}",
-            f"Макроокно [-60m..+45m]: {macro_line}",
+            f"Макрокалендарь (Europe/Warsaw, [-60m..+45m)): {macro_line}",
             "",
             f"💰 Баланс: <b>${ds['current_equity']:,.2f}</b> (uPnL: <code>{snap['unr_open']:+,.2f}$</code>)",
             f"📅 День (UTC): <b>{ds['daily_pnl_usd']:+,.2f}$ ({ds['daily_pnl_pct']:+.2f}%)</b> | Лимит: <code>{limit_lbl}</code>",
             f"🏆 Итого: <b>{stats['pnl_usd']:+,.2f}$</b> | Сделок: <code>{stats['trades']}</code> (WR <code>{stats['wr']:.1f}%</code> | HardSL <code>{stats['sl']}</code> | BE <code>{stats['be']}</code>)",
             "",
-            f"🧩 Слоты <b>{slots_lbl}</b> (Депозит: <b>{dep_mode}%</b> | Вход: <b>{slot_mode_lbl}</b>): 🟢L <b>{snap['open_long']}/{self.executor.max_same_dir}</b> | 🔴S <b>{snap['open_short']}/{self.executor.max_same_dir}</b> | Всего <b>{snap['open_total']}/{self.executor.max_open}</b>",
+        ])
+        if slot_mode == "100":
+            lines.extend([
+                f"🎯 Вход: <b>100% одним ордером (без DCA)</b> | Депозит: <b>{dep_mode}%</b>",
+                f"📐 Слот ({self.executor.max_same_dir}×{norm_slot_pct:g}%): <code>{norm_slot_pct:g}%</code> обычный / <code>{storm_slot_pct:g}%</code> шторм (⚡Шторм слот: <b>{storm_slot_mode}%</b>)",
+                f"🧩 Позиции: 🟢L <b>{snap['open_long']}/{self.executor.max_same_dir}</b> | 🔴S <b>{snap['open_short']}/{self.executor.max_same_dir}</b> | Всего <b>{snap['open_total']}/{self.executor.max_open}</b>",
+                f"🛡 SL/TP: <code>-{sl_n:g}% / +{tp_n:g}%</code> (шторм <code>-{sl_s:g}% / +{tp_s:g}%</code>) | BE: <code>+{be_tr:g}% → +{be_lk:.2f}%</code>",
+            ])
+        else:
+            dca_mode_lbl = "АВТО" if dca_mode == "AUTO" else "РУЧНОЕ (ВЫКЛ)"
+            dca_split = storm_lbl if snap["in_storm"] else norm_lbl
+            lines.extend([
+                f"🎯 Вход: <b>{norm_lbl} / {storm_lbl} (SPLIT DCA)</b> | Депозит: <b>{dep_mode}%</b>",
+                f"📐 Слот ({self.executor.max_same_dir}×{norm_slot_pct:g}%): <code>{norm_slot_pct:g}%</code> обычный / <code>{storm_slot_pct:g}%</code> шторм (⚡Шторм слот: <b>{storm_slot_mode}%</b>)",
+                f"🧩 Позиции: 🟢L <b>{snap['open_long']}/{self.executor.max_same_dir}</b> | 🔴S <b>{snap['open_short']}/{self.executor.max_same_dir}</b> | Всего <b>{snap['open_total']}/{self.executor.max_open}</b>",
+                f"🛡 SL/TP: <code>-{sl_n:g}% / +{tp_n:g}%</code> (шторм <code>-{sl_s:g}% / +{tp_s:g}%</code>) | BE: <code>+{be_tr:g}% → +{be_lk:.2f}%</code>",
+                f"🪜 DCA ({dca_split}, <b>{dca_mode_lbl}</b>): <code>{snap['dca_pending']}</code> в стакане | <code>{snap['dca_filled']}</code> залито",
+            ])
+        lines.extend([
+            f"🔎 Фильтры V5: <code>ADX15 ≥ {min_adx15:g}</code> | <code>LONG RVOL ≥ {min_rvol_l:g}</code>",
             f"🎯 Добор Q4 (Swing Trap): {q4_state}",
-            f"🛡 AntiSalvo: <code>≤{self.executor.max_entries_per_bar_l}L / ≤{self.executor.max_entries_per_bar_s}S за бар, ≤{self.executor.max_same_key}/ключ</code>",
             f"💼 Кап слота: <code>{cap_tag}</code> | {res_icon} Резерв Bybit: <b>{snap['reserve_pct']:.1f}% / {snap['limit_pct']:.0f}%</b> (<code>${snap['reserved_usd']:,.1f}</code>)",
-            f"🪜 DCA ({dca_split}, <b>{dca_mode_lbl}</b>): <code>{snap['dca_pending']}</code> в стакане | <code>{snap['dca_filled']}</code> залито | BE <code>+1.0% → +0.30%</code> + отмена DCA",
             "",
             f"🧊 Паузы (только Hard SL):",
             f"  • AC {self.executor.ac_pause_hours}ч LONG: {ac_l}",
@@ -592,10 +667,15 @@ class VikaTelegramUI:
         daily_halted = (self.executor.daily_loss_limit_pct > 0) and bool(ds.get("halted"))
         n_uniq = len(lev_status)
         ok_cnt = sum(1 for v in lev_status.values() if v.startswith("OK") or v.startswith("DRY_RUN"))
-        ls_max_z = float(self.cfg.get("filters", {}).get("retail_ls_max_abs_z", 1.0))
+        fcfg = self.cfg.get("filters", {}) or {}
+        ls_max_z = float(fcfg.get("retail_ls_max_abs_z", 1.0))
+        min_adx15 = float(fcfg.get("min_adx15", 0.0) or 0.0)
+        min_rvol_l = float(fcfg.get("min_rvol_long", 0.0) or 0.0)
 
-        slot_pct_i = int(round(self.executor.margin_pct * 100))
-        slots_lbl = f"{self.executor.max_same_dir}×{slot_pct_i}%"
+        norm_slot_pct = self.executor.margin_pct * 100.0
+        storm_slot_mode = self.journal.get_storm_slot_pct_mode()
+        eff_storm_mult = self.executor.get_effective_storm_size_mult()
+        storm_slot_pct = norm_slot_pct * eff_storm_mult
         q4_dir_note = ""
         if self.executor.q4_idle_enabled:
             if self.executor.q4_short_enabled and not self.executor.q4_long_enabled:
@@ -607,11 +687,16 @@ class VikaTelegramUI:
         dep_mode = self.journal.get_deposit_pct_mode()
         dca_mode = self.journal.get_dca_auto_mode()
         slot_mode = self.journal.get_slot_entry_mode()
-        dca_mode_lbl = "АВТО" if dca_mode == "AUTO" else "РУЧНОЕ (ВЫКЛ)"
-        slot_mode_lbl = "100% сразу" if slot_mode == "100" else f"{norm_lbl} ({storm_lbl} Шторм)"
         limit_lbl = f"-{self.executor.daily_loss_limit_pct:.0f}%" if self.executor.daily_loss_limit_pct > 0 else "выкл"
+        sl_n = self.executor.dca_sl_pct * 100.0
+        tp_n = self.executor.dca_tp_pct * 100.0
+        sl_s = self.executor.storm_sl_pct * 100.0
+        tp_s = self.executor.storm_tp_pct * 100.0
+        be_tr = self.executor.be_trigger_pct * 100.0
+        be_lk = self.executor.be_lock_pct * 100.0
+
         lines = [
-            f"🤖 <b>ЗАПУСК: Vika Hybrid (All-Thick-18)</b>",
+            f"🤖 <b>ЗАПУСК: Vika Hybrid — Вариант 5 (All-Thick-18)</b>",
         ]
         if not self.executor.margin_mode_verified:
             safe_err = str(self.executor.margin_mode_error).replace("<", "&lt;").replace(">", "&gt;")
@@ -625,13 +710,23 @@ class VikaTelegramUI:
         lines.extend([
             f"Биржа: <code>Bybit {self.executor.mode.upper()} | {self.executor.leverage}x {self.executor.margin_mode} ({ok_cnt}/{n_uniq})</code>",
             f"Пул: <b>{self.n_long} LONG + {self.n_short} SHORT</b> | Добор <code>Q4 (Swing Trap)</code>: <b>{q4_txt}</b> | Retail L/S: <code>z &gt; +{ls_max_z:.1f}</code> (LONG), <code>z &lt; -{ls_max_z:.1f}</code> (SHORT)",
-            f"Риск: <b>{slots_lbl}</b> | Кап <code>${self.executor.max_margin_usd:,.0f}</code> (шторм <code>${self.executor.storm_max_margin_usd:,.0f}</code>, ×{self.executor.storm_size_mult:g}) | Резерв <code>≤{self.executor.max_total_margin_pct*100:.0f}%</code> | Дн.стоп: <code>{limit_lbl}</code>",
-            f"DCA: <code>{norm_lbl} (-{self.executor.dca_step_pct*100:g}% / SL -{self.executor.dca_sl_pct*100:g}% / TP +{self.executor.dca_tp_pct*100:g}%)</code> | Шторм: <code>{storm_lbl} (-{self.executor.storm_step_pct*100:g}% / SL -{self.executor.storm_sl_pct*100:g}% / TP +{self.executor.storm_tp_pct*100:g}%)</code>",
-            f"Режим: вход <b>{slot_mode_lbl}</b> | 2-е колено <b>{dca_mode_lbl}</b> | депозит <b>{dep_mode}%</b>",
-            f"BE: <code>+1.0% → +0.30%</code> (по закрытию 15m) + авто-снятие DCA | AC 6ч &amp; Probation: <code>только Hard SL</code>",
+            f"Фильтры V5: <code>ADX15 ≥ {min_adx15:g}</code> | <code>LONG RVOL ≥ {min_rvol_l:g}</code>",
+            f"Слот: <code>{norm_slot_pct:g}%</code> обычный / <code>{storm_slot_pct:g}%</code> шторм (⚡Шторм слот: <b>{storm_slot_mode}%</b>, ×{eff_storm_mult:g}) | Депозит: <b>{dep_mode}%</b>",
+            f"Риск: кап <code>${self.executor.max_margin_usd:,.0f}</code> (шторм <code>${self.executor.storm_max_margin_usd:,.0f}</code>) | Резерв <code>≤{self.executor.max_total_margin_pct*100:.0f}%</code> | Дн.стоп: <code>{limit_lbl}</code>",
+            f"SL/TP: <code>-{sl_n:g}% / +{tp_n:g}%</code> (шторм <code>-{sl_s:g}% / +{tp_s:g}%</code>) | BE: <code>+{be_tr:g}% → +{be_lk:.2f}%</code>",
+        ])
+        if slot_mode == "100":
+            lines.append("Режим входа: <b>100% одним ордером (без DCA)</b> | AC 6ч &amp; Probation: <code>только Hard SL</code>")
+        else:
+            dca_mode_lbl = "АВТО" if dca_mode == "AUTO" else "РУЧНОЕ (ВЫКЛ)"
+            lines.append(
+                f"Режим входа: <b>SPLIT {norm_lbl} / {storm_lbl}</b> | 2-е колено: <b>{dca_mode_lbl}</b> "
+                f"(шаг <code>-{self.executor.dca_step_pct*100:g}%</code> / шторм <code>-{self.executor.storm_step_pct*100:g}%</code>)"
+            )
+        lines.extend([
             f"Баланс: <b>${ds['current_equity']:,.2f}</b> | Резерв: <code>{snap['reserve_pct']:.1f}%</code>",
             f"BTC: {btc.mode_label if btc else '⏳ сканируется'}",
-            f"Макро: {macro_st.short_label if macro_st else '⚪ выкл'}",
+            f"Макро (Europe/Warsaw): {macro_st.short_label if macro_st else '⚪ выкл'}",
         ])
         if self.executor.stale_warnings:
             lines.append("\n⚠️ <b>Внешние позиции/ордера (не закрыты):</b>")
@@ -715,6 +810,16 @@ class VikaTelegramUI:
                     self.edit_message_text(cid, msg_id, txt, reply_markup=kb)
                 else:
                     self.send_message(txt, reply_markup=kb, chat_id=cid)
+            elif cdata == "toggle_storm_slot_pct":
+                cur_st = self.journal.get_storm_slot_pct_mode()
+                new_st = self.journal.set_storm_slot_pct_mode(100 if cur_st == 50 else 50)
+                self._answer_callback(cq["id"], f"⚡ Шторм слот: {new_st}%")
+                kb = self._status_inline_keyboard()
+                txt = self.format_status()
+                if msg_id > 0:
+                    self.edit_message_text(cid, msg_id, txt, reply_markup=kb)
+                else:
+                    self.send_message(txt, reply_markup=kb, chat_id=cid)
             elif cdata == "toggle_dca_auto":
                 cur_dca = self.journal.get_dca_auto_mode()
                 new_dca = self.journal.set_dca_auto_mode("MANUAL" if cur_dca == "AUTO" else "AUTO")
@@ -738,6 +843,33 @@ class VikaTelegramUI:
                     self.edit_message_text(cid, msg_id, txt, reply_markup=kb)
                 else:
                     self.send_message(txt, reply_markup=kb, chat_id=cid)
+            elif cdata == "reset_locks_prompt":
+                self._answer_callback(cq["id"])
+                self.send_message(
+                    "⚠️ <b>ПОДТВЕРЖДЕНИЕ: СБРОС БЛОКИРОВОК ВХОДОВ</b>\n\n"
+                    "Будут сброшены: дневной стоп (-8% UTC), паузы AC 6ч, карантин Coin Probation, "
+                    "все кулдауны и счётчик AntiSalvo.\n"
+                    "<b>Открытые позиции и их SL/TP на бирже затронуты НЕ будут.</b>\n\n"
+                    "Подтвердить сброс?",
+                    reply_markup=self._reset_locks_confirm_keyboard(),
+                    chat_id=cid,
+                )
+            elif cdata == "reset_locks_confirm":
+                res = self.executor.reset_all_entry_locks()
+                self._answer_callback(cq["id"], "🔓 Блокировки сброшены")
+                report = self._format_reset_locks_report(res)
+                if msg_id > 0:
+                    self.edit_message_text(cid, msg_id, report, reply_markup={"inline_keyboard": []})
+                else:
+                    self.send_message(report, chat_id=cid)
+                self.send_message(self.format_status(), reply_markup=self._status_inline_keyboard(), chat_id=cid)
+            elif cdata == "reset_locks_cancel":
+                self._answer_callback(cq["id"], "Отменено")
+                cancel_txt = "❌ Сброс блокировок отменён."
+                if msg_id > 0:
+                    self.edit_message_text(cid, msg_id, cancel_txt, reply_markup={"inline_keyboard": []})
+                else:
+                    self.send_message(cancel_txt, chat_id=cid)
             elif cdata == "reset_ac_pauses":
                 self.journal.clear_ac_pauses()
                 self._answer_callback(cq["id"], "🔓 Паузы AC 6ч (LONG и SHORT) сброшены")

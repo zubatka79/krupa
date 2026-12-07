@@ -694,3 +694,140 @@ def test_variant5_adx15_rvol_100pct_slot_and_warsaw_dst_news_filter() -> None:
     assert ev_l_blk.final_signal is None
     assert "LOW_RVOL" in (ev_l_blk.block_reason or "") and "LOW_ADX15" in (ev_l_blk.block_reason or "")
 
+
+def test_variant5_telegram_ui_storm_slot_toggle_and_2step_lock_reset() -> None:
+    """Variant 5 Telegram UI: clean 100%-mode texts, Storm Slot 50%/100% toggle (persisted), and 2-step lock reset."""
+    cfg = _load_cfg()
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / "v5_ui.db"
+        journal = VikaJournal(db_path)
+        mock = _HardeningClient(wallet_balance=2000.0, equity=2000.0)
+        mock.market_prices["DOTUSDT"] = 100.0
+        mock.market_prices["SOLUSDT"] = 100.0
+        ex = VikaExecutor(cfg, mock, journal)
+        _attach_specs(ex)
+        ex.last_btc_regime = _regime(allow_l=True, allow_s=True, in_storm=True)
+
+        tg = VikaTelegramUI(cfg, ex, journal, get_latest_evals=lambda: {})
+        tg.chat_id = "12345"
+        sent_msgs: List[Tuple[str, Any]] = []
+        edited_msgs: List[Tuple[str, Any]] = []
+        tg.send_message = lambda text, reply_markup=None, parse_mode="HTML", chat_id=None: (sent_msgs.append((text, reply_markup)) or True)
+        tg.edit_message_text = lambda cid, mid, text, reply_markup=None, parse_mode="HTML": (edited_msgs.append((text, reply_markup)) or True)
+        tg._answer_callback = lambda cid, text="": None
+
+        # 1. Variant 5 startup & /status texts in 100% mode: no DCA 50/50 or "2-е колено: АВТО"
+        welcome = tg.format_startup_welcome({"DOTUSDT": "OK (10x Isolated)"})
+        status_txt = tg.format_status()
+        for txt in (welcome, status_txt):
+            assert "100% одним ордером (без DCA)" in txt
+            assert "ADX15 ≥ 18" in txt and "LONG RVOL ≥ 1.1" in txt
+            assert "Europe/Warsaw" in txt
+            assert "15%" in txt and "7.5%" in txt
+            assert "50/50" not in txt and "40/60" not in txt
+            assert "2-е колено" not in txt
+
+        kb = tg._status_inline_keyboard()
+        cb_ids = [btn["callback_data"] for row in kb["inline_keyboard"] for btn in row]
+        assert "toggle_storm_slot_pct" in cb_ids
+        assert "reset_locks_prompt" in cb_ids
+        assert "toggle_dca_auto" not in cb_ids
+
+        # 2. Storm Slot 50% (default) -> 0.5x = $150 margin; toggle to 100% -> 1.0x = $300 margin + survives restart
+        assert journal.get_storm_slot_pct_mode() == 50
+        ev_dot = CoinEvaluation(
+            symbol="DOTUSDT", key="K1_EMA_TREND_PB", bar_ts=1_795_000_000_000, close_price=100.0, rvol=1.6,
+            adx15=22.0, bbw15=2.0, atr15_pct=0.4, funding_rate=0.0, funding_bps=0.0,
+            div4h_bear_strong=False, div4h_bull_strong=False, n2_blocked=False, slope4h_pct=-0.4,
+            raw_signal="SHORT", final_signal="SHORT",
+        )
+        pid_50 = ex.open_signal(ev_dot)
+        assert pid_50 is not None
+        pos_50 = journal.get_position_by_id(pid_50)
+        assert abs(float(pos_50["margin_usd"]) - 150.0) < 1.0
+        assert abs(float(pos_50["sl_price"]) - 105.0) < 0.05  # Storm -5% SL preserved
+        assert abs(float(pos_50["tp_price"]) - 98.4) < 0.05   # Storm +1.6% TP preserved
+
+        # Toggle Storm Slot via Telegram callback
+        tg._handle_update({
+            "callback_query": {
+                "id": "cb1",
+                "from": {"id": 12345},
+                "message": {"chat": {"id": 12345}, "message_id": 10},
+                "data": "toggle_storm_slot_pct",
+            }
+        })
+        assert journal.get_storm_slot_pct_mode() == 100
+        assert "15%</code> шторм" in edited_msgs[-1][0]
+
+        # Simulate restart: new journal & executor reading same SQLite DB
+        journal2 = VikaJournal(db_path)
+        assert journal2.get_storm_slot_pct_mode() == 100
+        ex2 = VikaExecutor(cfg, mock, journal2)
+        _attach_specs(ex2)
+        ex2.last_btc_regime = _regime(allow_l=True, allow_s=True, in_storm=True)
+        ev_sol = CoinEvaluation(
+            symbol="SOLUSDT", key="K6_VWAP_RECLAIM", bar_ts=1_795_000_000_000, close_price=100.0, rvol=1.6,
+            adx15=22.0, bbw15=2.0, atr15_pct=0.4, funding_rate=0.0, funding_bps=0.0,
+            div4h_bear_strong=False, div4h_bull_strong=False, n2_blocked=False, slope4h_pct=-0.4,
+            raw_signal="SHORT", final_signal="SHORT",
+        )
+        pid_100 = ex2.open_signal(ev_sol)
+        assert pid_100 is not None
+        pos_100 = journal2.get_position_by_id(pid_100)
+        assert abs(float(pos_100["margin_usd"]) - 300.0) < 1.0
+        assert abs(float(pos_100["sl_price"]) - 105.0) < 0.05
+        assert abs(float(pos_100["tp_price"]) - 98.4) < 0.05
+
+        # 3. 2-step Lock Reset: set daily stop, AC 6h, Probation, cooldown, AntiSalvo; cancel -> intact; confirm -> cleared
+        now_ms = int(time.time() * 1000)
+        journal2.ensure_daily_state(2000.0)
+        journal2.mark_daily_halted(True)
+        journal2.set_ac_pause_until_ms("LONG", now_ms + 3_600_000)
+        journal2.set_ac_pause_until_ms("SHORT", now_ms + 3_600_000)
+        journal2.record_coin_hard_sl("ADAUSDT", now_ms, threshold=1, pause_days=14)
+        journal2.set_cooldown_until_ms("ETHUSDT", now_ms + 1_800_000, side="SHORT")
+        ex2._bar_entry_counts[(1_795_000_000_000, "SHORT")] = 2
+
+        tg2 = VikaTelegramUI(cfg, ex2, journal2, get_latest_evals=lambda: {})
+        tg2.chat_id = "12345"
+        sent2: List[Tuple[str, Any]] = []
+        edited2: List[Tuple[str, Any]] = []
+        tg2.send_message = lambda text, reply_markup=None, parse_mode="HTML", chat_id=None: (sent2.append((text, reply_markup)) or True)
+        tg2.edit_message_text = lambda cid, mid, text, reply_markup=None, parse_mode="HTML": (edited2.append((text, reply_markup)) or True)
+        tg2._answer_callback = lambda cid, text="": None
+
+        # Step 1: prompt does NOT clear locks yet
+        tg2._handle_update({
+            "callback_query": {"id": "cb2", "from": {"id": 12345}, "message": {"chat": {"id": 12345}, "message_id": 20}, "data": "reset_locks_prompt"}
+        })
+        assert journal2.ensure_daily_state(1800.0)["halted"] is True
+        assert any("reset_locks_confirm" in str(m[1]) for m in sent2)
+
+        # Cancel leaves all locks intact
+        tg2._handle_update({
+            "callback_query": {"id": "cb3", "from": {"id": 12345}, "message": {"chat": {"id": 12345}, "message_id": 21}, "data": "reset_locks_cancel"}
+        })
+        assert journal2.get_ac_pause_until_ms("LONG") > now_ms
+
+        # Step 2: confirm clears all locks without touching open positions!
+        open_before = len(journal2.get_active_positions())
+        ex_pos_before = dict(mock.positions)
+        tg2._handle_update({
+            "callback_query": {"id": "cb4", "from": {"id": 12345}, "message": {"chat": {"id": 12345}, "message_id": 22}, "data": "reset_locks_confirm"}
+        })
+        assert journal2.ensure_daily_state(2000.0)["halted"] is False
+        assert journal2.get_ac_pause_until_ms("LONG") == 0
+        assert journal2.get_ac_pause_until_ms("SHORT") == 0
+        assert journal2.get_coin_probation_until_ms("ADAUSDT") == 0
+        assert journal2.get_cooldown_until_ms("ETHUSDT", "SHORT") == 0
+        assert ex2._bar_entry_counts == {}
+        assert len(journal2.get_active_positions()) == open_before
+        assert mock.positions == ex_pos_before
+        report_txt = edited2[-1][0]
+        assert "Дневной стоп" in report_txt
+        assert "LONG, SHORT" in report_txt
+        assert "ADA" in report_txt
+        assert "ETHUSDT_SHORT" in report_txt
+
+

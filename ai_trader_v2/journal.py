@@ -204,6 +204,15 @@ class VikaJournal:
         self.set_kv("slot_entry_mode", val)
         return val
 
+    def get_storm_slot_pct_mode(self) -> int:
+        v = self.get_kv("storm_slot_pct_mode", "50")
+        return 100 if str(v) == "100" else 50
+
+    def set_storm_slot_pct_mode(self, mode: int) -> int:
+        val = 100 if int(mode) == 100 else 50
+        self.set_kv("storm_slot_pct_mode", str(val))
+        return val
+
     def get_cooldown_until_ms(self, symbol: str, side: Optional[str] = None) -> int:
         if side:
             v = self.get_kv(f"cd_{symbol}_{side.upper()}", "")
@@ -351,6 +360,81 @@ class VikaJournal:
     def clear_daily_halted(self) -> None:
         with self._lock, self._connect() as conn:
             conn.execute("UPDATE daily_state SET halted = 0, halt_notified = 0 WHERE halted != 0 OR halt_notified != 0")
+
+    def reset_all_entry_locks(
+        self,
+        *,
+        current_equity: Optional[float] = None,
+        now_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """
+        Atomically clear all local entry locks (daily stop, AC 6h, Probation, cooldowns, SL history)
+        without touching any open positions or exchange orders.
+        Returns a summary of which locks were active and cleared.
+        """
+        cur = int(now_ms if now_ms is not None else time.time() * 1000)
+        day = self.today_utc()
+        daily_stop_cleared = False
+        ac_cleared: List[str] = []
+        prob_cleared: List[str] = []
+        cd_cleared: List[str] = []
+        sl_hist_cleared = 0
+
+        with self._lock, self._connect() as conn:
+            # 1. Daily stop (-8% UTC)
+            row = conn.execute("SELECT halted, halt_notified FROM daily_state WHERE day_utc = ?", (day,)).fetchone()
+            if row is not None and (int(row["halted"]) != 0 or int(row["halt_notified"]) != 0):
+                daily_stop_cleared = True
+            if current_equity is not None and float(current_equity) > 0 and daily_stop_cleared:
+                conn.execute(
+                    "UPDATE daily_state SET start_equity = ?, halted = 0, halt_notified = 0 WHERE day_utc = ?",
+                    (float(current_equity), day),
+                )
+            conn.execute("UPDATE daily_state SET halted = 0, halt_notified = 0 WHERE halted != 0 OR halt_notified != 0")
+
+            # 2. AC 6h pauses (LONG / SHORT)
+            for side_u in ("LONG", "SHORT"):
+                r = conn.execute("SELECT v FROM kv_state WHERE k = ?", (f"ac_pause_{side_u}",)).fetchone()
+                try:
+                    if r is not None and int(r["v"] or "0") > cur:
+                        ac_cleared.append(side_u)
+                except Exception:
+                    pass
+                conn.execute("INSERT OR REPLACE INTO kv_state (k, v) VALUES (?, '0')", (f"ac_pause_{side_u}",))
+
+            # 3. Coin Probation (prob_until_* and sl_hist_*)
+            for r in conn.execute("SELECT k, v FROM kv_state WHERE k LIKE 'prob_until_%'").fetchall():
+                sym = str(r["k"]).replace("prob_until_", "", 1)
+                try:
+                    if int(r["v"] or "0") > cur:
+                        prob_cleared.append(sym)
+                except Exception:
+                    pass
+                conn.execute("DELETE FROM kv_state WHERE k = ?", (r["k"],))
+            for r in conn.execute("SELECT k, v FROM kv_state WHERE k LIKE 'sl_hist_%'").fetchall():
+                if str(r["v"] or "[]").strip() not in ("", "[]"):
+                    sl_hist_cleared += 1
+                conn.execute("DELETE FROM kv_state WHERE k = ?", (r["k"],))
+
+            # 4. Post-close cooldowns (cd_*)
+            for r in conn.execute("SELECT k, v FROM kv_state WHERE k LIKE 'cd_%'").fetchall():
+                k_name = str(r["k"])
+                try:
+                    if int(r["v"] or "0") > cur:
+                        cd_cleared.append(k_name.replace("cd_", "", 1))
+                except Exception:
+                    pass
+                conn.execute("DELETE FROM kv_state WHERE k = ?", (k_name,))
+
+        prob_cleared.sort()
+        cd_cleared.sort()
+        return {
+            "daily_stop": daily_stop_cleared,
+            "ac_pauses": ac_cleared,
+            "probations": prob_cleared,
+            "cooldowns": cd_cleared,
+            "sl_histories_cleared": sl_hist_cleared,
+        }
 
     # --- Positions lifecycle ---
     def add_position(
