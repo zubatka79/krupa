@@ -13,12 +13,15 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 
 def resolve_mode_db_path(db_path: str | Path, mode: str) -> Path:
-    """Isolate mainnet SQLite state from demo/testnet automatically if default path is used."""
+    """Isolate mainnet/live SQLite state from demo/testnet automatically if default path is used."""
     p = Path(db_path)
     m = str(mode or "demo").strip().lower()
-    if m == "mainnet" and "mainnet" not in p.stem.lower():
+    stem_l = p.stem.lower()
+    if m == "mainnet" and "mainnet" not in stem_l and "live" not in stem_l:
         return p.with_name(f"{p.stem}_mainnet{p.suffix}")
-    if m == "testnet" and "testnet" not in p.stem.lower() and "demo" in p.stem.lower():
+    if m == "live" and "live" not in stem_l and "mainnet" not in stem_l:
+        return p.with_name(f"{p.stem}_live{p.suffix}")
+    if m == "testnet" and "testnet" not in stem_l and "demo" in stem_l:
         return p.with_name(f"{p.stem}_testnet{p.suffix}")
     return p
 
@@ -709,36 +712,108 @@ class VikaJournal:
             )
             if not is_hard_sl:
                 return False, 0, 0
-
-            ac_key = f"ac_pause_{side_u}"
-            ac_row = conn.execute("SELECT v FROM kv_state WHERE k = ?", (ac_key,)).fetchone()
-            cur_ac = int(ac_row["v"] or "0") if ac_row else 0
-            conn.execute(
-                "INSERT OR REPLACE INTO kv_state (k, v) VALUES (?, ?)",
-                (ac_key, str(max(cur_ac, int(ac_pause_until_ms)))),
+            return self._register_hard_sl(
+                conn,
+                symbol=symbol,
+                side_u=side_u,
+                event_ms=int(now_ms),
+                ac_pause_until_ms=ac_pause_until_ms,
+                probation_window_days=probation_window_days,
+                probation_threshold=probation_threshold,
+                probation_pause_days=probation_pause_days,
             )
 
-            window_ms = int(probation_window_days * 86_400_000)
-            sl_key = f"sl_hist_{symbol}"
-            prob_key = f"prob_until_{symbol}"
-            sl_row = conn.execute("SELECT v FROM kv_state WHERE k = ?", (sl_key,)).fetchone()
-            raw_hist = sl_row["v"] if sl_row else "[]"
-            try:
-                hist = [int(x) for x in json.loads(raw_hist or "[]") if (now_ms - int(x)) <= window_ms]
-            except Exception:
-                hist = []
-            hist.append(int(now_ms))
+    @staticmethod
+    def _register_hard_sl(
+        conn: sqlite3.Connection,
+        *,
+        symbol: str,
+        side_u: str,
+        event_ms: int,
+        ac_pause_until_ms: int,
+        probation_window_days: int,
+        probation_threshold: int,
+        probation_pause_days: int,
+    ) -> Tuple[bool, int, int]:
+        ac_key = f"ac_pause_{side_u}"
+        ac_row = conn.execute("SELECT v FROM kv_state WHERE k = ?", (ac_key,)).fetchone()
+        cur_ac = int(ac_row["v"] or "0") if ac_row else 0
+        conn.execute(
+            "INSERT OR REPLACE INTO kv_state (k, v) VALUES (?, ?)",
+            (ac_key, str(max(cur_ac, int(ac_pause_until_ms)))),
+        )
 
-            if len(hist) >= probation_threshold:
-                prob_row = conn.execute("SELECT v FROM kv_state WHERE k = ?", (prob_key,)).fetchone()
-                cur_prob = int(prob_row["v"] or "0") if prob_row else 0
-                until_ms = max(cur_prob, int(now_ms + probation_pause_days * 86_400_000))
-                conn.execute("INSERT OR REPLACE INTO kv_state (k, v) VALUES (?, ?)", (prob_key, str(until_ms)))
-                conn.execute("INSERT OR REPLACE INTO kv_state (k, v) VALUES (?, ?)", (sl_key, "[]"))
-                return True, len(hist), until_ms
+        window_ms = int(probation_window_days * 86_400_000)
+        sl_key = f"sl_hist_{symbol}"
+        prob_key = f"prob_until_{symbol}"
+        sl_row = conn.execute("SELECT v FROM kv_state WHERE k = ?", (sl_key,)).fetchone()
+        raw_hist = sl_row["v"] if sl_row else "[]"
+        try:
+            hist = [int(x) for x in json.loads(raw_hist or "[]") if (event_ms - int(x)) <= window_ms]
+        except Exception:
+            hist = []
+        hist.append(int(event_ms))
 
-            conn.execute("INSERT OR REPLACE INTO kv_state (k, v) VALUES (?, ?)", (sl_key, json.dumps(hist)))
-            return False, len(hist), 0
+        if len(hist) >= probation_threshold:
+            prob_row = conn.execute("SELECT v FROM kv_state WHERE k = ?", (prob_key,)).fetchone()
+            cur_prob = int(prob_row["v"] or "0") if prob_row else 0
+            until_ms = max(cur_prob, int(event_ms + probation_pause_days * 86_400_000))
+            conn.execute("INSERT OR REPLACE INTO kv_state (k, v) VALUES (?, ?)", (prob_key, str(until_ms)))
+            conn.execute("INSERT OR REPLACE INTO kv_state (k, v) VALUES (?, ?)", (sl_key, "[]"))
+            return True, len(hist), until_ms
+
+        conn.execute("INSERT OR REPLACE INTO kv_state (k, v) VALUES (?, ?)", (sl_key, json.dumps(hist)))
+        return False, len(hist), 0
+
+    def get_sync_missing_closed(self, since_ms: int) -> List[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM positions WHERE status = 'CLOSED' AND exit_reason = 'SYNC_MISSING' AND closed_at >= ? ORDER BY id",
+                (int(since_ms),),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def apply_backfilled_exit(
+        self,
+        *,
+        pos_id: int,
+        symbol: str,
+        side: str,
+        closed_at_ms: int,
+        exit_price: float,
+        exit_reason: str,
+        pnl_usd: float,
+        pnl_pct: float,
+        is_hard_sl: bool = False,
+        ac_pause_until_ms: int = 0,
+        probation_window_days: int = 21,
+        probation_threshold: int = 2,
+        probation_pause_days: int = 14,
+    ) -> Optional[Tuple[bool, int, int]]:
+        """Replace a SYNC_MISSING exit with the real closedPnl result; None if the row is no longer SYNC_MISSING."""
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE positions
+                SET exit_price = ?, exit_reason = ?, pnl_usd = ?, pnl_pct = ?
+                WHERE id = ? AND status = 'CLOSED' AND exit_reason = 'SYNC_MISSING'
+                """,
+                (float(exit_price), str(exit_reason), float(pnl_usd), float(pnl_pct), int(pos_id)),
+            )
+            if cur.rowcount == 0:
+                return None
+            if not is_hard_sl:
+                return False, 0, 0
+            return self._register_hard_sl(
+                conn,
+                symbol=symbol,
+                side_u=side.upper(),
+                event_ms=int(closed_at_ms),
+                ac_pause_until_ms=ac_pause_until_ms,
+                probation_window_days=probation_window_days,
+                probation_threshold=probation_threshold,
+                probation_pause_days=probation_pause_days,
+            )
 
     def get_recent_sync_missing(self, now_ms: Optional[int] = None, max_age_ms: int = 3_600_000) -> List[Dict[str, Any]]:
         cur = int(now_ms if now_ms is not None else time.time() * 1000)

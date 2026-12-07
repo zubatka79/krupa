@@ -13,6 +13,8 @@ Modes:
   --demo          Bybit Demo Trading (api-demo.bybit.com) — default from config_ai_trader.json
   --testnet       Bybit Testnet (api-testnet.bybit.com)
   --paper         Paper simulation (no orders sent; live public mainnet data)
+  --live          Bybit Mainnet, real money (BYBIT_API_KEY / BYBIT_API_SECRET, journal *_live.db)
+  no flag         mode from BYBIT_MODE (demo | testnet | paper | live), else from the config
   --dry-run-check Verify live Bybit data, BTC 4H+1D regime, Retail L/S, macro calendar & 15x sizing, then exit.
 """
 
@@ -22,7 +24,9 @@ import argparse
 import concurrent.futures
 import json
 import logging
+import html
 import os
+import re
 import shutil
 import signal
 import sys
@@ -87,6 +91,51 @@ def build_ordered_entry_candidates(
             tier2.append(ev)
     tier2.sort(key=lambda e: float(e.rvol), reverse=True)
     return tier1 + tier2
+
+
+VALID_MODES = ("demo", "testnet", "paper", "live")
+MODE_ALIASES = {"mainnet": "live", "real": "live"}
+DEFAULT_DB_PATH = "data/ai_trader_v2/vika_trades.db"
+ACCESS_RETRY_SEC = 300
+ACCESS_REALERT_SEC = 6 * 3600
+
+
+def live_db_path(db_path: str) -> str:
+    p = Path(db_path)
+    return str(p.with_name(f"{p.stem}_live{p.suffix}"))
+
+
+def apply_mode(cfg: Dict[str, Any], args: argparse.Namespace, env_mode: str = "") -> Dict[str, Any]:
+    """CLI flag wins, then BYBIT_MODE, then config. Live trading keeps its own journal."""
+    if args.demo:
+        mode = "demo"
+    elif args.testnet:
+        mode = "testnet"
+    elif args.paper:
+        mode = "paper"
+    elif getattr(args, "live", False) or getattr(args, "mainnet", False):
+        mode = "live"
+    else:
+        mode = (env_mode or "").strip().strip("\"'").lower() or str(cfg.get("mode", "demo")).lower()
+        mode = MODE_ALIASES.get(mode, mode)
+    if mode not in VALID_MODES:
+        raise ValueError(f"unknown mode {mode!r}, expected one of: {', '.join(VALID_MODES)}")
+
+    cfg["mode"] = mode
+    if mode == "paper":
+        cfg["dry_run"] = True
+    elif args.demo or args.testnet or getattr(args, "live", False) or getattr(args, "mainnet", False):
+        cfg["dry_run"] = False
+    if mode == "live":
+        cur_db = str(cfg.get("db_path", DEFAULT_DB_PATH))
+        cfg["db_path"] = cfg.get("db_path_live") or (cur_db if Path(cur_db).stem.lower().endswith("_live") else live_db_path(cur_db))
+    return cfg
+
+
+def _clean_api_error(exc: Exception) -> str:
+    text = re.sub(r"origin_string\[[^\]]*\]", "origin_string[...]", str(exc))
+    text = text.split("\nRequest")[0]
+    return text[:300]
 
 
 def setup_logging(log_path: str) -> None:
@@ -613,11 +662,57 @@ class VikaRunner:
                 self._dry_tmp_dir.cleanup()
                 self._dry_tmp_dir = None
 
+    def check_account_access(self) -> Optional[str]:
+        """Why the bot can't trade with the configured keys, or None when it can."""
+        if self.executor.dry_run:
+            return None
+        if not self.client.has_credentials:
+            if self.mode == "live":
+                return "нет ключей BYBIT_API_KEY / BYBIT_API_SECRET для реального счёта"
+            return None
+        try:
+            self.client.get_wallet_balance("USDT")
+        except Exception as exc:
+            return f"Bybit не принял ключ ({self.mode}): {_clean_api_error(exc)}"
+        if self.mode != "live":
+            return None
+        try:
+            info = self.client.get_api_key_info()
+        except Exception as exc:
+            return f"не удалось прочитать права ключа: {_clean_api_error(exc)}"
+        if int(info.get("readOnly") or 0) == 1:
+            return "ключ только для чтения (Read-Only), ордера им не поставить"
+        contract = set((info.get("permissions") or {}).get("ContractTrade") or [])
+        if not {"Order", "Position"} <= contract:
+            return f"у ключа нет прав Contract: Orders и Positions (сейчас: {sorted(contract)})"
+        return None
+
+    def wait_for_account_access(self) -> bool:
+        """Blocks startup until the keys work. Retries instead of crash-looping the container."""
+        last_alert: Tuple[str, float] = ("", 0.0)
+        while not self._stop_evt.is_set():
+            problem = self.check_account_access()
+            if problem is None:
+                return True
+            logger.error("Trading blocked: %s (retry in %ds)", problem, ACCESS_RETRY_SEC)
+            now = time.monotonic()
+            if problem != last_alert[0] or now - last_alert[1] >= ACCESS_REALERT_SEC:
+                last_alert = (problem, now)
+                self._notify(
+                    f"⛔ <b>Vika Hybrid не торгует</b> (Bybit {self.mode.upper()})\n"
+                    f"{html.escape(problem)}\n"
+                    f"Проверяю снова каждые {ACCESS_RETRY_SEC // 60} мин."
+                )
+            self._stop_evt.wait(timeout=ACCESS_RETRY_SEC)
+        return False
+
     # ------------------------------------------------------------------
     # Main Production Loop
     # ------------------------------------------------------------------
     def run_forever(self) -> None:
         logger.info("Starting Vika Hybrid runner (mode=%s, dry_run=%s, version=%s)", self.mode, self.executor.dry_run, self.version)
+        if not self.wait_for_account_access():
+            return
         self.executor.load_instruments()
         lev_status = self.executor.ensure_margin_and_leverage()
         self.executor.cleanup_stale_entry_orders()
@@ -754,6 +849,7 @@ def parse_args() -> argparse.Namespace:
     mode_grp.add_argument("--testnet", action="store_true", help="Run on Bybit Testnet")
     mode_grp.add_argument("--mainnet", action="store_true", help="Run on Bybit Mainnet (explicit flag required)")
     mode_grp.add_argument("--paper", action="store_true", help="Run in offline/paper execution mode")
+    mode_grp.add_argument("--live", action="store_true", help="Run on Bybit Mainnet with real money")
     p.add_argument("--dry-run-check", action="store_true", help="Run live verification check and exit")
     return p.parse_args()
 
@@ -767,18 +863,11 @@ def main() -> int:
     with open(cfg_path, "r", encoding="utf-8") as f:
         cfg = json.load(f)
 
-    if args.demo:
-        cfg["mode"] = "demo"
-        cfg["dry_run"] = False
-    elif args.testnet:
-        cfg["mode"] = "testnet"
-        cfg["dry_run"] = False
-    elif args.mainnet:
-        cfg["mode"] = "mainnet"
-        cfg["dry_run"] = False
-    elif args.paper:
-        cfg["mode"] = "paper"
-        cfg["dry_run"] = True
+    try:
+        apply_mode(cfg, args, os.getenv("BYBIT_MODE", ""))
+    except ValueError as exc:
+        print(f"[x] {exc}", file=sys.stderr)
+        return 2
 
     setup_logging(cfg.get("log_path", "logs/ai_trader_v2.log"))
     if args.dry_run_check:

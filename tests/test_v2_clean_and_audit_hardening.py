@@ -412,6 +412,8 @@ def test_bug4_delayed_closed_pnl_retries_and_deferred_sync_missing_upgrade() -> 
     cfg = _load_cfg()
     cfg["entry_confirm_grace_ms"] = 0
     cfg["closed_pnl_retry_attempts"] = 2
+    cfg["closed_pnl_retry_sleep_sec"] = 0.0
+    cfg["sync_missing_retry_base_ms"] = 0
     sent: List[str] = []
 
     with tempfile.TemporaryDirectory() as tmp:

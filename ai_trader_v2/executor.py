@@ -16,6 +16,7 @@ Features:
 
 from __future__ import annotations
 
+import html
 import json
 import logging
 import threading
@@ -38,6 +39,10 @@ from ai_trader_v2_long.long_engine import LONG_KEY_SHORT_NAMES
 from bot.bybit_client import BybitClient, InstrumentSpec, fmt_num, round_step_down, round_tick
 
 logger = logging.getLogger("vika.executor")
+
+SYNC_MISSING_BACKFILL_MS = 24 * 3_600_000
+SETUP_RETRY_SEC = 900
+SL_ALERT_EVERY_SEC = 600
 
 
 def format_key_badge(key_name: str, max_open_idle: int = 2) -> str:
@@ -132,6 +137,7 @@ class VikaExecutor:
         self.entry_confirm_grace_ms = int(cfg.get("entry_confirm_grace_ms", 30000))
         self.closed_pnl_retry_attempts = max(1, int(cfg.get("closed_pnl_retry_attempts", 6)))
         self.closed_pnl_retry_sleep_sec = max(0.0, float(cfg.get("closed_pnl_retry_sleep_sec", 0.5)))
+        self.sync_missing_retry_base_ms = max(0, int(cfg.get("sync_missing_retry_base_ms", 30_000)))
         q4_cfg = cfg.get("q4_idle_fill") or {}
         self.q4_idle_enabled = bool(q4_cfg.get("enabled", False))
         self.q4_long_enabled = bool(q4_cfg.get("long_enabled", True))
@@ -186,6 +192,11 @@ class VikaExecutor:
         self._active_macro_event: Optional[MacroEvent] = None
         self._last_horizon_warn_ts: float = 0.0
         self._last_closed_pnl_debug: Dict[int, Any] = {}
+        self._sync_missing_retry: Dict[int, Tuple[int, int]] = {}
+        # Symbols whose leverage / isolated margin Bybit did not confirm: no entries there
+        self.setup_failed: Dict[str, str] = {}
+        self._setup_retry_ts: Dict[str, float] = {}
+        self._sl_alert_ts: Dict[str, float] = {}
         if self.daily_loss_limit_pct <= 0:
             self.journal.clear_daily_halted()
         if self.journal.run_one_time_ac_reset("ac_reset_20261202_done"):
@@ -252,20 +263,52 @@ class VikaExecutor:
                 raise RuntimeError(f"Missing symbols on Bybit Linear USDT: {missing}")
             return self.specs
 
-    def ensure_margin_and_leverage(self) -> Dict[str, str]:
+    def ensure_margin_and_leverage(self, symbols: Optional[List[str]] = None) -> Dict[str, str]:
         """
         Enforce One-Way position mode (mode=0), verified Isolated Margin (tradeMode=1 / ISOLATED_MARGIN),
-        autoAddMargin=0, and per-symbol maxLeverage-capped leverage across all pool symbols.
-        Fail-closed (self.margin_mode_verified = False) if account stays in Cross/Portfolio/Hedge mode!
+        autoAddMargin=0, and per-symbol maxLeverage-capped leverage across pool symbols (all by default).
+        Fail-closed (self.margin_mode_verified = False) if account stays in Cross/Portfolio/Hedge mode,
+        and block individual symbols in `self.setup_failed` if per-symbol leverage/margin setup errors.
         """
+        with self._lock:
+            target_syms = list(symbols) if symbols is not None else list(self.coin_cfg_map)
+            results = self._setup_margin_and_leverage(target_syms, alert=symbols is None)
+            for sym, res in results.items():
+                if res.startswith("ERR"):
+                    self.setup_failed[sym] = res
+                else:
+                    self.setup_failed.pop(sym, None)
+            if symbols is None and self.setup_failed:
+                blocked = ", ".join(sorted(self.setup_failed))
+                logger.error("Entries blocked until leverage/margin is confirmed: %s", blocked)
+                self.notify(
+                    f"⛔ <b>Входы заблокированы для {len(self.setup_failed)} монет</b>: Bybit не подтвердил "
+                    f"{self.leverage}x / {self.margin_mode}\n<code>{blocked}</code>\n"
+                    f"Повторю настройку при следующем сигнале, не чаще раза в {SETUP_RETRY_SEC // 60} мин."
+                )
+            return results
+
+    def _retry_symbol_setup(self, sym: str) -> bool:
+        now = time.monotonic()
+        if now - self._setup_retry_ts.get(sym, 0.0) < SETUP_RETRY_SEC:
+            return False
+        self._setup_retry_ts[sym] = now
+        self.ensure_margin_and_leverage([sym])
+        if sym in self.setup_failed:
+            return False
+        logger.info("Leverage/margin for %s confirmed on retry, entries unblocked", sym)
+        return True
+
+    def _setup_margin_and_leverage(self, symbols: List[str], *, alert: bool) -> Dict[str, str]:
         with self._lock:
             results: Dict[str, str] = {}
             mode_lbl = "Isolated" if self.margin_mode == "ISOLATED" else "Cross"
             trade_mode = 1 if self.margin_mode == "ISOLATED" else 0
             if self.dry_run or not self.client.has_credentials:
-                self.margin_mode_verified = True
-                self.margin_mode_error = ""
-                for sym in self.coin_cfg_map:
+                if len(symbols) == len(self.coin_cfg_map):
+                    self.margin_mode_verified = True
+                    self.margin_mode_error = ""
+                for sym in symbols:
                     eff_lev = self._effective_leverage(sym)
                     self.symbol_leverage[sym] = eff_lev
                     results[sym] = f"DRY_RUN ({eff_lev}x {mode_lbl})"
@@ -283,7 +326,6 @@ class VikaExecutor:
                     pm_resp = sw_pos_fn(category="linear", coin="USDT", mode=0)
                     pm_rc = pm_resp.get("retCode", 0) if isinstance(pm_resp, dict) else 0
                     if pm_rc not in (0, 110025):
-                        # Check if existing positions are in Hedge mode (positionIdx 1 or 2)
                         try:
                             cur_pos = self.client.get_positions()
                             if any(int(p.get("positionIdx") or 0) in (1, 2) for p in cur_pos):
@@ -335,15 +377,20 @@ class VikaExecutor:
                     except Exception as exc:
                         logger.debug("get_account_info check note: %s", exc)
             else:
-                try:
-                    priv.set_margin_mode(setMarginMode="REGULAR_MARGIN")
-                except Exception:
-                    pass
+                set_mm_fn = getattr(priv, "set_margin_mode", None)
+                if callable(set_mm_fn):
+                    try:
+                        resp = set_mm_fn(setMarginMode="REGULAR_MARGIN")
+                        if isinstance(resp, dict) and resp.get("retCode") in (0, 110026, 3400045):
+                            uta_iso_ok = True
+                    except Exception as exc:
+                        uta_err = str(exc)
+                        logger.warning("UTA set_margin_mode(REGULAR_MARGIN) error: %s", exc)
 
             auto_margin_fn = getattr(priv, "set_auto_add_margin", None)
             iso_fail_cnt = 0
 
-            for sym in self.coin_cfg_map:
+            for sym in symbols:
                 eff_lev = self._effective_leverage(sym)
                 self.symbol_leverage[sym] = eff_lev
                 lev_str = str(eff_lev)
@@ -398,7 +445,7 @@ class VikaExecutor:
                     "CRITICAL: Isolated Margin / One-Way verification FAILED (%s) — new trade entries are BLOCKED!",
                     first_err,
                 )
-            else:
+            elif len(symbols) == len(self.coin_cfg_map):
                 self.margin_mode_verified = True
                 self.margin_mode_error = ""
             return results
@@ -962,6 +1009,10 @@ class VikaExecutor:
             if side == "SHORT" and self.allowed_directions not in ("long_short", "only_short"):
                 return None
 
+            if sym in self.setup_failed and not self._retry_symbol_setup(sym):
+                logger.info("Skip %s %s: leverage/margin not confirmed by Bybit (%s)", sym, side, self.setup_failed.get(sym))
+                return None
+
             regime = btc_regime or self.last_btc_regime
             if regime is not None:
                 if side == "LONG" and not regime.allow_long:
@@ -1169,6 +1220,11 @@ class VikaExecutor:
             except Exception as exc:
                 if self.dry_run or "Bybit Market place_order failed" in str(exc):
                     self.journal.mark_cancelled(pos_id, "ORDER_REJECTED")
+                    logger.error("ORDER_REJECTED for %s %s: %s", sym, side, exc)
+                    self.notify(
+                        f"🚫 <b>ОТКАЗ BYBIT (ORDER_REJECTED) | {sym} {side}</b>\n"
+                        f"<code>{str(exc)[:300]}</code>"
+                    )
                     raise
                 try:
                     ex_chk = self.client.get_positions(sym)
@@ -1177,6 +1233,11 @@ class VikaExecutor:
                     raise exc
                 if not ex_chk:
                     self.journal.mark_cancelled(pos_id, "ORDER_FAILED")
+                    logger.error("ORDER_FAILED for %s %s: %s", sym, side, exc)
+                    self.notify(
+                        f"🚫 <b>ОШИБКА ВХОДА (ORDER_FAILED) | {sym} {side}</b>\n"
+                        f"<code>{str(exc)[:300]}</code>"
+                    )
                     raise
 
             if mkt_oid:
@@ -1328,6 +1389,8 @@ class VikaExecutor:
                 logger.info("Restored missing server-side SL for %s @ %s", sym, pos["sl_price"])
             except Exception as exc:
                 logger.warning("Failed to restore SL for %s: %s", sym, exc)
+                if self._handle_sl_restore_failure(sym, pos, ep_ex, exc):
+                    return
 
         if ex_tp > 0:
             return
@@ -1339,6 +1402,42 @@ class VikaExecutor:
                 ex_sz = float(ep_ex.get("size") or pos["qty"])
                 if ex_sz > 0:
                     self._place_limit_tp(sym, pos["side"], ex_sz, float(pos["tp_price"]))
+
+    def _handle_sl_restore_failure(
+        self, sym: str, pos: Dict[str, Any], ep_ex: Dict[str, Any], exc: Exception
+    ) -> bool:
+        """Position has no server SL and Bybit refused a new one. Returns True when it was closed."""
+        side = str(pos["side"])
+        sl_px = float(pos["sl_price"])
+        mark = float(ep_ex.get("markPrice") or 0.0)
+        size = float(ep_ex.get("size") or 0.0)
+        crossed = mark > 0 and ((side == "LONG" and mark <= sl_px) or (side == "SHORT" and mark >= sl_px))
+        err = exc
+        if crossed and size > 0:
+            close_side = "Sell" if side == "LONG" else "Buy"
+            try:
+                self.client.close_position_market(sym, close_side, size)
+                logger.warning(
+                    "Closed %s %s at market: mark %s already beyond SL %s and server SL could not be restored",
+                    sym, side, mark, sl_px,
+                )
+                self.notify(
+                    f"⚠️ <b>{sym} {side}: стоп не встал, закрыл по рынку</b>\n"
+                    f"Цена <code>{mark}</code> уже за уровнем SL <code>{sl_px}</code>"
+                )
+                return True
+            except Exception as close_exc:
+                logger.error("Market close of %s %s without SL failed: %s", sym, side, close_exc)
+                err = close_exc
+
+        now = time.monotonic()
+        if now - self._sl_alert_ts.get(sym, 0.0) >= SL_ALERT_EVERY_SEC:
+            self._sl_alert_ts[sym] = now
+            self.notify(
+                f"🚨 <b>{sym} {side} без стопа на Bybit</b>\n"
+                f"Не удалось поставить SL <code>{sl_px}</code>: <code>{html.escape(str(err).splitlines()[0][:200])}</code>"
+            )
+        return False
 
     def _compute_dca_targets(
         self, pos: Dict[str, Any], ep_ex: Dict[str, Any]
@@ -1648,20 +1747,27 @@ class VikaExecutor:
                         logger.warning("Pending Leg-2 DCA limit for %s disappeared unfilled; freed reserved margin.", sym)
                 elif 0 < ex_sz < prev_qty - eps_qty:
                     # Partial Limit TP reduction: cancel resting DCA order immediately so it doesn't re-add
+                    dca_cancelled_ok = True
                     if dca_oid or pos.get("dca_status") == "PENDING":
                         if dca_oid:
                             self._cancel_dca_order_safely(sym, dca_oid, reason="partial_tp_reduce")
                     new_margin = round(ex_sz * ex_avg / eff_lev, 2)
                     self.journal.update_partial_tp_reduce(pos["id"], new_qty=ex_sz, new_margin_usd=new_margin, cancel_dca=True)
                     pos = dict(pos)
-                    pos.update(
-                        qty=ex_sz,
-                        margin_usd=new_margin,
-                        reserved_margin_usd=new_margin,
-                        dca_order_id="",
-                        dca_status="CANCELLED_TP_PARTIAL" if pos.get("dca_status") == "PENDING" else pos.get("dca_status"),
+                    if dca_cancelled_ok:
+                        pos.update(
+                            qty=ex_sz,
+                            margin_usd=new_margin,
+                            reserved_margin_usd=new_margin,
+                            dca_order_id="",
+                            dca_status="CANCELLED_TP_PARTIAL" if pos.get("dca_status") == "PENDING" else pos.get("dca_status"),
+                        )
+                    else:
+                        pos.update(qty=ex_sz, margin_usd=new_margin)
+                    logger.info(
+                        "Partial TP reduction for %s %s: remaining qty=%s (dca_cancelled_ok=%s).",
+                        sym, pos["side"], ex_sz, dca_cancelled_ok,
                     )
-                    logger.info("Partial TP reduction for %s %s: remaining qty=%s (cancelled pending DCA).", sym, pos["side"], ex_sz)
 
                 if tp_replaced:
                     try:
@@ -1670,13 +1776,18 @@ class VikaExecutor:
                         sym_ords_for_check = ex_ord_list
                 self._ensure_server_tpsl(sym, pos, ep_ex, sym_ords_for_check)
 
-            self._reconcile_deferred_sync_missing(now_ms)
+            try:
+                self._backfill_sync_missing_exits(now_ms)
+            except Exception as exc:
+                logger.warning("SYNC_MISSING backfill failed: %s", exc)
             self.check_daily_stop()
 
     def _fetch_position_closed_pnl(
         self,
         pos: Dict[str, Any],
         *,
+        until_ms: int = 0,
+        attempts: int = 0,
         max_attempts_override: Optional[int] = None,
         upper_bound_ms: Optional[int] = None,
     ) -> Tuple[bool, float, float]:
@@ -1696,8 +1807,11 @@ class VikaExecutor:
         else:
             cutoff_ms = opened_at - 30_000
 
+        eff_upper_ms: Optional[int] = upper_bound_ms if upper_bound_ms is not None else (int(until_ms) if until_ms > 0 else None)
         if max_attempts_override is not None:
             max_attempts = max(1, int(max_attempts_override))
+        elif attempts > 0:
+            max_attempts = int(attempts)
         else:
             max_attempts = self.closed_pnl_retry_attempts if pos.get("status") == "OPEN" else 1
         closed_list: List[Dict[str, Any]] = []
@@ -1717,8 +1831,8 @@ class VikaExecutor:
                 item for item in closed_list
                 if int(item.get("updatedTime") or item.get("createdTime") or 0) >= cutoff_ms
                 and (
-                    upper_bound_ms is None
-                    or int(item.get("updatedTime") or item.get("createdTime") or 0) <= int(upper_bound_ms)
+                    eff_upper_ms is None
+                    or int(item.get("updatedTime") or item.get("createdTime") or 0) <= eff_upper_ms
                 )
             ]
             if matched:
@@ -1726,7 +1840,7 @@ class VikaExecutor:
 
         self._last_closed_pnl_debug[pos_id] = {
             "cutoff_ms": cutoff_ms,
-            "upper_bound_ms": upper_bound_ms,
+            "upper_bound_ms": eff_upper_ms,
             "raw_count": len(closed_list),
             "matched_count": len(matched),
             "matched": matched[:5],
@@ -1755,48 +1869,54 @@ class VikaExecutor:
             exit_px = fallback_px
         return True, total_pnl, exit_px
 
-    def _reconcile_deferred_sync_missing(self, now_ms: int) -> None:
-        """
-        Re-check recent SYNC_MISSING rows (< 1h old) on subsequent sync cycles so delayed
-        Bybit closedPnl records retroactively update exit_reason/pnl AND trigger AC 6h + Probation!
-        """
-        missing_rows = self.journal.get_recent_sync_missing(now_ms=now_ms, max_age_ms=3_600_000)
-        if not missing_rows:
-            return
-        for pos in missing_rows:
-            sym = str(pos["symbol"])
+    @staticmethod
+    def _exit_reason_for(pos: Dict[str, Any], pnl_usd: float, exit_px: float) -> Tuple[str, bool]:
+        if bool(pos.get("be_active")):
+            dist_be = abs(exit_px - float(pos["be_lock_price"]))
+            dist_tp = abs(exit_px - float(pos["tp_price"]))
+            return ("TP" if (pnl_usd > 0 and dist_tp < dist_be) else "BE"), False
+        if pnl_usd > 0:
+            return "TP", False
+        return "HARD_SL", True
+
+    def _backfill_sync_missing_exits(self, now_ms: int) -> int:
+        """Bybit publishes closedPnl a few seconds after the fill, so an exit can be journaled as SYNC_MISSING
+        with pnl=0. Re-query those rows with a growing delay and store the real result (plus AC 6h / Probation)."""
+        fixed = 0
+        pending = self.journal.get_sync_missing_closed(now_ms - SYNC_MISSING_BACKFILL_MS)
+        pending_ids = {int(p["id"]) for p in pending}
+        for stale_id in [k for k in self._sync_missing_retry if k not in pending_ids]:
+            self._sync_missing_retry.pop(stale_id, None)
+
+        for pos in pending:
             pos_id = int(pos["id"])
-            side = str(pos["side"])
+            tries, next_ms = self._sync_missing_retry.get(pos_id, (0, 0))
+            if now_ms < next_ms:
+                continue
             closed_at = int(pos.get("closed_at") or now_ms)
             found_closed, pnl_usd, exit_px = self._fetch_position_closed_pnl(
-                pos,
-                max_attempts_override=1,
-                upper_bound_ms=closed_at + 300_000,
+                pos, until_ms=closed_at + 60_000, attempts=1
             )
-            self._last_closed_pnl_debug.pop(pos_id, None)
+            closed_pnl_debug = self._last_closed_pnl_debug.pop(pos_id, None)
             if not found_closed:
+                delay_ms = (
+                    min(self.sync_missing_retry_base_ms * (2 ** tries), 900_000)
+                    if self.sync_missing_retry_base_ms > 0
+                    else 0
+                )
+                self._sync_missing_retry[pos_id] = (tries + 1, now_ms + delay_ms)
                 continue
 
-            is_be_active = bool(pos.get("be_active"))
-            is_hard_sl = False
-            if is_be_active:
-                dist_be = abs(exit_px - float(pos["be_lock_price"]))
-                dist_tp = abs(exit_px - float(pos["tp_price"]))
-                reason = "TP" if (pnl_usd > 0 and dist_tp < dist_be) else "BE"
-            elif pnl_usd > 0:
-                reason = "TP"
-            else:
-                reason = "HARD_SL"
-                is_hard_sl = True
-
-            margin = max(float(pos["margin_usd"]), 1.0)
-            pnl_pct = pnl_usd / margin * 100.0
+            sym = str(pos["symbol"])
+            side = str(pos["side"])
+            reason, is_hard_sl = self._exit_reason_for(pos, pnl_usd, exit_px)
+            pnl_pct = pnl_usd / max(float(pos["margin_usd"]), 1.0) * 100.0
             ac_until = closed_at + self.ac_pause_hours * 3_600_000
-            upgraded, prob_hit, sl_cnt, prob_until = self.journal.upgrade_sync_missing_exit_atomic(
+            res = self.journal.apply_backfilled_exit(
                 pos_id=pos_id,
                 symbol=sym,
                 side=side,
-                now_ms=closed_at,
+                closed_at_ms=closed_at,
                 exit_price=exit_px,
                 exit_reason=reason,
                 pnl_usd=round(pnl_usd, 2),
@@ -1807,11 +1927,18 @@ class VikaExecutor:
                 probation_threshold=self.probation_sl_count,
                 probation_pause_days=self.probation_pause_days,
             )
-            if not upgraded:
+            self._sync_missing_retry.pop(pos_id, None)
+            if res is None:
                 continue
+            fixed += 1
+            logger.info(
+                "CLOSE_EVENT source=backfill id=%s symbol=%s side=%s reason=%s entry=%s exit=%s pnl=%.4f hard_sl=%s closed_pnl_resp=%s",
+                pos_id, sym, side, reason, pos["entry_price"], exit_px, pnl_usd, is_hard_sl, closed_pnl_debug,
+            )
 
             pause_note = ""
             if is_hard_sl:
+                prob_hit, sl_cnt, prob_until = res
                 ac_dt = fmt_warsaw_ts_ms(ac_until, "%H:%M %Z")
                 pause_note = f"\n🧊 <b>AC {self.ac_pause_hours}ч ({side}):</b> пауза до <code>{ac_dt}</code>"
                 if prob_hit:
@@ -1822,18 +1949,17 @@ class VikaExecutor:
                     )
                 else:
                     pause_note += f" | Probation {sym}: <code>{sl_cnt}/{self.probation_sl_count}</code> Hard SL за {self.probation_window_days}д"
-            badge = "🟢 LONG" if side == "LONG" else "🔴 SHORT"
             icon = "❌" if is_hard_sl else ("🛡" if reason == "BE" else "✅")
-            logger.info(
-                "DEFERRED_RECONCILE id=%s symbol=%s side=%s SYNC_MISSING->%s exit=%s pnl=%.2f hard_sl=%s",
-                pos_id, sym, side, reason, exit_px, pnl_usd, is_hard_sl,
-            )
+            badge = "🟢 LONG" if side == "LONG" else "🔴 SHORT"
             self.notify(
                 f"{icon} <b>ДОСВЕРКА BYBIT (SYNC_MISSING → {reason}) | {sym} {badge}</b>\n"
+                f"Биржа прислала запись о закрытии с задержкой, сделка была записана как SYNC_MISSING.\n"
                 f"Вход: <code>{pos['entry_price']}</code> → Выход: <code>{exit_px}</code>\n"
                 f"Результат: <b>{pnl_usd:+,.2f} USDT ({pnl_pct:+.2f}% к марже)</b>"
                 f"{pause_note}"
             )
+            logger.info("Backfilled %s %s id=%s (%s): pnl=%.2f USDT hard_sl=%s", sym, side, pos_id, reason, pnl_usd, is_hard_sl)
+        return fixed
 
     def _reconcile_missing_position(
         self, pos: Dict[str, Any], now_ms: int, *, trigger_source: str = "sync_with_exchange"
@@ -1853,20 +1979,12 @@ class VikaExecutor:
             return
 
         # STRICT L2_news SEPARATION (Step 16/17): BE exits NEVER trigger AC 6h or Coin Probation!
-        is_be_active = bool(pos.get("be_active"))
         is_hard_sl = False
         if (not found_closed) and abs(float(pnl_usd)) < 1e-12:
             reason = "SYNC_MISSING"
             is_hard_sl = False
-        elif is_be_active:
-            dist_be = abs(exit_px - float(pos["be_lock_price"]))
-            dist_tp = abs(exit_px - float(pos["tp_price"]))
-            reason = "TP" if (pnl_usd > 0 and dist_tp < dist_be) else "BE"
-        elif pnl_usd > 0:
-            reason = "TP"
         else:
-            reason = "HARD_SL"
-            is_hard_sl = True
+            reason, is_hard_sl = self._exit_reason_for(pos, pnl_usd, exit_px)
 
         logger.info(
             "CLOSE_EVENT source=%s id=%s symbol=%s side=%s reason=%s entry=%s exit=%s pnl=%.4f found_closed=%s hard_sl=%s closed_pnl_resp=%s",
