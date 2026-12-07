@@ -45,6 +45,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from ai_trader_v2.diagnostics import BotDiagnostics
 from ai_trader_v2.executor import VikaExecutor
 from ai_trader_v2.journal import VikaJournal, resolve_mode_db_path
 from ai_trader_v2.l2_market_data import BtcL2Regime, evaluate_btc_l2_regime, fetch_retail_ls_snapshot
@@ -276,6 +277,8 @@ class VikaRunner:
         self._stop_evt = threading.Event()
         self.version = "unknown"
         self.run_state: Optional[RunState] = None
+        self.diagnostics = BotDiagnostics()
+        self.diagnostics.attach_to_logger()
 
         self.tg: Optional[VikaTelegramUI] = None
         self.executor = VikaExecutor(
@@ -293,6 +296,7 @@ class VikaRunner:
             get_latest_long_evals=self.get_latest_long_evals,
             get_btc_regime=self.get_btc_regime,
             get_macro_status=self.get_macro_status,
+            diagnostics=self.diagnostics,
         )
 
     def _notify(self, text: str) -> None:
@@ -745,6 +749,15 @@ class VikaRunner:
 
         btc_regime, l_evals, s_evals = self.scan_all_coins()
         self.executor.check_macro_calendar(notify_events=False)
+        self.diagnostics.record_scan(
+            bar_ts_ms=(int(time.time() * 1000) // M15_MS) * M15_MS,
+            long_evals=l_evals,
+            short_evals=s_evals,
+            q4_evals=self.get_latest_q4_candidates(),
+            cfg_filters=self.filters_cfg,
+            btc_allow_long=btc_regime.allow_long,
+            btc_allow_short=btc_regime.allow_short,
+        )
         logger.info("Initial Vika Hybrid scan complete: %dL/%dS | %s", len(l_evals), len(s_evals), btc_regime.mode_label)
 
         if self.tg is not None:
@@ -812,16 +825,24 @@ class VikaRunner:
                         self.executor.check_breakeven_on_closed_bar(sym, bts, cpx)
 
                     # 2. Rank passing Tier-1 core signals FIRST, then Tier-2 Q4 signals (each sorted by RVOL descending)
+                    q4_cands = self.get_latest_q4_candidates()
                     candidates = build_ordered_entry_candidates(
                         long_evals,
                         short_evals,
-                        self.get_latest_q4_candidates(),
+                        q4_cands,
                         self.q4_enabled,
                     )
 
+                    executor_skips: Dict[Tuple[str, str], str] = {}
+                    opened_pairs: List[Tuple[str, str]] = []
                     for ev in candidates:
                         try:
-                            self.executor.open_signal(ev, btc_regime=btc_regime)
+                            pid = self.executor.open_signal(ev, btc_regime=btc_regime)
+                            sig_side = str(ev.final_signal or "")
+                            if pid is not None:
+                                opened_pairs.append((str(ev.symbol), sig_side))
+                            elif self.executor.last_skip_reason:
+                                executor_skips[(str(ev.symbol), sig_side)] = self.executor.last_skip_reason
                         except Exception as exc:
                             logger.error("Failed opening %s %s: %s", ev.symbol, ev.final_signal, exc)
                             safe_err = str(exc).replace("<", "&lt;").replace(">", "&gt;")[:300]
@@ -832,6 +853,19 @@ class VikaRunner:
                                 f"Ключ: <code>{ev.key}</code>\n"
                                 f"Причина: <code>{safe_err}</code>",
                             )
+
+                    self.diagnostics.record_scan(
+                        bar_ts_ms=bar_close_ms,
+                        long_evals=long_evals,
+                        short_evals=short_evals,
+                        q4_evals=q4_cands,
+                        executor_skips=executor_skips,
+                        opened_pairs=opened_pairs,
+                        cfg_filters=self.filters_cfg,
+                        btc_allow_long=btc_regime.allow_long,
+                        btc_allow_short=btc_regime.allow_short,
+                        now_ms=int(time.time() * 1000),
+                    )
                 except Exception as exc:
                     self._scan_retry_counts[cur_bucket] = attempt_no
                     logger.error("15m Vika Hybrid scan error (attempt %d/3): %s", attempt_no, exc)

@@ -875,4 +875,127 @@ def test_bybit_10006_rate_limit_retry_backoff() -> None:
     assert sleeps2 == [0.5, 1.0, 1.5]
 
 
+def test_telegram_scan_report_and_bot_errors_buttons() -> None:
+    """Verify 🔍 Отчёт по скану and 🩺 Ошибки бота menu buttons, 24h scan stats, top-5 candidates, and 24h error log."""
+    import logging
+    import re
+    from ai_trader_v2.diagnostics import BotDiagnostics
+    from ai_trader_v2.telegram_ui import BTN_BOT_ERRORS, BTN_SCAN_REPORT
+    from ai_trader_v2_long.long_engine import LongCoinEvaluation
+
+    cfg = _load_cfg()
+    with tempfile.TemporaryDirectory() as tmp:
+        journal = VikaJournal(Path(tmp) / "diag.db")
+        mock = _HardeningClient(wallet_balance=2000.0, equity=2000.0)
+        ex = VikaExecutor(cfg, mock, journal)
+        _attach_specs(ex)
+        ex.last_btc_regime = _regime(allow_l=False, allow_s=True, in_storm=True)
+
+        now_ms = int(time.time() * 1000)
+        diag = BotDiagnostics(started_at_ms=now_ms - 3_725_000)  # ~1h 2m uptime
+        tg = VikaTelegramUI(cfg, ex, journal, get_latest_evals=lambda: {}, diagnostics=diag)
+        tg.chat_id = "12345"
+        sent: List[str] = []
+        tg.send_message = lambda text, reply_markup=None, parse_mode="HTML", chat_id=None: (sent.append(text) or True)
+
+        # 1. Verify both buttons exist in main menu keyboard & commands
+        kb_texts = [b["text"] for row in tg.main_keyboard["keyboard"] for b in row]
+        assert BTN_SCAN_REPORT in kb_texts and BTN_BOT_ERRORS in kb_texts
+        cmd_names = [c["command"] for c in tg.bot_commands]
+        assert "scan" in cmd_names and "errors" in cmd_names
+
+        # 2. Populate scan diagnostics with raw signals blocked by ADX15, RVOL, Retail L/S, BTC, and Macro blackout
+        s_evals = {
+            "DOTUSDT": CoinEvaluation(
+                symbol="DOTUSDT", key="K1_EMA_TREND_PB", bar_ts=now_ms, close_price=5.0, rvol=1.8,
+                adx15=24.0, bbw15=2.1, atr15_pct=0.4, funding_rate=0.0, funding_bps=0.0,
+                div4h_bear_strong=False, div4h_bull_strong=False, n2_blocked=False, slope4h_pct=-0.4,
+                retail_ls_z=0.1, retail_ls_available=True, raw_signal="SHORT", final_signal="SHORT",
+            ),
+            "SOLUSDT": CoinEvaluation(
+                symbol="SOLUSDT", key="K1_EMA_TREND_PB", bar_ts=now_ms, close_price=150.0, rvol=1.7,
+                adx15=14.2, bbw15=2.0, atr15_pct=0.4, funding_rate=0.0, funding_bps=0.0,
+                div4h_bear_strong=False, div4h_bull_strong=False, n2_blocked=False, slope4h_pct=-0.4,
+                retail_ls_z=0.2, retail_ls_available=True, raw_signal="SHORT", final_signal=None,
+                block_reason="LOW_ADX15_14.2<18",
+            ),
+            "LTCUSDT": CoinEvaluation(
+                symbol="LTCUSDT", key="K6_VWAP_RECLAIM", bar_ts=now_ms, close_price=80.0, rvol=1.5,
+                adx15=22.0, bbw15=2.0, atr15_pct=0.4, funding_rate=0.0, funding_bps=0.0,
+                div4h_bear_strong=False, div4h_bull_strong=False, n2_blocked=False, slope4h_pct=-0.4,
+                retail_ls_z=-1.45, retail_ls_available=True, raw_signal="SHORT", final_signal=None,
+                block_reason="RETAIL_LS_z=-1.45",
+            ),
+        }
+        l_evals = {
+            "HBARUSDT": LongCoinEvaluation(
+                symbol="HBARUSDT", key="T14_DONCHIAN_BO", bar_ts=now_ms, close_price=0.2, high_price=0.21,
+                rvol=0.85, atr15_pct=0.4, h1_up=True, h4_up=True, dist4h_ema50_pct=1.0, btc_4h_up=False,
+                utc_hour=14, adx15=21.0, retail_ls_z=0.3, retail_ls_available=True,
+                raw_signal="LONG", final_signal=None, block_reason="BTC_4H_DOWN, LOW_RVOL_0.85<1.1",
+            ),
+            "ARBUSDT": LongCoinEvaluation(
+                symbol="ARBUSDT", key="T9_LIQ_SWEEP_HAMMER", bar_ts=now_ms, close_price=1.0, high_price=1.02,
+                rvol=1.2, atr15_pct=0.4, h1_up=True, h4_up=True, dist4h_ema50_pct=1.0, btc_4h_up=False,
+                utc_hour=14, adx15=19.5, retail_ls_z=0.1, retail_ls_available=True,
+                raw_signal=None, final_signal=None,
+            ),
+        }
+        diag.record_scan(
+            bar_ts_ms=now_ms,
+            long_evals=l_evals,
+            short_evals=s_evals,
+            executor_skips={("DOTUSDT", "SHORT"): "MACRO_BLACKOUT"},
+            cfg_filters=cfg["filters"],
+            btc_allow_long=False,
+            btc_allow_short=True,
+            now_ms=now_ms,
+        )
+
+        # Trigger 🔍 Отчёт по скану via button text
+        tg._handle_update({"message": {"chat": {"id": 12345}, "from": {"id": 12345}, "text": BTN_SCAN_REPORT}})
+        scan_msg = sent[-1]
+        assert "ОТЧЁТ ПО СКАНУ" in scan_msg
+        assert "SHORT" in scan_msg and "ШТОРМ" in scan_msg and f"{ex.last_btc_regime.atr1d_pct:.2f}%" in scan_msg
+        assert "Топ-5 ближайших к сделке" in scan_msg
+        assert "DOT" in scan_msg and "макропауза" in scan_msg
+        assert "SOL" in scan_msg and "ADX15 14.2 &lt; 18" in scan_msg
+        assert "LTC" in scan_msg and "Retail L/S z=-1.45 &lt; -1.0" in scan_msg
+        assert "HBAR" in scan_msg and "RVOL 0.85 &lt; 1.1" in scan_msg
+        assert "Сводка за 24ч" in scan_msg
+
+        # 3. Trigger 🩺 Ошибки бота when clean -> then log 10006 retry + order error + network + macro
+        tg._handle_update({"message": {"chat": {"id": 12345}, "from": {"id": 12345}, "text": BTN_BOT_ERRORS}})
+        err_clean = sent[-1]
+        assert "Всё чисто" in err_clean and "1ч 2м" in err_clean
+
+        test_logger = logging.getLogger("test.vika.diag")
+        handler = diag.attach_to_logger(test_logger)
+        try:
+            test_logger.warning("Bybit retCode=10006 on kline SOLUSDT 15m (attempt 1/4); retrying in 0.5s")
+            test_logger.warning("Telegram poll retry: ReadTimeout on network")
+            test_logger.warning("In-bot macro calendar refresh failed (timeout) — keeping existing calendar untouched.")
+            test_logger.error("Failed opening DOTUSDT SHORT: place_order error 110007")
+        finally:
+            test_logger.removeHandler(handler)
+
+        tg._handle_update({"message": {"chat": {"id": 12345}, "from": {"id": 12345}, "text": BTN_BOT_ERRORS}})
+        err_msg = sent[-1]
+        assert "ОШИБКИ И ЗДОРОВЬЕ БОТА (24ч)" in err_msg
+        assert "требующие внимания" in err_msg
+        assert "API Bybit / retCode=10006: <code>1</code>" in err_msg
+        assert "Выставление ордеров / стопов: <code>1</code>" in err_msg
+        assert "Сеть / таймауты: <code>1</code>" in err_msg
+        assert "Макрокалендарь: <code>1</code>" in err_msg
+        assert "SOL" in err_msg and "справился автоповтором" in err_msg
+        assert "DOT" in err_msg and "требуется внимание" in err_msg
+
+        # Verify strict Telegram HTML safety & length < 4096
+        for txt in (scan_msg, err_clean, err_msg):
+            assert len(txt) < 4096
+            cleaned = re.sub(r"</?(?:b|i|code|pre|u|s)>", "", txt)
+            assert "<" not in cleaned and ">" not in cleaned
+
+
+
 

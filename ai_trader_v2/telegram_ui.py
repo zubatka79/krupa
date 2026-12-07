@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
 
+from ai_trader_v2.diagnostics import BotDiagnostics, ERROR_CATEGORY_LABELS, format_uptime_ru
 from ai_trader_v2.executor import VikaExecutor
 from ai_trader_v2.journal import VikaJournal
 from ai_trader_v2.l2_market_data import BtcL2Regime
@@ -38,6 +39,8 @@ BTN_MACRO = "🌐 Макро и Паузы"
 BTN_PORTFOLIO_PREFIX = "🪙 Портфель"
 BTN_HISTORY = "📜 История сделок"
 BTN_TOGGLE_PAUSE = "⏸ Пауза / ▶️ Старт"
+BTN_SCAN_REPORT = "🔍 Отчёт по скану"
+BTN_BOT_ERRORS = "🩺 Ошибки бота"
 BTN_PANIC = "🛑 Panic Close"
 
 
@@ -60,6 +63,7 @@ class VikaTelegramUI:
         get_latest_long_evals: Optional[Callable[[], Dict[str, LongCoinEvaluation]]] = None,
         get_btc_regime: Optional[Callable[[], Optional[BtcL2Regime]]] = None,
         get_macro_status: Optional[Callable[[], MacroCalendarStatus]] = None,
+        diagnostics: Optional[BotDiagnostics] = None,
     ) -> None:
         self.cfg = cfg
         self.executor = executor
@@ -70,6 +74,7 @@ class VikaTelegramUI:
         self.get_macro_status = get_macro_status or (
             lambda: executor.macro_guard.evaluate() if executor.macro_guard else None
         )
+        self.diagnostics = diagnostics if diagnostics is not None else BotDiagnostics()
 
         self.n_long = len(cfg.get("long_coins", []))
         self.n_short = len(cfg.get("short_coins", cfg.get("coins", [])))
@@ -79,6 +84,7 @@ class VikaTelegramUI:
             "keyboard": [
                 [{"text": BTN_STATUS}, {"text": BTN_POSITIONS}],
                 [{"text": BTN_MACRO}, {"text": self.btn_portfolio}],
+                [{"text": BTN_SCAN_REPORT}, {"text": BTN_BOT_ERRORS}],
                 [{"text": BTN_HISTORY}, {"text": BTN_TOGGLE_PAUSE}],
                 [{"text": BTN_PANIC}],
             ],
@@ -91,6 +97,8 @@ class VikaTelegramUI:
         self.bot_commands: List[Dict[str, str]] = [
             {"command": "status", "description": f"Vika Hybrid — баланс, {self.executor.leverage}x, {slots_cmd_lbl}, резерв ≤{res_lim_i}%, BTC и макро"},
             {"command": "positions", "description": "Открытые позиции, SL/TP и BE +0.30%"},
+            {"command": "scan", "description": "Отчёт по последнему 15m скану и сводка отклонений за 24ч"},
+            {"command": "errors", "description": "Здоровье бота, аптайм и ошибки за 24ч"},
             {"command": "macro", "description": "Макроокно FOMC/CPI/NFP, паузы AC 6ч и Probation"},
             {"command": "portfolio", "description": f"Пул All-Thick-18 ({self.n_long}L+{self.n_short}S) и Retail L/S"},
             {"command": "history", "description": "Последние 10 сделок (TP / BE+0.30% / Hard SL)"},
@@ -593,6 +601,130 @@ class VikaTelegramUI:
             )
         return "\n".join(lines)
 
+    def format_scan_report(self) -> str:
+        now_ms = int(time.time() * 1000)
+        btc = self.get_btc_regime()
+        macro_st = self.get_macro_status()
+        snap = self.executor.get_margin_reserve_snapshot()
+        dep_mode = self.journal.get_deposit_pct_mode()
+        storm_slot_mode = self.journal.get_storm_slot_pct_mode()
+        eff_storm_mult = self.executor.get_effective_storm_size_mult()
+        norm_slot_pct = self.executor.margin_pct * 100.0
+        eff_slot_pct = norm_slot_pct * (eff_storm_mult if snap["in_storm"] else 1.0) * (dep_mode / 100.0)
+        free_slots = max(0, self.executor.max_open - int(snap["open_total"]))
+
+        if btc is not None:
+            btc_dir = (
+                "🟢 LONG" if btc.allow_long else ("🔴 SHORT" if btc.allow_short else "⚪ NEUTRAL (входы закрыты)")
+            )
+            storm_txt = f"⚡ ШТОРМ (1D ATR <code>{btc.atr1d_pct:.2f}%</code> &gt; 4%)" if btc.in_storm else f"🟢 Норма (1D ATR <code>{btc.atr1d_pct:.2f}%</code>)"
+        else:
+            btc_dir = "⏳ сканируется"
+            storm_txt = "⏳ нет данных"
+
+        macro_line = macro_st.short_label if macro_st else "⚪ выкл"
+        latest = self.diagnostics.get_latest_scan()
+        if latest is None:
+            l_ev = self.get_latest_long_evals()
+            s_ev = self.get_latest_evals()
+            if l_ev or s_ev:
+                latest = self.diagnostics.record_scan(
+                    bar_ts_ms=now_ms,
+                    long_evals=l_ev,
+                    short_evals=s_ev,
+                    cfg_filters=self.cfg.get("filters", {}),
+                    btc_allow_long=bool(btc.allow_long) if btc else True,
+                    btc_allow_short=bool(btc.allow_short) if btc else True,
+                    now_ms=now_ms,
+                )
+
+        summary_24h = self.diagnostics.get_24h_scan_summary(now_ms)
+        scan_time = fmt_warsaw_ts_ms(latest.bar_ts_ms, "%d.%m %H:%M %Z") if latest else "ещё не было"
+
+        lines = [
+            "🔍 <b>ОТЧЁТ ПО СКАНУ | Vika Hybrid</b>",
+            f"Последний 15m скан: <code>{scan_time}</code>",
+            "",
+            "<b>Глобальные условия:</b>",
+            f"  • Режим BTC: <b>{btc_dir}</b>",
+            f"  • Волатильность: {storm_txt}",
+            f"  • Макрокалендарь (Europe/Warsaw): {macro_line}",
+            f"  • Слоты: занято <b>{snap['open_total']}/{self.executor.max_open}</b> (свободно <b>{free_slots}</b> | 🟢L {snap['open_long']} / 🔴S {snap['open_short']})",
+            f"  • Риск: <code>{self.executor.leverage}x</code> | слот <code>{eff_slot_pct:g}%</code> (шторм <code>{storm_slot_mode}%</code>, деп <code>{dep_mode}%</code>) | резерв <code>{snap['reserve_pct']:.1f}%/{snap['limit_pct']:.0f}%</code>",
+            "",
+        ]
+
+        if latest is None or not latest.candidates:
+            lines.append("⏳ <b>Кандидаты:</b> данных последнего скана пока нет.")
+        else:
+            lines.append(
+                f"🎯 <b>Топ-5 ближайших к сделке</b> (сырых сигналов: <code>{latest.raw_signals_count}</code>, открыто: <code>{latest.opened_count}</code>):"
+            )
+            for idx, c in enumerate(latest.candidates[:5], 1):
+                s_ico = "🟢L" if c.side == "LONG" else "🔴S"
+                sym_s = c.symbol[:-4] if c.symbol.endswith("USDT") else c.symbol
+                k_short = KEY_SHORT_NAMES.get(c.key, LONG_KEY_SHORT_NAMES.get(c.key, c.key.split("_")[0]))
+                z_part = f", z={c.retail_ls_z:+.2f}" if c.retail_ls_z is not None else ""
+                lines.append(
+                    f"  {idx}. <b>{sym_s}</b> {s_ico} (<code>{k_short}</code>) — {c.reason_ru}\n"
+                    f"     <i>ADX15={c.adx15:.1f}, RVOL={c.rvol:.2f}{z_part}</i>"
+                )
+
+        lines.append("")
+        lines.append(
+            f"📊 <b>Сводка за 24ч</b> (сканов: <code>{summary_24h['scans_count']}</code> | сырых: <code>{summary_24h['raw_signals']}</code> | открыто: <code>{summary_24h['opened_trades']}</code>):"
+        )
+        rej_map = summary_24h["rejections_by_category"]
+        if rej_map:
+            for cat, cnt in list(rej_map.items())[:8]:
+                safe_cat = str(cat).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                lines.append(f"  • {safe_cat}: <code>{cnt}</code>")
+        else:
+            lines.append("  • Отклонений по фильтрам за 24ч не зафиксировано")
+        return "\n".join(lines)
+
+    def format_bot_errors(self) -> str:
+        now_ms = int(time.time() * 1000)
+        summary = self.diagnostics.get_24h_error_summary(now_ms)
+        uptime_s = format_uptime_ru(summary["uptime_sec"])
+        total = summary["total"]
+        unrec = summary["unrecovered_count"]
+        rec = summary["recovered_count"]
+
+        if unrec == 0 and total == 0:
+            health = "🟢 <b>Всё чисто — сбоев за 24ч не было</b>"
+        elif unrec == 0:
+            health = f"🟡 <b>Работает штатно</b> (было <code>{rec}</code> врем. предупреждений — бот справился автоповтором)"
+        else:
+            health = f"🔴 <b>Есть сбои, требующие внимания:</b> <code>{unrec}</code> (автоповтором решено: <code>{rec}</code>)"
+
+        lines = [
+            "🩺 <b>ОШИБКИ И ЗДОРОВЬЕ БОТА (24ч) | Vika Hybrid</b>",
+            f"Статус: {health}",
+            f"Аптайм с перезапуска: <code>{uptime_s}</code>",
+            "",
+            f"<b>События по категориям (всего {total}):</b>",
+        ]
+        by_cat = summary["by_category"]
+        for cat_key in ("api_bybit", "orders_sl", "network", "macro", "other"):
+            cnt = int(by_cat.get(cat_key, 0))
+            if cat_key == "other" and cnt == 0:
+                continue
+            lines.append(f"  • {ERROR_CATEGORY_LABELS[cat_key]}: <code>{cnt}</code>")
+
+        recent = summary["recent_5"]
+        lines.append("")
+        if not recent:
+            lines.append("✅ <b>Последние 5 ошибок:</b> журнал чист.")
+        else:
+            lines.append(f"📋 <b>Последние {len(recent)} событий:</b>")
+            for ev in recent:
+                dt_s = fmt_warsaw_ts_ms(ev.ts_ms, "%d.%m %H:%M:%S %Z")
+                sym_tag = f" <b>{ev.symbol[:-4] if ev.symbol.endswith('USDT') else ev.symbol}</b>" if ev.symbol else ""
+                ico = "🟡" if ev.recovered else "🔴"
+                lines.append(f"  {ico} <code>{dt_s}</code>{sym_tag} — {ev.summary_ru}")
+        return "\n".join(lines)
+
     def format_startup_welcome(self, lev_status: Dict[str, str]) -> str:
         ds = self.executor.check_daily_stop()
         snap = self.executor.get_margin_reserve_snapshot()
@@ -825,6 +957,10 @@ class VikaTelegramUI:
             self.send_message(self.format_portfolio(), chat_id=cid)
         elif text == BTN_HISTORY or cmd == "/history" or "история" in low:
             self.send_message(self.format_history(), chat_id=cid)
+        elif text == BTN_SCAN_REPORT or cmd == "/scan" or "отчёт по скану" in low or "отчет по скану" in low:
+            self.send_message(self.format_scan_report(), chat_id=cid)
+        elif text == BTN_BOT_ERRORS or cmd == "/errors" or "ошибки бота" in low:
+            self.send_message(self.format_bot_errors(), chat_id=cid)
         elif text == BTN_TOGGLE_PAUSE or cmd in ("/pause", "/resume") or ("пауза" in low and "старт" in low):
             new_state = not self.journal.is_paused()
             self.journal.set_paused(new_state)

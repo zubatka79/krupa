@@ -197,6 +197,7 @@ class VikaExecutor:
         self.setup_failed: Dict[str, str] = {}
         self._setup_retry_ts: Dict[str, float] = {}
         self._sl_alert_ts: Dict[str, float] = {}
+        self.last_skip_reason: Optional[str] = None
         if self.daily_loss_limit_pct <= 0:
             self.journal.clear_daily_halted()
         if self.journal.run_one_time_ac_reset("ac_reset_20261202_done"):
@@ -987,12 +988,14 @@ class VikaExecutor:
         btc_regime: Optional[BtcL2Regime] = None,
     ) -> Optional[int]:
         with self._lock:
+            self.last_skip_reason = None
             sym = str(ev.symbol)
             side = str(ev.final_signal or "")
             if side not in ("LONG", "SHORT"):
                 return None
 
             if self.margin_mode == "ISOLATED" and (not self.dry_run) and self.client.has_credentials and (not self.margin_mode_verified):
+                self.last_skip_reason = "MARGIN_MODE_ERR"
                 logger.error(
                     "BLOCKED %s %s: Isolated Margin / One-Way mode not verified (%s)!",
                     sym, side, self.margin_mode_error,
@@ -1009,30 +1012,38 @@ class VikaExecutor:
             is_q4_tier2 = (int(getattr(ev, "tier", 1)) >= 2) or (str(ev.key) == "Q4_QUIET_SWING_TRAP")
             if is_q4_tier2:
                 if not self.q4_idle_enabled:
+                    self.last_skip_reason = "Q4_DISABLED"
                     logger.info("Skip %s %s: Q4 idle-fill disabled (q4_idle_fill.enabled=false)", sym, side)
                     return None
                 if side == "LONG" and not self.q4_long_enabled:
+                    self.last_skip_reason = "Q4_DISABLED"
                     logger.info("Skip %s LONG: Q4 LONG disabled (q4_idle_fill.long_enabled=false)", sym)
                     return None
                 if side == "SHORT" and not self.q4_short_enabled:
+                    self.last_skip_reason = "Q4_DISABLED"
                     logger.info("Skip %s SHORT: Q4 SHORT disabled (q4_idle_fill.short_enabled=false)", sym)
                     return None
 
             if side == "LONG" and self.allowed_directions not in ("long_short", "only_long"):
+                self.last_skip_reason = "BTC_REGIME_BLOCK"
                 return None
             if side == "SHORT" and self.allowed_directions not in ("long_short", "only_short"):
+                self.last_skip_reason = "BTC_REGIME_BLOCK"
                 return None
 
             if sym in self.setup_failed and not self._retry_symbol_setup(sym):
+                self.last_skip_reason = "SETUP_FAILED"
                 logger.info("Skip %s %s: leverage/margin not confirmed by Bybit (%s)", sym, side, self.setup_failed.get(sym))
                 return None
 
             regime = btc_regime or self.last_btc_regime
             if regime is not None:
                 if side == "LONG" and not regime.allow_long:
+                    self.last_skip_reason = "BTC_REGIME_BLOCK"
                     logger.info("Skip %s LONG: BTC 4H+1D regime blocks LONG (%s)", sym, regime.mode_label)
                     return None
                 if side == "SHORT" and not regime.allow_short:
+                    self.last_skip_reason = "BTC_REGIME_BLOCK"
                     logger.info("Skip %s SHORT: BTC 4H+1D regime blocks SHORT (%s)", sym, regime.mode_label)
                     return None
 
@@ -1041,29 +1052,36 @@ class VikaExecutor:
             eval_macro_utc = max(datetime.now(WARSAW_TZ).astimezone(timezone.utc), bar_close_utc)
             macro_st = self.check_macro_calendar(notify_events=True, now_utc=eval_macro_utc)
             if macro_st is not None and macro_st.in_blackout:
+                self.last_skip_reason = "MACRO_BLACKOUT"
                 ev_t = macro_st.active_event.event_type if macro_st.active_event else "MACRO"
                 logger.info("Skip %s %s: US macro blackout active [%s]", sym, side, ev_t)
                 return None
 
             if self.journal.get_last_signal_bar_ts(sym, side) >= int(ev.bar_ts):
+                self.last_skip_reason = "DUP_BAR"
                 return None
             if self.journal.is_paused():
+                self.last_skip_reason = "BOT_PAUSED"
                 logger.info("Skip %s %s: bot is PAUSED", sym, side)
                 return None
 
             ds = self.check_daily_stop()
             if self.daily_loss_limit_pct > 0 and ds["halted"]:
+                self.last_skip_reason = "DAILY_STOP"
                 logger.info("Skip %s %s: daily -%.1f%% stop active", sym, side, self.daily_loss_limit_pct)
                 return None
 
             now_ms = int(time.time() * 1000)
             if now_ms < self.journal.get_ac_pause_until_ms(side):
+                self.last_skip_reason = "AC_PAUSE"
                 logger.info("Skip %s %s: AC %dh pause active for %s", sym, side, self.ac_pause_hours, side)
                 return None
             if now_ms < self.journal.get_coin_probation_until_ms(sym):
+                self.last_skip_reason = "PROBATION"
                 logger.info("Skip %s %s: symbol in Coin Probation (%dd quarantine)", sym, side, self.probation_pause_days)
                 return None
             if now_ms < self.journal.get_cooldown_until_ms(sym, side):
+                self.last_skip_reason = "COOLDOWN"
                 logger.info("Skip %s %s: symbol in post-close cooldown", sym, side)
                 return None
 
@@ -1072,33 +1090,40 @@ class VikaExecutor:
             bar_lim = self.max_entries_per_bar_l if side == "LONG" else self.max_entries_per_bar_s
             used_bar = self._bar_entry_counts.get(bar_key, 0)
             if bar_lim > 0 and used_bar >= bar_lim:
+                self.last_skip_reason = "ANTISALVO"
                 logger.info("Skip %s %s: AntiSalvo max %d/%d entries per bar reached", sym, side, used_bar, bar_lim)
                 return None
 
             active = self.journal.get_active_positions()
             if is_q4_tier2 and len(active) > self.q4_max_open_for_entry:
+                self.last_skip_reason = "Q4_SLOTS"
                 logger.info(
                     "Skip %s %s [Q4 Tier-2]: active positions %d > max_open_for_entry %d",
                     sym, side, len(active), self.q4_max_open_for_entry,
                 )
                 return None
             if any(p["symbol"] == sym for p in active):
+                self.last_skip_reason = "SYMBOL_ACTIVE"
                 logger.info("Skip %s %s: symbol already active", sym, side)
                 return None
             if len(active) >= self.max_open:
+                self.last_skip_reason = "MAX_SLOTS"
                 logger.info("Skip %s %s: max total slots %d/%d reached", sym, side, len(active), self.max_open)
                 return None
             same_dir_cnt = sum(1 for p in active if p["side"] == side)
             if same_dir_cnt >= self.max_same_dir:
+                self.last_skip_reason = "MAX_SAME_DIR"
                 logger.info("Skip %s %s: AntiSalvo max_same_direction %d/%d reached", sym, side, same_dir_cnt, self.max_same_dir)
                 return None
             same_key_cnt = sum(1 for p in active if p["side"] == side and p["key_name"] == ev.key)
             if same_key_cnt >= self.max_same_key:
+                self.last_skip_reason = "MAX_SAME_KEY"
                 logger.info("Skip %s %s: max_same_key %d/%d reached for %s", sym, side, same_key_cnt, self.max_same_key, ev.key)
                 return None
 
             wb = self.last_wallet_balance
             if wb < 50.0 or self.last_equity < 50.0:
+                self.last_skip_reason = "LOW_BALANCE"
                 logger.warning("Skip %s %s: balance too low (wb=$%.2f eq=$%.2f)", sym, side, wb, self.last_equity)
                 self.notify_throttled(
                     "_last_low_margin_warn_ts",
@@ -1115,6 +1140,7 @@ class VikaExecutor:
             dep_mult = dep_mode / 100.0
             full_margin = min(wb * self.margin_pct * s_mult * dep_mult, eff_cap)
             if full_margin < 10.0:
+                self.last_skip_reason = "MARGIN_LT_10"
                 logger.warning(
                     "Skip %s %s: slot margin $%.2f < $10.0 minimum (wb=$%.2f, margin_pct=%.1f%%, storm=%s, s_mult=%.2f, dep=%d%%)",
                     sym, side, full_margin, wb, self.margin_pct * 100.0, in_storm, s_mult, dep_mode,
@@ -1135,6 +1161,7 @@ class VikaExecutor:
             reserved_now = snap["reserved_usd"]
             projected_pct = ((reserved_now + full_margin) * self.margin_fee_reserve_mult / max(free_base, 1.0)) * 100.0
             if (reserved_now + full_margin) * self.margin_fee_reserve_mult > free_base * self.max_total_margin_pct:
+                self.last_skip_reason = "RESERVE_LIMIT"
                 logger.warning(
                     "Skip %s %s: Bybit margin reserve %.1f%% > %.1f%% (reserved=$%.1f + new=$%.1f, free=$%.1f)",
                     sym, side, projected_pct, self.max_total_margin_pct * 100.0, reserved_now, full_margin, free_base,
