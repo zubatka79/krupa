@@ -716,22 +716,26 @@ def test_variant5_telegram_ui_storm_slot_toggle_and_2step_lock_reset() -> None:
         tg.edit_message_text = lambda cid, mid, text, reply_markup=None, parse_mode="HTML": (edited_msgs.append((text, reply_markup)) or True)
         tg._answer_callback = lambda cid, text="": None
 
-        # 1. Variant 5 startup & /status texts in 100% mode: no DCA 50/50 or "2-е колено: АВТО"
+        # 1. Variant 5 startup & /status texts: strictly 100% single-order, zero DCA / 2nd-leg mentions
+        from ai_trader_v2.telegram_ui import BTN_POSITIONS
+        assert BTN_POSITIONS == "📈 Позиции"
         welcome = tg.format_startup_welcome({"DOTUSDT": "OK (10x Isolated)"})
         status_txt = tg.format_status()
+        pos_txt = tg.format_open_positions()
+        for txt in (welcome, status_txt, pos_txt):
+            assert "DCA" not in txt
+            assert "2-е колено" not in txt
+            assert "50/50" not in txt and "40/60" not in txt
         for txt in (welcome, status_txt):
-            assert "100% одним ордером (без DCA)" in txt
+            assert "100% одним ордером" in txt
             assert "ADX15 ≥ 18" in txt and "LONG RVOL ≥ 1.1" in txt
             assert "Europe/Warsaw" in txt
             assert "15%" in txt and "7.5%" in txt
-            assert "50/50" not in txt and "40/60" not in txt
-            assert "2-е колено" not in txt
 
         kb = tg._status_inline_keyboard()
         cb_ids = [btn["callback_data"] for row in kb["inline_keyboard"] for btn in row]
-        assert "toggle_storm_slot_pct" in cb_ids
-        assert "reset_locks_prompt" in cb_ids
-        assert "toggle_dca_auto" not in cb_ids
+        assert cb_ids == ["toggle_deposit_pct", "toggle_storm_slot_pct", "reset_locks_prompt"]
+        assert tg._positions_inline_keyboard() is None
 
         # 2. Storm Slot 50% (default) -> 0.5x = $150 margin; toggle to 100% -> 1.0x = $300 margin + survives restart
         assert journal.get_storm_slot_pct_mode() == 50

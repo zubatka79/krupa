@@ -378,8 +378,8 @@ def test_3_executor_dca_be_hard_sl_antisalvo_and_telegram() -> None:
             assert "<" not in cleaned_html and ">" not in cleaned_html, f"Unescaped HTML bracket in Telegram msg: {cleaned_html}"
 
         assert "Vika Hybrid" in welcome and "Vika Hybrid" in status
-        assert "50/50" in welcome and "40/60" in welcome and "×0.5" in welcome
-        assert "10x ISOLATED" in status and "5×15%" in status and "Резерв Bybit" in status and "DCA (50/50" in status
+        assert "100% одним ордером" in welcome and "×0.5" in welcome
+        assert "10x ISOLATED" in status and "5×15%" in status and "Резерв Bybit" in status and "100% одним ордером" in status
         assert "Лимит: <code>-8%</code>" in status
         assert "Probation (14д)" in status
         assert "FOMC" in macro_v and "CPI" in macro_v and "NFP" in macro_v and "AC 6ч" in macro_v
@@ -389,14 +389,14 @@ def test_3_executor_dca_be_hard_sl_antisalvo_and_telegram() -> None:
         assert "⛔ <code>LTC" in portfolio and "🟢 <code>DOT" in portfolio and "⚪ <code>HBAR" in portfolio
         assert "[HARD_SL]" in history and "[BE]" in history
 
-        # Storm DCA (40/60) check
+        # Storm cap check
         ex.last_btc_regime = BtcL2Regime(
             bar_ts_4h=1_795_000_000_000, close_4h=95000, ema20_4h=94000, ema50_4h=92000,
             v1_long=False, v1_short=True, day_ts_1d=1_794_960_000_000, close_1d=95000, ema20_1d=96000,
             d1_dir=-1, atr1d_pct=5.0, in_storm=True,
         )
         storm_status = tg.format_status()
-        assert "DCA (40/60" in storm_status and "$2,500 ⚡ШТОРМ ×0.5" in storm_status
+        assert "$2,500 ⚡ШТОРМ ×0.5" in storm_status
 
         # Test interactive Telegram update router (buttons + panic inline confirm)
         tg.chat_id = "12345"

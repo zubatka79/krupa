@@ -192,7 +192,7 @@ def test_journal_executor_and_telegram() -> None:
         assert len(lev_st) == 27  # 27 unique symbols across 18L + 18S
         assert "Vika Hybrid" in tg.format_startup_welcome(lev_st)
         assert "СТАТУС Vika Hybrid" in tg.format_status()
-        assert "ПОЗИЦИИ И DCA | Vika Hybrid" in tg.format_open_positions()
+        assert "ОТКРЫТЫЕ ПОЗИЦИИ | Vika Hybrid" in tg.format_open_positions()
         assert "ПОРТФЕЛЬ All-Thick-18 (18L + 18S)" in tg.format_portfolio()
 
         panic_res = executor.panic_close_all()
