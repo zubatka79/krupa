@@ -253,7 +253,7 @@ class BybitClient:
     # ------------------------------------------------------------------
     def _public_get(self, path: str, params: Optional[Dict[str, Any]] = None, retries: int = 4) -> Dict[str, Any]:
         url = f"{self.public_base_url}{path}"
-        backoff = 0.6
+        backoff = 0.5
         last_err: Optional[Exception] = None
         req_timeout = (10, self.timeout)
         tid = threading.get_ident()
@@ -262,17 +262,21 @@ class BybitClient:
                 sess = self._get_public_session()
                 resp = sess.get(url, params=params, timeout=req_timeout)
                 if resp.status_code == 429:
-                    time.sleep(backoff)
-                    backoff = min(backoff * 2.0, 8.0)
+                    delay = min(0.5 * (attempt + 1), 1.5)
+                    logger.warning("Bybit HTTP 429 on %s (attempt %d/%d); retrying in %.1fs", path, attempt + 1, retries, delay)
+                    time.sleep(delay)
                     continue
                 resp.raise_for_status()
                 payload = resp.json()
                 ret_code = payload.get("retCode", -1)
                 if ret_code == 0:
                     return payload.get("result", {})
-                if ret_code in (10006, 10018):  # rate limit
-                    time.sleep(backoff)
-                    backoff = min(backoff * 2.0, 8.0)
+                if ret_code in (10006, 10018):  # Too many visits / rate limit
+                    delay = min(0.5 * (attempt + 1), 1.5)
+                    last_err = RuntimeError(f"Bybit rate limit {ret_code}: {payload.get('retMsg')} ({path})")
+                    logger.warning("Bybit retCode=%s on %s (attempt %d/%d); retrying in %.1fs", ret_code, path, attempt + 1, retries, delay)
+                    if attempt < retries - 1:
+                        time.sleep(delay)
                     continue
                 raise RuntimeError(f"Bybit API error {ret_code}: {payload.get('retMsg')} ({path})")
             except (requests.RequestException, ValueError, RuntimeError) as exc:

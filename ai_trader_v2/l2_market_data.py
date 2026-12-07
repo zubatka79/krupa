@@ -232,9 +232,23 @@ def fetch_retail_ls_snapshot(
     params = {"category": "linear", "symbol": symbol, "period": "1h", "limit": 100}
     sess = _get_ls_session()
     try:
-        resp = sess.get(url, params=params, timeout=(5, 10))
-        resp.raise_for_status()
-        payload = resp.json()
+        payload: Dict[str, Any] = {}
+        for attempt in range(4):
+            resp = sess.get(url, params=params, timeout=(5, 10))
+            if resp.status_code == 429:
+                if attempt < 3:
+                    time.sleep(min(0.5 * (attempt + 1), 1.5))
+                continue
+            resp.raise_for_status()
+            payload = resp.json()
+            ret_code = payload.get("retCode")
+            if ret_code == 0:
+                break
+            if ret_code in (10006, 10018):
+                if attempt < 3:
+                    time.sleep(min(0.5 * (attempt + 1), 1.5))
+                continue
+            break
         if payload.get("retCode") != 0:
             logger.debug("account-ratio non-zero retCode for %s: %s", symbol, payload.get("retMsg"))
             return RetailLsSnapshot(symbol=symbol, z_score=0.0, buy_ratio=0.5, bar_ts_1h=0, available=False)

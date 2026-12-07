@@ -835,3 +835,44 @@ def test_variant5_telegram_ui_storm_slot_toggle_and_2step_lock_reset() -> None:
         assert "ETHUSDT_SHORT" in report_txt
 
 
+def test_bybit_10006_rate_limit_retry_backoff() -> None:
+    """Verify fetch_recent_klines & BybitClient._public_get retry retCode=10006 up to 3 times with 0.5/1.0/1.5s pauses."""
+    from unittest.mock import MagicMock, patch
+    from ai_trader_v2.run_ai_trader import fetch_recent_klines
+    from bot.bybit_client import BybitClient
+
+    def _mk_resp(payload: Dict[str, Any]) -> MagicMock:
+        r = MagicMock()
+        r.status_code = 200
+        r.raise_for_status.return_value = None
+        r.json.return_value = payload
+        return r
+
+    rate_err = {"retCode": 10006, "retMsg": "Too many visits. Exceeded the API Rate Limit."}
+    ok_kline = {"retCode": 0, "result": {"list": [["1760000000000", "100", "101", "99", "100.5", "10", "1000"]]}}
+
+    # 1. fetch_recent_klines succeeds on 4th attempt (after 3 retries with 0.5, 1.0, 1.5s)
+    fake_sess = MagicMock()
+    fake_sess.get.side_effect = [_mk_resp(rate_err), _mk_resp(rate_err), _mk_resp(rate_err), _mk_resp(ok_kline)]
+    sleeps: List[float] = []
+    cli = BybitClient(mode="paper")
+    with patch("ai_trader_v2.run_ai_trader._get_thread_session", return_value=fake_sess), patch(
+        "ai_trader_v2.run_ai_trader.time.sleep", side_effect=sleeps.append
+    ):
+        df = fetch_recent_klines(cli, "DOTUSDT", "15", limit=10)
+    assert len(df) == 1 and float(df["close"].iloc[0]) == 100.5
+    assert sleeps == [0.5, 1.0, 1.5]
+
+    # 2. BybitClient._public_get succeeds on 4th attempt (after 3 retries with 0.5, 1.0, 1.5s)
+    fake_pub = MagicMock()
+    fake_pub.get.side_effect = [_mk_resp(rate_err), _mk_resp(rate_err), _mk_resp(rate_err), _mk_resp({"retCode": 0, "result": {"ok": 1}})]
+    sleeps2: List[float] = []
+    with patch.object(cli, "_get_public_session", return_value=fake_pub), patch(
+        "bot.bybit_client.time.sleep", side_effect=sleeps2.append
+    ):
+        res = cli._public_get("/v5/market/kline", params={"symbol": "DOTUSDT"})
+    assert res == {"ok": 1}
+    assert sleeps2 == [0.5, 1.0, 1.5]
+
+
+

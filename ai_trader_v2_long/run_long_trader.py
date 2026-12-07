@@ -227,8 +227,15 @@ class VikaLongRunner:
                 logger.error("Failed to evaluate LONG %s: %s", sym, exc)
                 return sym, None
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(10, max(1, len(self.cfg["coins"])))) as pool:
-            for sym, ev in pool.map(_eval_one, self.cfg["coins"]):
+        scan_delay_sec = float(self.cfg.get("scan_coin_delay_sec", 0.1))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, max(1, len(self.cfg["coins"])))) as pool:
+            futures = []
+            for idx_c, c_item in enumerate(self.cfg["coins"]):
+                if idx_c > 0 and scan_delay_sec > 0:
+                    time.sleep(scan_delay_sec)
+                futures.append(pool.submit(_eval_one, c_item))
+            for fut in futures:
+                sym, ev = fut.result()
                 if ev is not None:
                     evals[sym] = ev
 

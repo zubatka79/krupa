@@ -173,12 +173,21 @@ def fetch_recent_klines(client: BybitClient, symbol: str, interval: str, limit: 
     params = {"category": "linear", "symbol": symbol, "interval": str(interval), "limit": int(limit)}
     sess = _get_thread_session()
     last_err: Optional[Exception] = None
-    for attempt in range(3):
+    max_attempts = 4  # 1 initial + up to 3 retries on retCode=10006 / transient errors
+    for attempt in range(max_attempts):
         try:
             resp = sess.get(url, params=params, timeout=(6, 12))
+            if resp.status_code == 429:
+                delay = min(0.5 * (attempt + 1), 1.5)
+                last_err = RuntimeError("Bybit HTTP 429 Too Many Requests")
+                logger.warning("Bybit HTTP 429 on kline %s %sm (attempt %d/%d); retrying in %.1fs", symbol, interval, attempt + 1, max_attempts, delay)
+                if attempt < max_attempts - 1:
+                    time.sleep(delay)
+                continue
             resp.raise_for_status()
             payload = resp.json()
-            if payload.get("retCode") == 0:
+            ret_code = payload.get("retCode")
+            if ret_code == 0:
                 rows = payload.get("result", {}).get("list", [])
                 if not rows:
                     return pd.DataFrame(columns=KLINE_COLUMNS)
@@ -187,10 +196,18 @@ def fetch_recent_klines(client: BybitClient, symbol: str, interval: str, limit: 
                 for col in ("open", "high", "low", "close", "volume", "turnover"):
                     df[col] = df[col].astype("float64")
                 return df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").reset_index(drop=True)
-            last_err = RuntimeError(f"Bybit kline retCode={payload.get('retCode')}: {payload.get('retMsg')}")
+            if ret_code in (10006, 10018):
+                delay = min(0.5 * (attempt + 1), 1.5)
+                last_err = RuntimeError(f"Bybit kline retCode={ret_code}: {payload.get('retMsg')}")
+                logger.warning("Bybit retCode=%s on kline %s %sm (attempt %d/%d); retrying in %.1fs", ret_code, symbol, interval, attempt + 1, max_attempts, delay)
+                if attempt < max_attempts - 1:
+                    time.sleep(delay)
+                continue
+            last_err = RuntimeError(f"Bybit kline retCode={ret_code}: {payload.get('retMsg')}")
         except Exception as exc:
             last_err = exc
-        time.sleep(0.4 * (attempt + 1))
+        if attempt < max_attempts - 1:
+            time.sleep(min(0.5 * (attempt + 1), 1.5))
     raise RuntimeError(f"Failed fetching klines {symbol} {interval}m: {last_err}")
 
 
@@ -550,8 +567,15 @@ class VikaRunner:
         long_evals: Dict[str, LongCoinEvaluation] = {}
         short_evals: Dict[str, CoinEvaluation] = {}
         q4_evals: List[Any] = []
-        with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
-            for sym, ev_l, ev_s, q4_items in pool.map(_eval_symbol, unique_syms):
+        scan_delay_sec = float(self.cfg.get("scan_coin_delay_sec", 0.1))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            futures = []
+            for idx_s, sym in enumerate(unique_syms):
+                if idx_s > 0 and scan_delay_sec > 0:
+                    time.sleep(scan_delay_sec)
+                futures.append(pool.submit(_eval_symbol, sym))
+            for fut in futures:
+                sym, ev_l, ev_s, q4_items = fut.result()
                 if ev_l is not None:
                     long_evals[sym] = ev_l
                 if ev_s is not None:
