@@ -25,7 +25,14 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ai_trader_v2.journal import VikaJournal
 from ai_trader_v2.l2_market_data import BtcL2Regime
-from ai_trader_v2.macro_calendar import MacroCalendarGuard, MacroCalendarStatus
+from ai_trader_v2.macro_calendar import (
+    WARSAW_TZ,
+    MacroCalendarGuard,
+    MacroCalendarStatus,
+    MacroEvent,
+    fmt_warsaw,
+    fmt_warsaw_ts_ms,
+)
 from ai_trader_v2.vika_engine import CoinEvaluation, KEY_SHORT_NAMES, M15_MS
 from ai_trader_v2_long.long_engine import LONG_KEY_SHORT_NAMES
 from bot.bybit_client import BybitClient, InstrumentSpec, fmt_num, round_step_down, round_tick
@@ -123,8 +130,12 @@ class VikaExecutor:
         self.margin_fee_reserve_mult = float(cfg.get("margin_fee_reserve_mult", 1.01))
         self.daily_loss_limit_pct = float(cfg.get("daily_loss_limit_pct", 0.0))
         self.entry_confirm_grace_ms = int(cfg.get("entry_confirm_grace_ms", 30000))
+        self.closed_pnl_retry_attempts = max(1, int(cfg.get("closed_pnl_retry_attempts", 6)))
+        self.closed_pnl_retry_sleep_sec = max(0.0, float(cfg.get("closed_pnl_retry_sleep_sec", 0.5)))
         q4_cfg = cfg.get("q4_idle_fill") or {}
         self.q4_idle_enabled = bool(q4_cfg.get("enabled", False))
+        self.q4_long_enabled = bool(q4_cfg.get("long_enabled", True))
+        self.q4_short_enabled = bool(q4_cfg.get("short_enabled", True))
         self.q4_max_open_for_entry = int(q4_cfg.get("max_open_for_entry", 2))
 
         self.cooldown_bars_long = int(cfg.get("cooldown_bars_long", 3))
@@ -154,6 +165,9 @@ class VikaExecutor:
 
         self.coin_cfg_map: Dict[str, Dict[str, Any]] = _collect_all_symbols(cfg)
         self.specs: Dict[str, InstrumentSpec] = {}
+        self.symbol_leverage: Dict[str, int] = {}
+        self.margin_mode_verified: bool = True
+        self.margin_mode_error: str = ""
         self._lock = threading.RLock()
         self.last_wallet_balance: float = 2000.0
         self.last_equity: float = 2000.0
@@ -165,7 +179,11 @@ class VikaExecutor:
 
         self._bar_entry_counts: Dict[Tuple[int, str], int] = {}
         self._last_margin_warn_ts: float = 0.0
+        self._last_low_margin_warn_ts: float = 0.0
+        self._last_exec_err_warn_ts: float = 0.0
+        self._last_dca_cancel_warn_ts: float = 0.0
         self._last_news_notified_iso: str = ""
+        self._active_macro_event: Optional[MacroEvent] = None
         self._last_horizon_warn_ts: float = 0.0
         self._last_closed_pnl_debug: Dict[int, Any] = {}
         if self.daily_loss_limit_pct <= 0:
@@ -177,9 +195,47 @@ class VikaExecutor:
                 "One-time M2_slot12_base migration executed (m2_slot12_migration_20261202_done): "
                 "slot_entry_mode=SPLIT, dca_auto_mode=AUTO, deposit_pct_mode=100."
             )
+        default_slot_mode = str(dca_cfg.get("default_slot_entry_mode", "100") or "100").strip().upper()
+        if default_slot_mode == "100":
+            if self.journal.run_one_time_v2_var5_slot100_migration("v2_var5_slot100_migration_20261207_done"):
+                logger.info(
+                    "One-time Variant 5 migration executed (v2_var5_slot100_migration_20261207_done): "
+                    "slot_entry_mode=100, deposit_pct_mode=100."
+                )
+
+    def notify_throttled(self, attr_name: str, cooldown_sec: float, msg: str) -> None:
+        now_mono = time.monotonic()
+        last_ts = float(getattr(self, attr_name, 0.0) or 0.0)
+        if last_ts <= 0.0 or (now_mono - last_ts) >= cooldown_sec:
+            setattr(self, attr_name, now_mono)
+            self.notify(msg)
+
+    def _effective_leverage(self, sym: str) -> int:
+        if sym in self.symbol_leverage:
+            return int(self.symbol_leverage[sym])
+        spec = self.specs.get(sym)
+        if spec is not None and getattr(spec, "max_leverage", 0) and float(spec.max_leverage) >= 1.0:
+            return max(1, min(int(self.leverage), int(float(spec.max_leverage))))
+        return max(1, int(self.leverage))
+
+    def _safe_sl_pct(self, sym: str, raw_sl_pct: float) -> float:
+        """Clamp SL distance inside Isolated Margin liquidation threshold with maintenance margin buffer."""
+        if self.margin_mode != "ISOLATED":
+            return raw_sl_pct
+        eff_lev = self._effective_leverage(sym)
+        if eff_lev <= 1:
+            return raw_sl_pct
+        max_safe = max(0.005, (1.0 / float(eff_lev)) - 0.015)
+        if raw_sl_pct > max_safe:
+            logger.warning(
+                "Clamping SL%% for %s at %dx Isolated from %.2f%% to %.2f%% to stay inside liquidation price.",
+                sym, eff_lev, raw_sl_pct * 100.0, max_safe * 100.0,
+            )
+            return max_safe
+        return raw_sl_pct
 
     # ------------------------------------------------------------------
-    # Startup Setup: Instruments, Isolated 15x Leverage, Stale Check
+    # Startup Setup: Instruments, Isolated 10x Leverage, Stale Check
     # ------------------------------------------------------------------
     def load_instruments(self) -> Dict[str, InstrumentSpec]:
         with self._lock:
@@ -189,6 +245,7 @@ class VikaExecutor:
             for sym in self.coin_cfg_map:
                 if sym in all_specs:
                     self.specs[sym] = all_specs[sym]
+                    self.symbol_leverage[sym] = self._effective_leverage(sym)
                 else:
                     missing.append(sym)
             if missing:
@@ -196,49 +253,154 @@ class VikaExecutor:
             return self.specs
 
     def ensure_margin_and_leverage(self) -> Dict[str, str]:
-        """Enforce Isolated Margin (tradeMode=1) and configured leverage (15x) for all pool symbols."""
+        """
+        Enforce One-Way position mode (mode=0), verified Isolated Margin (tradeMode=1 / ISOLATED_MARGIN),
+        autoAddMargin=0, and per-symbol maxLeverage-capped leverage across all pool symbols.
+        Fail-closed (self.margin_mode_verified = False) if account stays in Cross/Portfolio/Hedge mode!
+        """
         with self._lock:
             results: Dict[str, str] = {}
             mode_lbl = "Isolated" if self.margin_mode == "ISOLATED" else "Cross"
             trade_mode = 1 if self.margin_mode == "ISOLATED" else 0
             if self.dry_run or not self.client.has_credentials:
+                self.margin_mode_verified = True
+                self.margin_mode_error = ""
                 for sym in self.coin_cfg_map:
-                    results[sym] = f"DRY_RUN ({self.leverage}x {mode_lbl})"
+                    eff_lev = self._effective_leverage(sym)
+                    self.symbol_leverage[sym] = eff_lev
+                    results[sym] = f"DRY_RUN ({eff_lev}x {mode_lbl})"
                 return results
 
             priv = self.client._require_private()
-            if self.margin_mode == "ISOLATED":
+            uta_iso_ok = False
+            uta_err = ""
+            pos_mode_err = ""
+
+            # 1. Enforce One-Way Position Mode (positionIdx=0) if endpoint available
+            sw_pos_fn = getattr(priv, "switch_position_mode", None)
+            if callable(sw_pos_fn):
                 try:
-                    resp = priv.set_margin_mode(setMarginMode="ISOLATED_MARGIN")
-                    rc = resp.get("retCode")
-                    if rc not in (0, 110026, 100028, 3400045):
-                        logger.info("set_margin_mode(ISOLATED_MARGIN) response: %s", resp)
+                    pm_resp = sw_pos_fn(category="linear", coin="USDT", mode=0)
+                    pm_rc = pm_resp.get("retCode", 0) if isinstance(pm_resp, dict) else 0
+                    if pm_rc not in (0, 110025):
+                        # Check if existing positions are in Hedge mode (positionIdx 1 or 2)
+                        try:
+                            cur_pos = self.client.get_positions()
+                            if any(int(p.get("positionIdx") or 0) in (1, 2) for p in cur_pos):
+                                pos_mode_err = f"HEDGE_MODE_ACTIVE (retCode={pm_rc}: {pm_resp.get('retMsg', pm_resp)})"
+                            elif pm_rc not in (100028, 110024):
+                                pos_mode_err = f"switch_position_mode retCode={pm_rc}: {pm_resp.get('retMsg', pm_resp)}"
+                        except Exception:
+                            pos_mode_err = f"switch_position_mode retCode={pm_rc}: {pm_resp.get('retMsg', pm_resp)}"
                 except Exception as exc:
-                    logger.info("UTA set_margin_mode(ISOLATED_MARGIN) note: %s", exc)
+                    err_s = str(exc)
+                    if "110025" not in err_s:
+                        try:
+                            cur_pos = self.client.get_positions()
+                            if any(int(p.get("positionIdx") or 0) in (1, 2) for p in cur_pos):
+                                pos_mode_err = f"HEDGE_MODE_ACTIVE ({err_s})"
+                            elif "100028" not in err_s and "110024" not in err_s:
+                                pos_mode_err = f"switch_position_mode error: {err_s}"
+                        except Exception:
+                            pos_mode_err = f"switch_position_mode error: {err_s}"
+
+            # 2. Enforce & verify Account-Level UTA Margin Mode
+            if self.margin_mode == "ISOLATED":
+                set_mm_fn = getattr(priv, "set_margin_mode", None)
+                if callable(set_mm_fn):
+                    try:
+                        resp = set_mm_fn(setMarginMode="ISOLATED_MARGIN")
+                        rc = resp.get("retCode") if isinstance(resp, dict) else -1
+                        if rc in (0, 110026, 3400045):
+                            uta_iso_ok = True
+                        else:
+                            uta_err = f"set_margin_mode retCode={rc}: {resp.get('retMsg', resp) if isinstance(resp, dict) else resp}"
+                    except Exception as exc:
+                        if "110026" in str(exc) or "3400045" in str(exc):
+                            uta_iso_ok = True
+                        else:
+                            uta_err = str(exc)
+
+                get_acct_fn = getattr(priv, "get_account_info", None)
+                if callable(get_acct_fn):
+                    try:
+                        acct_resp = get_acct_fn()
+                        if isinstance(acct_resp, dict) and acct_resp.get("retCode") == 0:
+                            actual_mm = str((acct_resp.get("result") or {}).get("marginMode", "")).upper()
+                            if actual_mm == "ISOLATED_MARGIN":
+                                uta_iso_ok = True
+                            elif actual_mm in ("REGULAR_MARGIN", "PORTFOLIO_MARGIN"):
+                                uta_iso_ok = False
+                                uta_err = f"account marginMode={actual_mm}" + (f" ({uta_err})" if uta_err else "")
+                    except Exception as exc:
+                        logger.debug("get_account_info check note: %s", exc)
             else:
                 try:
                     priv.set_margin_mode(setMarginMode="REGULAR_MARGIN")
                 except Exception:
                     pass
 
-            lev_str = str(self.leverage)
+            auto_margin_fn = getattr(priv, "set_auto_add_margin", None)
+            iso_fail_cnt = 0
+
             for sym in self.coin_cfg_map:
+                eff_lev = self._effective_leverage(sym)
+                self.symbol_leverage[sym] = eff_lev
+                lev_str = str(eff_lev)
                 try:
+                    if pos_mode_err:
+                        raise RuntimeError(f"ONE_WAY_MODE_REQUIRED: {pos_mode_err}")
+
+                    classic_iso_ok = False
+                    sw_err = ""
                     try:
-                        priv.switch_margin_mode(
+                        sw_resp = priv.switch_margin_mode(
                             category="linear",
                             symbol=sym,
                             tradeMode=trade_mode,
                             buyLeverage=lev_str,
                             sellLeverage=lev_str,
                         )
-                    except Exception:
-                        pass
-                    self.client.set_leverage(sym, self.leverage)
-                    results[sym] = f"OK ({self.leverage}x {mode_lbl})"
+                        sw_rc = sw_resp.get("retCode") if isinstance(sw_resp, dict) else -1
+                        if sw_rc in (0, 110026):
+                            classic_iso_ok = True
+                        else:
+                            sw_err = f"retCode={sw_rc}: {sw_resp.get('retMsg', sw_resp) if isinstance(sw_resp, dict) else sw_resp}"
+                    except Exception as sw_exc:
+                        if "110026" in str(sw_exc):
+                            classic_iso_ok = True
+                        else:
+                            sw_err = str(sw_exc)
+
+                    if self.margin_mode == "ISOLATED" and (not uta_iso_ok) and (not classic_iso_ok):
+                        iso_fail_cnt += 1
+                        raise RuntimeError(
+                            f"ISOLATED_MARGIN_NOT_ACTIVE (uta={uta_err or 'failed'}; symbol={sw_err or 'failed'})"
+                        )
+
+                    if self.margin_mode == "ISOLATED" and callable(auto_margin_fn):
+                        try:
+                            auto_margin_fn(category="linear", symbol=sym, autoAddMargin=0, positionIdx=0)
+                        except Exception:
+                            pass
+
+                    self.client.set_leverage(sym, eff_lev)
+                    results[sym] = f"OK ({eff_lev}x {mode_lbl})"
                 except Exception as exc:
                     results[sym] = f"ERR ({exc})"
-                    logger.error("Failed %dx %s setup for %s: %s", self.leverage, mode_lbl, sym, exc)
+                    logger.error("Failed %dx %s setup for %s: %s", eff_lev, mode_lbl, sym, exc)
+
+            if self.margin_mode == "ISOLATED" and (pos_mode_err or iso_fail_cnt > 0):
+                self.margin_mode_verified = False
+                first_err = next((v for v in results.values() if v.startswith("ERR")), "ISOLATED_MARGIN_NOT_ACTIVE")
+                self.margin_mode_error = first_err
+                logger.critical(
+                    "CRITICAL: Isolated Margin / One-Way verification FAILED (%s) — new trade entries are BLOCKED!",
+                    first_err,
+                )
+            else:
+                self.margin_mode_verified = True
+                self.margin_mode_error = ""
             return results
 
     # Backward-compatible alias
@@ -285,12 +447,13 @@ class VikaExecutor:
         tick = spec.tick_size if spec else 0.0001
         if self.dca_enabled:
             dca_step = self.storm_step_pct if in_storm else self.dca_step_pct
-            sl_pct = self.storm_sl_pct if in_storm else self.dca_sl_pct
+            raw_sl = self.storm_sl_pct if in_storm else self.dca_sl_pct
             eff_tp = tp_pct if tp_pct is not None else (self.storm_tp_pct if in_storm else self.dca_tp_pct)
         else:
             dca_step = 0.0
-            sl_pct = self.dca_sl_pct
+            raw_sl = self.dca_sl_pct
             eff_tp = tp_pct if tp_pct is not None else self.dca_tp_pct
+        sl_pct = self._safe_sl_pct(sym, raw_sl)
         if side == "LONG":
             return (
                 round_tick(base_px * (1.0 + eff_tp), tick),
@@ -384,15 +547,16 @@ class VikaExecutor:
                         dca_qty = planned_dca_qty if planned_dca_qty > 0 else dca_filled_qty
                     elif self.dca_enabled and planned_dca_qty > 0 and dca_px > 0:
                         try:
-                            dca_oid = self._place_dca_limit_order(sym, side, planned_dca_qty, dca_px)
+                            dca_oid = self._place_dca_limit_order(sym, side, planned_dca_qty, dca_px, pos_id=int(pos["id"]))
                             dca_status = "PENDING"
                         except Exception as exc:
                             logger.error("Recovery failed placing Leg-2 DCA for %s: %s", sym, exc)
 
-                    actual_m = round(fill_qty * entry_price / self.leverage, 2)
+                    eff_lev = int(pos.get("leverage") or self._effective_leverage(sym))
+                    actual_m = round(fill_qty * entry_price / eff_lev, 2)
                     rem_dca = max(0.0, dca_qty - dca_filled_qty) if dca_status == "PENDING" else 0.0
-                    dca_m = round(dca_qty * dca_px / self.leverage, 2) if dca_qty > 0 and dca_px > 0 else 0.0
-                    res_total = round(actual_m + (rem_dca * dca_px / self.leverage if rem_dca > 0 and dca_px > 0 else 0.0), 2)
+                    dca_m = round(dca_qty * dca_px / eff_lev, 2) if dca_qty > 0 and dca_px > 0 else 0.0
+                    res_total = round(actual_m + (rem_dca * dca_px / eff_lev if rem_dca > 0 and dca_px > 0 else 0.0), 2)
 
                     self.journal.finalize_pending_open(
                         pos["id"],
@@ -544,11 +708,17 @@ class VikaExecutor:
                 "dca_filled": dca_filled,
             }
 
-    def check_macro_calendar(self, *, notify_events: bool = True) -> Optional[MacroCalendarStatus]:
+    def check_macro_calendar(
+        self,
+        *,
+        notify_events: bool = True,
+        now_utc: Optional[datetime] = None,
+    ) -> Optional[MacroCalendarStatus]:
         with self._lock:
             if self.macro_guard is None:
                 return None
-            st = self.macro_guard.evaluate()
+            eval_now = now_utc or datetime.now(WARSAW_TZ).astimezone(timezone.utc)
+            st = self.macro_guard.evaluate(eval_now)
             now_mono = time.monotonic()
             if st.horizon_warning and (now_mono - self._last_horizon_warn_ts) >= 12 * 3600:
                 self._last_horizon_warn_ts = now_mono
@@ -563,14 +733,28 @@ class VikaExecutor:
                         f"Запусти <code>python update_macro_calendar.py</code> или проверь cron."
                     )
             if st.in_blackout and st.active_event is not None:
+                self._active_macro_event = st.active_event
                 if notify_events and self._last_news_notified_iso != st.active_event.iso_utc:
                     self._last_news_notified_iso = st.active_event.iso_utc
-                    end_s = st.blackout_end_utc.strftime("%H:%M UTC") if st.blackout_end_utc else "?"
+                    rel_pl = fmt_warsaw(st.active_event.dt_utc, "%Y-%m-%d %H:%M %Z")
+                    start_pl = fmt_warsaw(st.blackout_start_utc, "%H:%M") if st.blackout_start_utc else "?"
+                    end_pl = fmt_warsaw(st.blackout_end_utc, "%H:%M %Z") if st.blackout_end_utc else "?"
                     self.notify(
                         f"📅 <b>МАКРО-ПАУЗА [{st.active_event.event_type}] | Входы заблокированы</b>\n"
                         f"Событие: <b>{st.active_event.title}</b>\n"
-                        f"Релиз: <code>{st.active_event.iso_utc}</code> | Окно: <code>[-{st.pre_minutes}m .. +{st.post_minutes}m]</code>\n"
-                        f"Разблокировка входов: <b>{end_s}</b> (открытые позиции, DCA и BE работают штатно)."
+                        f"Релиз (Польша): <code>{rel_pl}</code> | Окно: <code>{start_pl}–{end_pl}</code> (<code>[-{st.pre_minutes}m..+{st.post_minutes}m)</code>)\n"
+                        f"Возврат в работу: <b>{end_pl}</b> (открытые позиции, SL/TP и BE работают штатно)."
+                    )
+            elif (not st.in_blackout) and self._active_macro_event is not None:
+                prev_ev = self._active_macro_event
+                self._active_macro_event = None
+                now_pl = fmt_warsaw(eval_now, "%H:%M %Z")
+                logger.info("Macro blackout ended for %s (%s) — bot resumed normal entry scanning.", prev_ev.event_type, now_pl)
+                if notify_events:
+                    self.notify(
+                        f"🟢 <b>МАКРО-ПАУЗА ЗАВЕРШЕНА [{prev_ev.event_type}] | Бот снова в работе</b>\n"
+                        f"Событие: <b>{prev_ev.title}</b>\n"
+                        f"Время (Польша): <code>{now_pl}</code> — новые входы разблокированы."
                     )
             return st
 
@@ -626,17 +810,21 @@ class VikaExecutor:
             slTriggerBy="MarkPrice",
             tpslMode="Full",
             timeInForce="IOC",
+            positionIdx=0,
         )
         if resp.get("retCode") != 0:
             raise RuntimeError(f"Bybit Market place_order failed for {symbol}: {resp}")
         return str(resp["result"].get("orderId", ""))
 
-    def _place_dca_limit_order(self, symbol: str, side: str, qty: float, price: float) -> str:
-        """Place resting Leg 2 Limit GTC DCA order (Maker 0.02%, reduceOnly=False)."""
+    def _place_dca_limit_order(
+        self, symbol: str, side: str, qty: float, price: float, pos_id: Optional[int] = None
+    ) -> str:
+        """Place resting Leg 2 Limit GTC DCA order (Maker 0.02%, reduceOnly=False, tagged with orderLinkId)."""
         if self.dry_run or not self.client.has_credentials:
             return f"PAPER-DCA-{symbol}-{int(time.time() * 1000)}"
         priv = self.client._require_private()
         bybit_side = "Buy" if side == "LONG" else "Sell"
+        link_id = f"vika-dca-{int(pos_id or 0)}-{int(time.time() * 1000)}"
         resp = priv.place_order(
             category="linear",
             symbol=symbol,
@@ -646,12 +834,49 @@ class VikaExecutor:
             price=fmt_num(price),
             timeInForce="GTC",
             reduceOnly=False,
+            positionIdx=0,
+            orderLinkId=link_id,
         )
         if resp.get("retCode") != 0:
             raise RuntimeError(f"Bybit Leg-2 DCA Limit failed for {symbol}: {resp}")
         oid = str(resp["result"].get("orderId", ""))
-        logger.info("Placed Leg-2 DCA Limit %s %s qty=%s @ %s id=%s", symbol, bybit_side, qty, price, oid)
+        logger.info("Placed Leg-2 DCA Limit %s %s qty=%s @ %s id=%s link=%s", symbol, bybit_side, qty, price, oid, link_id)
         return oid
+
+    def _cancel_dca_order_safely(self, symbol: str, dca_oid: str, reason: str = "") -> bool:
+        """
+        Cancel a resting Leg-2 DCA limit order with 3 retries; if transient errors persist,
+        enqueue into SQLite `pending_cancels` so `sync_with_exchange` retries until confirmed!
+        """
+        oid = str(dca_oid or "").strip()
+        if not oid or self.dry_run or not self.client.has_credentials:
+            return True
+        last_exc: Optional[Exception] = None
+        for attempt in range(3):
+            if attempt > 0:
+                time.sleep(0.25)
+            try:
+                self.client.cancel_order(symbol, oid)
+                self.journal.remove_pending_cancel(oid)
+                return True
+            except Exception as exc:
+                last_exc = exc
+                logger.warning(
+                    "DCA cancel retry %d/3 failed for %s (%s) [%s]: %s",
+                    attempt + 1, symbol, oid, reason, exc,
+                )
+        self.journal.add_pending_cancel(oid, symbol, reason=reason)
+        logger.error(
+            "Enqueued uncancelled DCA order %s (%s) into SQLite pending_cancels [%s]: %s",
+            oid, symbol, reason, last_exc,
+        )
+        self.notify_throttled(
+            "_last_dca_cancel_warn_ts",
+            300.0,
+            f"⚠️ <b>ОШИБКА ОТМЕНЫ ЛИМИТКИ DCA | {symbol}</b>\n"
+            f"Ордер <code>{oid}</code> поставлен в очередь повторной отмены SQLite (<code>{reason}</code>): <code>{last_exc}</code>",
+        )
+        return False
 
     def _place_limit_tp(self, symbol: str, side: str, qty: float, tp_price: float) -> Optional[str]:
         """Place resting reduceOnly Limit GTC Take-Profit order in the book (Maker 0.02%)."""
@@ -692,7 +917,7 @@ class VikaExecutor:
                     logger.warning("Failed cancelling old Limit TP %s for %s: %s", o.get("orderId"), symbol, exc)
 
     # ------------------------------------------------------------------
-    # Open Signal (L2_news: 5x12%, 15x, Cap $5k/$2.5k, AntiSalvo, Macro, 2-Step DCA)
+    # Open Signal (V2 Clean: 5x15%, 10x Isolated, Cap $5k/$2.5k, AntiSalvo, Macro, 2-Step DCA)
     # ------------------------------------------------------------------
     def open_signal(
         self,
@@ -706,10 +931,31 @@ class VikaExecutor:
             if side not in ("LONG", "SHORT"):
                 return None
 
-            is_q4_tier2 = (int(getattr(ev, "tier", 1)) >= 2) or (str(ev.key) == "Q4_QUIET_SWING_TRAP")
-            if is_q4_tier2 and not self.q4_idle_enabled:
-                logger.info("Skip %s %s: Q4 idle-fill disabled (q4_idle_fill.enabled=false)", sym, side)
+            if self.margin_mode == "ISOLATED" and (not self.dry_run) and self.client.has_credentials and (not self.margin_mode_verified):
+                logger.error(
+                    "BLOCKED %s %s: Isolated Margin / One-Way mode not verified (%s)!",
+                    sym, side, self.margin_mode_error,
+                )
+                self.notify_throttled(
+                    "_last_exec_err_warn_ts",
+                    900.0,
+                    f"🚨 <b>ВХОД ЗАБЛОКИРОВАН (НЕ АКТИВНА ИЗОЛИРОВАННАЯ МАРЖА)</b>\n"
+                    f"Сигнал <code>{sym} {side}</code> отклонён: аккаунт не переведён в Isolated One-Way!\n"
+                    f"Причина: <code>{self.margin_mode_error}</code>",
+                )
                 return None
+
+            is_q4_tier2 = (int(getattr(ev, "tier", 1)) >= 2) or (str(ev.key) == "Q4_QUIET_SWING_TRAP")
+            if is_q4_tier2:
+                if not self.q4_idle_enabled:
+                    logger.info("Skip %s %s: Q4 idle-fill disabled (q4_idle_fill.enabled=false)", sym, side)
+                    return None
+                if side == "LONG" and not self.q4_long_enabled:
+                    logger.info("Skip %s LONG: Q4 LONG disabled (q4_idle_fill.long_enabled=false)", sym)
+                    return None
+                if side == "SHORT" and not self.q4_short_enabled:
+                    logger.info("Skip %s SHORT: Q4 SHORT disabled (q4_idle_fill.short_enabled=false)", sym)
+                    return None
 
             if side == "LONG" and self.allowed_directions not in ("long_short", "only_long"):
                 return None
@@ -725,8 +971,10 @@ class VikaExecutor:
                     logger.info("Skip %s SHORT: BTC 4H+1D regime blocks SHORT (%s)", sym, regime.mode_label)
                     return None
 
-            # Macro calendar blackout [T-60m .. T+45m]
-            macro_st = self.check_macro_calendar(notify_events=True)
+            # Macro calendar blackout [T-60m .. T+45m) anchored to closed 15m candle close + wall clock
+            bar_close_utc = datetime.fromtimestamp((int(ev.bar_ts) + M15_MS) / 1000.0, tz=timezone.utc)
+            eval_macro_utc = max(datetime.now(WARSAW_TZ).astimezone(timezone.utc), bar_close_utc)
+            macro_st = self.check_macro_calendar(notify_events=True, now_utc=eval_macro_utc)
             if macro_st is not None and macro_st.in_blackout:
                 ev_t = macro_st.active_event.event_type if macro_st.active_event else "MACRO"
                 logger.info("Skip %s %s: US macro blackout active [%s]", sym, side, ev_t)
@@ -787,6 +1035,12 @@ class VikaExecutor:
             wb = self.last_wallet_balance
             if wb < 50.0 or self.last_equity < 50.0:
                 logger.warning("Skip %s %s: balance too low (wb=$%.2f eq=$%.2f)", sym, side, wb, self.last_equity)
+                self.notify_throttled(
+                    "_last_low_margin_warn_ts",
+                    1800.0,
+                    f"⚠️ <b>ВХОД ПРОПУЩЕН: НИЗКИЙ БАЛАНС ($50 МИН.)</b>\n"
+                    f"Сигнал <code>{sym} {side}</code> отклонён: баланс <code>${wb:,.2f}</code> / эквити <code>${self.last_equity:,.2f}</code>.",
+                )
                 return None
 
             in_storm = bool(regime.in_storm) if regime is not None else False
@@ -796,6 +1050,18 @@ class VikaExecutor:
             dep_mult = dep_mode / 100.0
             full_margin = min(wb * self.margin_pct * s_mult * dep_mult, eff_cap)
             if full_margin < 10.0:
+                logger.warning(
+                    "Skip %s %s: slot margin $%.2f < $10.0 minimum (wb=$%.2f, margin_pct=%.1f%%, storm=%s, dep=%d%%)",
+                    sym, side, full_margin, wb, self.margin_pct * 100.0, in_storm, dep_mode,
+                )
+                self.notify_throttled(
+                    "_last_low_margin_warn_ts",
+                    1800.0,
+                    f"⚠️ <b>ВХОД ПРОПУЩЕН: МАРЖА СЛОТА МЕНЬШЕ $10</b>\n"
+                    f"Сигнал <code>{sym} {side}</code> отклонён: расчётная маржа слота <code>${full_margin:.2f} &lt; $10.00</code>\n"
+                    f"Баланс: <code>${wb:,.2f}</code> | Слот: <code>{self.margin_pct*100:.0f}%</code> | Депозит: <code>{dep_mode}%</code>"
+                    + (" | ⚡Шторм x0.5" if in_storm else ""),
+                )
                 return None
 
             # STRICT 100% Bybit Initial Margin Reserve Check (live positions + resting Leg-2 DCA limits <= 85% free_base)
@@ -819,6 +1085,7 @@ class VikaExecutor:
                 return None
 
             spec = self.specs[sym]
+            eff_lev = self._effective_leverage(sym)
             ref_price = round_tick(float(ev.close_price), spec.tick_size)
 
             slot_entry_mode = self.journal.get_slot_entry_mode()
@@ -827,17 +1094,17 @@ class VikaExecutor:
             if self.dca_enabled:
                 leg1_frac = 1.0 if slot_entry_mode == "100" else (self.storm_leg1_pct if in_storm else self.dca_leg1_pct)
                 dca_step = 0.0 if slot_entry_mode == "100" else (self.storm_step_pct if in_storm else self.dca_step_pct)
-                sl_pct = self.storm_sl_pct if in_storm else self.dca_sl_pct
+                sl_pct = self._safe_sl_pct(sym, self.storm_sl_pct if in_storm else self.dca_sl_pct)
                 tp_pct = self.storm_tp_pct if in_storm else self.dca_tp_pct
             else:
                 leg1_frac = 1.0
                 dca_step = 0.0
-                sl_pct = self.dca_sl_pct
+                sl_pct = self._safe_sl_pct(sym, self.dca_sl_pct)
                 tp_pct = self.dca_tp_pct
 
             m1 = full_margin * leg1_frac
             m2 = full_margin * (1.0 - leg1_frac)
-            qty1 = round_step_down((m1 * self.leverage) / ref_price, spec.qty_step)
+            qty1 = round_step_down((m1 * eff_lev) / ref_price, spec.qty_step)
             if qty1 < spec.min_order_qty or (qty1 * ref_price) < max(spec.min_notional, 5.0):
                 logger.warning("Skip %s %s: Leg-1 qty %.6f below min lot/notional", sym, side, qty1)
                 return None
@@ -851,11 +1118,11 @@ class VikaExecutor:
             # 0. Persist PENDING_OPEN draft to SQLite BEFORE sending market entry order (crash/restart atomic guard)
             dca_qty_plan = 0.0
             if auto_dca and m2 >= 5.0 and dca_px > 0:
-                cand_dq = round_step_down((m2 * self.leverage) / dca_px, spec.qty_step)
+                cand_dq = round_step_down((m2 * eff_lev) / dca_px, spec.qty_step)
                 if cand_dq >= spec.min_order_qty and (cand_dq * dca_px) >= max(spec.min_notional, 5.0):
                     dca_qty_plan = cand_dq
-            m1_plan = round(qty1 * ref_price / self.leverage, 2)
-            dca_m_plan = round(dca_qty_plan * dca_px / self.leverage, 2) if dca_qty_plan > 0 else 0.0
+            m1_plan = round(qty1 * ref_price / eff_lev, 2)
+            dca_m_plan = round(dca_qty_plan * dca_px / eff_lev, 2) if dca_qty_plan > 0 else 0.0
             res_plan = round(m1_plan + dca_m_plan, 2)
             filters_snap = {
                 "rvol": float(getattr(ev, "rvol", 0.0)),
@@ -877,7 +1144,7 @@ class VikaExecutor:
                 qty=qty1,
                 margin_usd=m1_plan,
                 reserved_margin_usd=res_plan,
-                leverage=self.leverage,
+                leverage=eff_lev,
                 tp_price=tp_price,
                 sl_price=sl_price,
                 be_trigger_price=be_trig_px,
@@ -918,6 +1185,7 @@ class VikaExecutor:
 
             # 2. Confirm actual Leg-1 fill price & qty from exchange (6 x 0.5s = 3.0s)
             confirmed = self.dry_run or (not self.client.has_credentials)
+            live_liq_px = 0.0
             if not confirmed:
                 for _ in range(6):
                     time.sleep(0.5)
@@ -926,6 +1194,7 @@ class VikaExecutor:
                         if ex_p and float(ex_p[0].get("size") or 0.0) > 0:
                             avg_p = float(ex_p[0].get("avgPrice") or 0.0)
                             ex_sz = float(ex_p[0].get("size") or 0.0)
+                            live_liq_px = float(ex_p[0].get("liqPrice") or 0.0)
                             if avg_p > 0:
                                 entry_price = avg_p
                             if ex_sz > 0:
@@ -949,6 +1218,17 @@ class VikaExecutor:
             tp_price, actual_sl, be_trig_px, be_lock_px, dca_px = self._calc_levels_for(
                 sym, side, entry_price, in_storm=in_storm, tp_pct=tp_pct
             )
+            # Live Bybit liqPrice guard: ensure server SL is strictly inside liquidation price
+            if live_liq_px > 0:
+                if side == "LONG" and actual_sl <= live_liq_px * 1.003:
+                    safe_sl = round_tick(min(entry_price * 0.995, live_liq_px * 1.005), spec.tick_size)
+                    logger.warning("Clamping %s LONG SL %s -> %s inside live liqPrice %s", sym, actual_sl, safe_sl, live_liq_px)
+                    actual_sl = safe_sl
+                elif side == "SHORT" and actual_sl >= live_liq_px * 0.997:
+                    safe_sl = round_tick(max(entry_price * 1.005, live_liq_px * 0.995), spec.tick_size)
+                    logger.warning("Clamping %s SHORT SL %s -> %s inside live liqPrice %s", sym, actual_sl, safe_sl, live_liq_px)
+                    actual_sl = safe_sl
+
             if (not self.dry_run) and self.client.has_credentials and abs(actual_sl - sl_price) >= spec.tick_size * 0.5:
                 try:
                     self.client.set_trading_stop(sym, actual_sl)
@@ -964,15 +1244,15 @@ class VikaExecutor:
             dca_oid = ""
             dca_qty = 0.0
             dca_status = "NONE"
-            actual_m1 = round(fill_qty * entry_price / self.leverage, 2)
+            actual_m1 = round(fill_qty * entry_price / eff_lev, 2)
             reserved_total = actual_m1
             if auto_dca and m2 >= 5.0 and dca_px > 0:
-                dca_qty = round_step_down((m2 * self.leverage) / dca_px, spec.qty_step)
+                dca_qty = round_step_down((m2 * eff_lev) / dca_px, spec.qty_step)
                 if dca_qty >= spec.min_order_qty and (dca_qty * dca_px) >= max(spec.min_notional, 5.0):
                     try:
-                        dca_oid = self._place_dca_limit_order(sym, side, dca_qty, dca_px)
+                        dca_oid = self._place_dca_limit_order(sym, side, dca_qty, dca_px, pos_id=pos_id)
                         dca_status = "PENDING"
-                        reserved_total = round(actual_m1 + (dca_qty * dca_px / self.leverage), 2)
+                        reserved_total = round(actual_m1 + (dca_qty * dca_px / eff_lev), 2)
                     except Exception as exc:
                         logger.error("Failed placing Leg-2 DCA limit for %s: %s (Leg 1 stays protected by SL/TP)", sym, exc)
                         dca_qty = 0.0
@@ -991,7 +1271,7 @@ class VikaExecutor:
                 dca_order_id=dca_oid,
                 dca_price=dca_px if dca_qty > 0 else 0.0,
                 dca_qty=dca_qty,
-                dca_margin_usd=round(dca_qty * dca_px / self.leverage, 2) if dca_qty > 0 else 0.0,
+                dca_margin_usd=round(dca_qty * dca_px / eff_lev, 2) if dca_qty > 0 else 0.0,
                 dca_status=dca_status,
                 dca_filled_qty=0.0,
             )
@@ -1018,7 +1298,7 @@ class VikaExecutor:
                 f"{dca_line}\n"
                 f"TP (Maker): <code>{tp_price}</code> (+{tp_pct*100:.1f}%) | SL (атом.): <code>{sl_price}</code> (-{sl_pct*100:.1f}%)\n"
                 f"BE: <code>+1.0% → +0.30%</code> (<code>{be_lock_px}</code>) + отмена DCA\n"
-                f"Резерв слота: <code>${reserved_total:,.1f}</code> ({self.leverage}x Isolated) | "
+                f"Резерв слота: <code>${reserved_total:,.1f}</code> ({eff_lev}x Isolated) | "
                 f"Резерв счёта: <b>{snap_after['reserve_pct']:.1f}% / {self.max_total_margin_pct*100:.0f}%</b>\n"
                 f"Фильтры: Retail L/S z=<code>{ls_txt}</code> | RVOL=<code>{getattr(ev, 'rvol', 0.0):.2f}</code> | FR=<code>{getattr(ev, 'funding_bps', 0.0):+.2f}bps</code>"
             )
@@ -1068,9 +1348,10 @@ class VikaExecutor:
         side = pos["side"]
         spec = self.specs.get(sym)
         tick = spec.tick_size if spec else 0.0001
+        eff_lev = int(pos.get("leverage") or self._effective_leverage(sym))
         new_ep = float(ep_ex.get("avgPrice") or pos["entry_price"])
         new_qty = float(ep_ex.get("size") or pos["qty"])
-        new_margin = round(new_qty * new_ep / self.leverage, 2)
+        new_margin = round(new_qty * new_ep / eff_lev, 2)
         tp_pct = float(pos.get("tp_pct") or 1.5) / 100.0
         if side == "LONG":
             new_tp = round_tick(new_ep * (1.0 + tp_pct), tick)
@@ -1168,6 +1449,7 @@ class VikaExecutor:
         """Track partial Leg-2 DCA execution while DCA remainder is still resting in the book."""
         sym = pos["symbol"]
         side = pos["side"]
+        eff_lev = int(pos.get("leverage") or self._effective_leverage(sym))
         prev_qty = float(pos["qty"])
         new_ep, new_qty, new_margin, new_tp, new_be_trig, new_be_lock = self._compute_dca_targets(pos, ep_ex)
         delta_qty = max(0.0, new_qty - prev_qty)
@@ -1182,7 +1464,7 @@ class VikaExecutor:
             rem_dca_qty = max(0.0, float(pos.get("dca_qty") or 0.0) - new_dca_filled)
 
         dca_px = float(pos.get("dca_price") or dca_ord.get("price") or 0.0)
-        new_reserved = round(new_margin + (rem_dca_qty * dca_px / self.leverage if dca_px > 0 else 0.0), 2)
+        new_reserved = round(new_margin + (rem_dca_qty * dca_px / eff_lev if dca_px > 0 else 0.0), 2)
 
         self._replace_limit_tp_for_qty(sym, side, new_qty, new_tp, ex_ord_list)
         self.journal.update_dca_partial(
@@ -1219,6 +1501,19 @@ class VikaExecutor:
                 self.check_daily_stop()
                 return
 
+            # 0. Drain persistent SQLite pending_cancels queue first (prevents orphan DCA orders after API hiccups)
+            for pc in self.journal.get_pending_cancels():
+                p_oid = str(pc.get("order_id") or "")
+                p_sym = str(pc.get("symbol") or "")
+                if not p_oid or not p_sym:
+                    continue
+                try:
+                    self.client.cancel_order(p_sym, p_oid)
+                    self.journal.remove_pending_cancel(p_oid)
+                    logger.info("Drained pending DCA cancel %s (%s) [reason=%s]", p_oid, p_sym, pc.get("reason"))
+                except Exception as exc:
+                    logger.warning("Retry pending DCA cancel %s (%s) still failing: %s", p_oid, p_sym, exc)
+
             try:
                 ex_pos_list = self.client.get_positions()
                 ex_ord_list = self.client.get_open_orders()
@@ -1238,7 +1533,28 @@ class VikaExecutor:
             self.last_exchange_positions = ex_pos_map
             now_ms = int(time.time() * 1000)
 
-            for pos in self.journal.get_active_positions():
+            active_positions = self.journal.get_active_positions()
+            active_syms = {str(p["symbol"]) for p in active_positions}
+            active_dca_oids = {str(p.get("dca_order_id") or "") for p in active_positions if p.get("dca_order_id")}
+
+            # Sweep any orphan bot-placed DCA limit order ("vika-dca-*") whose symbol has NO active DB position
+            for o in list(ex_ord_list):
+                oid = str(o.get("orderId") or "")
+                osym = str(o.get("symbol") or "")
+                link_id = str(o.get("orderLinkId") or "")
+                if (
+                    oid
+                    and osym
+                    and _is_entry_limit_order(o)
+                    and link_id.startswith("vika-dca-")
+                    and osym not in active_syms
+                    and oid not in active_dca_oids
+                ):
+                    logger.warning("Sweeping orphan bot DCA limit order %s (%s, link=%s)", oid, osym, link_id)
+                    if self._cancel_dca_order_safely(osym, oid, reason="orphan_vika_dca_sweep"):
+                        ex_ord_map.pop(oid, None)
+
+            for pos in active_positions:
                 sym = pos["symbol"]
                 if sym in recovered_syms:
                     continue
@@ -1263,17 +1579,15 @@ class VikaExecutor:
 
                 if not has_pos:
                     age_ms = now_ms - int(pos.get("opened_at") or 0)
-                    if age_ms < self.entry_confirm_grace_ms:
+                    # CRITICAL: apply entry_confirm_grace_ms ONLY to PENDING / PENDING_OPEN, NEVER to confirmed OPEN!
+                    if pos.get("status") in ("PENDING", "PENDING_OPEN") and age_ms < self.entry_confirm_grace_ms:
                         logger.info(
-                            "Position %s %s id=%s missing from get_positions within grace window (%d < %d ms); skipping cancel/reconcile.",
+                            "Pending position %s %s id=%s missing from get_positions within grace window (%d < %d ms); skipping cancel/reconcile.",
                             sym, pos["side"], pos["id"], age_ms, self.entry_confirm_grace_ms,
                         )
                         continue
-                    if has_dca_ord:
-                        try:
-                            self.client.cancel_order(sym, dca_oid)
-                        except Exception as exc:
-                            logger.warning("Failed cancelling leftover DCA limit for closed %s: %s", sym, exc)
+                    if dca_oid and (has_dca_ord or pos.get("dca_status") == "PENDING"):
+                        self._cancel_dca_order_safely(sym, dca_oid, reason="position_closed")
                     self._cancel_existing_limit_tps(sym, pos["side"], ex_ord_list)
                     self._reconcile_missing_position(pos, now_ms, trigger_source="sync_with_exchange")
                     continue
@@ -1286,6 +1600,7 @@ class VikaExecutor:
                 ex_sz = float(ep_ex.get("size") or 0.0)
                 ex_avg = float(ep_ex.get("avgPrice") or pos["entry_price"])
                 prev_qty = float(pos["qty"])
+                eff_lev = int(pos.get("leverage") or self._effective_leverage(sym))
                 spec = self.specs.get(sym)
                 step = spec.qty_step if spec and spec.qty_step > 0 else 1e-6
                 eps_qty = max(step * 0.5, prev_qty * 1e-6, 1e-9)
@@ -1335,11 +1650,8 @@ class VikaExecutor:
                     # Partial Limit TP reduction: cancel resting DCA order immediately so it doesn't re-add
                     if dca_oid or pos.get("dca_status") == "PENDING":
                         if dca_oid:
-                            try:
-                                self.client.cancel_order(sym, dca_oid)
-                            except Exception as exc:
-                                logger.warning("Failed cancelling DCA limit on partial TP for %s: %s", sym, exc)
-                    new_margin = round(ex_sz * ex_avg / self.leverage, 2)
+                            self._cancel_dca_order_safely(sym, dca_oid, reason="partial_tp_reduce")
+                    new_margin = round(ex_sz * ex_avg / eff_lev, 2)
                     self.journal.update_partial_tp_reduce(pos["id"], new_qty=ex_sz, new_margin_usd=new_margin, cancel_dca=True)
                     pos = dict(pos)
                     pos.update(
@@ -1358,9 +1670,16 @@ class VikaExecutor:
                         sym_ords_for_check = ex_ord_list
                 self._ensure_server_tpsl(sym, pos, ep_ex, sym_ords_for_check)
 
+            self._reconcile_deferred_sync_missing(now_ms)
             self.check_daily_stop()
 
-    def _fetch_position_closed_pnl(self, pos: Dict[str, Any]) -> Tuple[bool, float, float]:
+    def _fetch_position_closed_pnl(
+        self,
+        pos: Dict[str, Any],
+        *,
+        max_attempts_override: Optional[int] = None,
+        upper_bound_ms: Optional[int] = None,
+    ) -> Tuple[bool, float, float]:
         """Sum ALL partial closedPnl records belonging to this position (weighted avg exit price)."""
         sym = pos["symbol"]
         pos_id = int(pos["id"])
@@ -1369,7 +1688,7 @@ class VikaExecutor:
         if self.dry_run or not self.client.has_credentials:
             self._last_closed_pnl_debug[pos_id] = {"dry_run": True, "records": []}
             return False, 0.0, fallback_px
-        last_closed_ms = self.journal.get_last_closed_at_ms(sym)
+        last_closed_ms = self.journal.get_last_closed_at_ms(sym, exclude_pos_id=pos_id)
         if last_closed_ms > 0 and last_closed_ms < opened_at:
             cutoff_ms = max(opened_at - 30_000, last_closed_ms + 1)
         elif last_closed_ms > 0:
@@ -1377,12 +1696,15 @@ class VikaExecutor:
         else:
             cutoff_ms = opened_at - 30_000
 
-        max_attempts = 2 if pos.get("status") == "OPEN" else 1
+        if max_attempts_override is not None:
+            max_attempts = max(1, int(max_attempts_override))
+        else:
+            max_attempts = self.closed_pnl_retry_attempts if pos.get("status") == "OPEN" else 1
         closed_list: List[Dict[str, Any]] = []
         matched: List[Dict[str, Any]] = []
         for attempt in range(max_attempts):
-            if attempt > 0:
-                time.sleep(0.5)
+            if attempt > 0 and self.closed_pnl_retry_sleep_sec > 0:
+                time.sleep(self.closed_pnl_retry_sleep_sec)
             try:
                 closed_list = self.client.get_closed_pnl(sym, start_ms=max(0, opened_at - 60_000), limit=50)
             except Exception as exc:
@@ -1394,12 +1716,17 @@ class VikaExecutor:
             matched = [
                 item for item in closed_list
                 if int(item.get("updatedTime") or item.get("createdTime") or 0) >= cutoff_ms
+                and (
+                    upper_bound_ms is None
+                    or int(item.get("updatedTime") or item.get("createdTime") or 0) <= int(upper_bound_ms)
+                )
             ]
             if matched:
                 break
 
         self._last_closed_pnl_debug[pos_id] = {
             "cutoff_ms": cutoff_ms,
+            "upper_bound_ms": upper_bound_ms,
             "raw_count": len(closed_list),
             "matched_count": len(matched),
             "matched": matched[:5],
@@ -1427,6 +1754,86 @@ class VikaExecutor:
         else:
             exit_px = fallback_px
         return True, total_pnl, exit_px
+
+    def _reconcile_deferred_sync_missing(self, now_ms: int) -> None:
+        """
+        Re-check recent SYNC_MISSING rows (< 1h old) on subsequent sync cycles so delayed
+        Bybit closedPnl records retroactively update exit_reason/pnl AND trigger AC 6h + Probation!
+        """
+        missing_rows = self.journal.get_recent_sync_missing(now_ms=now_ms, max_age_ms=3_600_000)
+        if not missing_rows:
+            return
+        for pos in missing_rows:
+            sym = str(pos["symbol"])
+            pos_id = int(pos["id"])
+            side = str(pos["side"])
+            closed_at = int(pos.get("closed_at") or now_ms)
+            found_closed, pnl_usd, exit_px = self._fetch_position_closed_pnl(
+                pos,
+                max_attempts_override=1,
+                upper_bound_ms=closed_at + 300_000,
+            )
+            self._last_closed_pnl_debug.pop(pos_id, None)
+            if not found_closed:
+                continue
+
+            is_be_active = bool(pos.get("be_active"))
+            is_hard_sl = False
+            if is_be_active:
+                dist_be = abs(exit_px - float(pos["be_lock_price"]))
+                dist_tp = abs(exit_px - float(pos["tp_price"]))
+                reason = "TP" if (pnl_usd > 0 and dist_tp < dist_be) else "BE"
+            elif pnl_usd > 0:
+                reason = "TP"
+            else:
+                reason = "HARD_SL"
+                is_hard_sl = True
+
+            margin = max(float(pos["margin_usd"]), 1.0)
+            pnl_pct = pnl_usd / margin * 100.0
+            ac_until = closed_at + self.ac_pause_hours * 3_600_000
+            upgraded, prob_hit, sl_cnt, prob_until = self.journal.upgrade_sync_missing_exit_atomic(
+                pos_id=pos_id,
+                symbol=sym,
+                side=side,
+                now_ms=closed_at,
+                exit_price=exit_px,
+                exit_reason=reason,
+                pnl_usd=round(pnl_usd, 2),
+                pnl_pct=round(pnl_pct, 2),
+                is_hard_sl=is_hard_sl,
+                ac_pause_until_ms=ac_until,
+                probation_window_days=self.probation_window_days,
+                probation_threshold=self.probation_sl_count,
+                probation_pause_days=self.probation_pause_days,
+            )
+            if not upgraded:
+                continue
+
+            pause_note = ""
+            if is_hard_sl:
+                ac_dt = fmt_warsaw_ts_ms(ac_until, "%H:%M %Z")
+                pause_note = f"\n🧊 <b>AC {self.ac_pause_hours}ч ({side}):</b> пауза до <code>{ac_dt}</code>"
+                if prob_hit:
+                    pr_dt = fmt_warsaw_ts_ms(prob_until, "%d.%m %H:%M %Z")
+                    pause_note += (
+                        f"\n⛔ <b>Probation ({sym}):</b> {sl_cnt}/{self.probation_sl_count} Hard SL "
+                        f"→ карантин {self.probation_pause_days}д до <code>{pr_dt}</code>"
+                    )
+                else:
+                    pause_note += f" | Probation {sym}: <code>{sl_cnt}/{self.probation_sl_count}</code> Hard SL за {self.probation_window_days}д"
+            badge = "🟢 LONG" if side == "LONG" else "🔴 SHORT"
+            icon = "❌" if is_hard_sl else ("🛡" if reason == "BE" else "✅")
+            logger.info(
+                "DEFERRED_RECONCILE id=%s symbol=%s side=%s SYNC_MISSING->%s exit=%s pnl=%.2f hard_sl=%s",
+                pos_id, sym, side, reason, exit_px, pnl_usd, is_hard_sl,
+            )
+            self.notify(
+                f"{icon} <b>ДОСВЕРКА BYBIT (SYNC_MISSING → {reason}) | {sym} {badge}</b>\n"
+                f"Вход: <code>{pos['entry_price']}</code> → Выход: <code>{exit_px}</code>\n"
+                f"Результат: <b>{pnl_usd:+,.2f} USDT ({pnl_pct:+.2f}% к марже)</b>"
+                f"{pause_note}"
+            )
 
     def _reconcile_missing_position(
         self, pos: Dict[str, Any], now_ms: int, *, trigger_source: str = "sync_with_exchange"
@@ -1489,10 +1896,10 @@ class VikaExecutor:
 
         pause_note = ""
         if is_hard_sl:
-            ac_dt = datetime.fromtimestamp(ac_until / 1000, tz=timezone.utc).strftime("%H:%M UTC")
+            ac_dt = fmt_warsaw_ts_ms(ac_until, "%H:%M %Z")
             pause_note = f"\n🧊 <b>AC {self.ac_pause_hours}ч ({side}):</b> пауза до <code>{ac_dt}</code>"
             if prob_hit:
-                pr_dt = datetime.fromtimestamp(prob_until / 1000, tz=timezone.utc).strftime("%d.%m %H:%M UTC")
+                pr_dt = fmt_warsaw_ts_ms(prob_until, "%d.%m %H:%M %Z")
                 pause_note += f"\n⛔ <b>Probation ({sym}):</b> {sl_cnt}/{self.probation_sl_count} Hard SL → карантин {self.probation_pause_days}д до <code>{pr_dt}</code>"
             else:
                 pause_note += f" | Probation {sym}: <code>{sl_cnt}/{self.probation_sl_count}</code> Hard SL за {self.probation_window_days}д"
@@ -1731,17 +2138,74 @@ class VikaExecutor:
                 except Exception:
                     pass
 
+            if opened_slot_mode == "100":
+                return False, f"⚠️ Позиция {sym} открыта в режиме 100% слота (без DCA) — ручной добор заблокирован."
+
+            eff_lev = int(pos.get("leverage") or self._effective_leverage(sym))
+            in_storm = bool(pos.get("in_storm")) or (
+                bool(self.last_btc_regime.in_storm) if self.last_btc_regime is not None else False
+            )
+            eff_cap = self.storm_max_margin_usd if in_storm else self.max_margin_usd
+            min_qty = spec.min_order_qty if spec else 0.0
+            min_notional = max(spec.min_notional, 5.0) if spec else 5.0
+
             planned_dca_qty = float(pos.get("dca_qty") or 0.0)
             filled_dca_qty = float(pos.get("dca_filled_qty") or 0.0)
             cur_px = float(self.last_exchange_positions.get(sym, {}).get("markPrice") or 0.0)
+            est_px = cur_px if cur_px > 0 else prev_ep
+
+            def _compute_capped_add_qty(
+                base_qty: float, base_ep: float, px_ref: float, dca_filled_now: float
+            ) -> Tuple[float, float, float]:
+                cur_m = (base_qty * base_ep) / eff_lev
+                rem_cap_m = max(0.0, eff_cap - cur_m)
+                raw_add = max(0.0, planned_dca_qty - dca_filled_now)
+                if raw_add <= 0:
+                    leg1_frac = self.storm_leg1_pct if in_storm else self.dca_leg1_pct
+                    leg1_m = float(pos.get("margin_usd") or cur_m)
+                    m2_target = leg1_m * ((1.0 - leg1_frac) / max(leg1_frac, 0.05))
+                    m2_eff = min(m2_target, rem_cap_m)
+                    q_cand = round_step_down((m2_eff * eff_lev) / max(px_ref, 1e-9), qty_step)
+                else:
+                    max_q_by_cap = (rem_cap_m * eff_lev) / max(px_ref, 1e-9)
+                    q_cand = round_step_down(min(raw_add, max_q_by_cap), qty_step)
+                return q_cand, cur_m, rem_cap_m
+
+            # Pre-validate slot margin cap & 85% Bybit account reserve BEFORE cancelling any resting DCA limit
+            pre_add_qty, pre_cur_m, pre_rem_cap = _compute_capped_add_qty(prev_qty, prev_ep, est_px, filled_dca_qty)
+            if pre_rem_cap < 5.0 or (pre_add_qty * est_px) < min_notional or (min_qty > 0 and pre_add_qty < min_qty):
+                if pre_rem_cap < 5.0:
+                    return (
+                        False,
+                        f"⚠️ Позиция {sym} уже у потолка маржи слота (${pre_cur_m:,.1f} / ${eff_cap:,.0f}"
+                        + (" ⚡Шторм" if in_storm else "")
+                        + ").",
+                    )
+            self.refresh_balance()
+            snap_pre = self.get_margin_reserve_snapshot()
+            free_base = snap_pre["free_base"]
+            other_reserved = sum(
+                float(p.get("reserved_margin_usd") or p["margin_usd"])
+                for p in self.journal.get_active_positions()
+                if int(p["id"]) != int(pos_id)
+            )
+            pre_proj_res = (other_reserved + pre_cur_m + (pre_add_qty * est_px) / eff_lev) * self.margin_fee_reserve_mult
+            if pre_add_qty > 0 and pre_proj_res > free_base * self.max_total_margin_pct:
+                proj_pct = (pre_proj_res / max(free_base, 1.0)) * 100.0
+                return (
+                    False,
+                    f"⚠️ Ручной добор {sym} отклонён: резерв маржи достиг бы {proj_pct:.1f}% &gt; {self.max_total_margin_pct*100:.0f}%.",
+                )
 
             # Cancel pending resting DCA limit order (if any) and verify live exchange position first
             dca_oid = str(pos.get("dca_order_id") or "")
             cancel_res: Optional[bool] = None
+            dca_was_cancelled = False
             if (not self.dry_run) and self.client.has_credentials:
                 if pos.get("dca_status") == "PENDING" and dca_oid:
                     try:
                         cancel_res = self.client.cancel_order(sym, dca_oid)
+                        dca_was_cancelled = True
                     except Exception as exc:
                         logger.error("Failed cancelling pending DCA order %s before manual DCA for %s: %s", dca_oid, sym, exc)
                         return False, f"❌ Не удалось отменить лимитку 2-го колена {sym}: {exc}"
@@ -1778,26 +2242,26 @@ class VikaExecutor:
             if cur_px <= 0:
                 cur_px = prev_ep
 
-            # Determine quantity for Leg-2 market add
-            add_qty = max(0.0, planned_dca_qty - filled_dca_qty)
-            if add_qty <= 0:
-                in_storm = bool(pos.get("in_storm"))
-                leg1_frac = self.storm_leg1_pct if in_storm else self.dca_leg1_pct
-                leg1_margin = float(pos.get("margin_usd") or 0.0)
-                if opened_slot_mode == "100":
-                    # Position already entered at 100% of slot -> manual 2nd leg adds 1x slot (capped)
-                    m2 = min(leg1_margin, self.max_margin_usd)
-                else:
-                    # Position entered at Leg-1 split (35% / 30% storm) -> add remaining 65% / 70% of slot
-                    m2 = min(leg1_margin * ((1.0 - leg1_frac) / max(leg1_frac, 0.05)), self.max_margin_usd)
-                add_qty = round_step_down((m2 * self.leverage) / max(cur_px, 1e-9), qty_step)
-            else:
-                add_qty = round_step_down(add_qty, qty_step)
-
-            min_qty = spec.min_order_qty if spec else 0.0
-            min_notional = max(spec.min_notional, 5.0) if spec else 5.0
+            # Determine final capped quantity for Leg-2 market add
+            add_qty, cur_m_now, rem_cap_now = _compute_capped_add_qty(prev_qty, prev_ep, cur_px, filled_dca_qty)
             if add_qty <= 0 or (min_qty > 0 and add_qty < min_qty) or (add_qty * cur_px) < min_notional:
+                if dca_was_cancelled:
+                    rem_st = "PARTIAL_FILLED" if filled_dca_qty > eps_qty else "CANCELLED_EXT"
+                    self.journal.mark_dca_cancelled(pos_id, rem_st, round(cur_m_now, 2))
+                if rem_cap_now < 5.0:
+                    return False, f"⚠️ Позиция {sym} уже у потолка маржи слота (${cur_m_now:,.1f} / ${eff_cap:,.0f})."
                 return False, f"⚠️ Расчётный объём 2-го колена для {sym} ({add_qty}) меньше минимального лота/номинала."
+
+            post_proj_res = (other_reserved + cur_m_now + (add_qty * cur_px) / eff_lev) * self.margin_fee_reserve_mult
+            if post_proj_res > free_base * self.max_total_margin_pct:
+                if dca_was_cancelled:
+                    rem_st = "PARTIAL_FILLED" if filled_dca_qty > eps_qty else "CANCELLED_EXT"
+                    self.journal.mark_dca_cancelled(pos_id, rem_st, round(cur_m_now, 2))
+                proj_pct = (post_proj_res / max(free_base, 1.0)) * 100.0
+                return (
+                    False,
+                    f"⚠️ Ручной добор {sym} отклонён: резерв маржи достиг бы {proj_pct:.1f}% &gt; {self.max_total_margin_pct*100:.0f}%.",
+                )
 
             orig_sl = float(pos.get("sl_price") or 0.0)
             if self.dry_run or not self.client.has_credentials:
@@ -1817,6 +2281,7 @@ class VikaExecutor:
                         qty=fmt_num(add_qty),
                         timeInForce="IOC",
                         reduceOnly=False,
+                        positionIdx=0,
                     )
                 except Exception as exc:
                     logger.error("Manual DCA Market order failed for %s: %s", sym, exc)

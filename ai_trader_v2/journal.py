@@ -12,6 +12,17 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 
+def resolve_mode_db_path(db_path: str | Path, mode: str) -> Path:
+    """Isolate mainnet SQLite state from demo/testnet automatically if default path is used."""
+    p = Path(db_path)
+    m = str(mode or "demo").strip().lower()
+    if m == "mainnet" and "mainnet" not in p.stem.lower():
+        return p.with_name(f"{p.stem}_mainnet{p.suffix}")
+    if m == "testnet" and "testnet" not in p.stem.lower() and "demo" in p.stem.lower():
+        return p.with_name(f"{p.stem}_testnet{p.suffix}")
+    return p
+
+
 class VikaJournal:
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = Path(db_path)
@@ -80,6 +91,12 @@ class VikaJournal:
                     k TEXT PRIMARY KEY,
                     v TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS pending_cancels (
+                    order_id TEXT PRIMARY KEY,
+                    symbol TEXT NOT NULL,
+                    reason TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL
+                );
                 """
             )
             # Safe forward-compatible migration for existing pre-L2_news SQLite databases
@@ -103,7 +120,7 @@ class VikaJournal:
                 "UPDATE positions SET reserved_margin_usd = margin_usd WHERE reserved_margin_usd <= 0 AND margin_usd > 0"
             )
 
-    # --- KV state (pause, cooldowns, AC 6h, Coin Probation, last processed bar) ---
+    # --- KV state (pause, mode guard, cooldowns, AC 6h, Coin Probation, last processed bar) ---
     def get_kv(self, key: str, default: Optional[str] = None) -> Optional[str]:
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT v FROM kv_state WHERE k = ?", (key,)).fetchone()
@@ -112,6 +129,44 @@ class VikaJournal:
     def set_kv(self, key: str, val: str) -> None:
         with self._lock, self._connect() as conn:
             conn.execute("INSERT OR REPLACE INTO kv_state (k, v) VALUES (?, ?)", (key, str(val)))
+
+    def ensure_db_mode(self, mode: str) -> None:
+        """Prevent accidental reuse of a Demo/Testnet SQLite DB in Mainnet (or vice versa)."""
+        m = str(mode or "demo").strip().lower()
+        if m not in ("demo", "testnet", "mainnet"):
+            return
+        existing = self.get_kv("db_mode", None)
+        if existing is None or existing == "":
+            self.set_kv("db_mode", m)
+            return
+        if existing.strip().lower() != m:
+            raise RuntimeError(
+                f"SQLite DB mode mismatch on {self.db_path}: DB belongs to mode='{existing}', "
+                f"refusing to open in mode='{m}'! Use a separate db_path."
+            )
+
+    def add_pending_cancel(self, order_id: str, symbol: str, reason: str = "") -> None:
+        oid = str(order_id or "").strip()
+        if not oid:
+            return
+        now_ms = int(time.time() * 1000)
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO pending_cancels (order_id, symbol, reason, created_at) VALUES (?, ?, ?, ?)",
+                (oid, str(symbol), str(reason), now_ms),
+            )
+
+    def get_pending_cancels(self) -> List[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT * FROM pending_cancels ORDER BY created_at ASC").fetchall()
+            return [dict(r) for r in rows]
+
+    def remove_pending_cancel(self, order_id: str) -> None:
+        oid = str(order_id or "").strip()
+        if not oid:
+            return
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM pending_cancels WHERE order_id = ?", (oid,))
 
     def is_paused(self) -> bool:
         return self.get_kv("paused", "0") == "1"
@@ -138,8 +193,8 @@ class VikaJournal:
         return val
 
     def get_slot_entry_mode(self) -> str:
-        v = str(self.get_kv("slot_entry_mode", "SPLIT") or "SPLIT").upper()
-        return "100" if v == "100" else "SPLIT"
+        v = str(self.get_kv("slot_entry_mode", "100") or "100").upper()
+        return "SPLIT" if v == "SPLIT" else "100"
 
     def set_slot_entry_mode(self, mode: str) -> str:
         val = "SPLIT" if str(mode).upper() == "SPLIT" else "100"
@@ -199,6 +254,15 @@ class VikaJournal:
             return False
         self.set_slot_entry_mode("SPLIT")
         self.set_dca_auto_mode("AUTO")
+        self.set_deposit_pct_mode(100)
+        self.set_kv(flag_key, "1")
+        return True
+
+    def run_one_time_v2_var5_slot100_migration(self, flag_key: str = "v2_var5_slot100_migration_20261207_done") -> bool:
+        """One-time migration to Variant 5 runtime defaults (100% single-order slot entry + 100% deposit)."""
+        if self.get_kv(flag_key, "0") == "1":
+            return False
+        self.set_slot_entry_mode("100")
         self.set_deposit_pct_mode(100)
         self.set_kv(flag_key, "1")
         return True
@@ -537,12 +601,18 @@ class VikaJournal:
                     (float(new_qty), float(new_margin_usd), float(new_margin_usd), int(pos_id)),
                 )
 
-    def get_last_closed_at_ms(self, symbol: str) -> int:
+    def get_last_closed_at_ms(self, symbol: str, exclude_pos_id: Optional[int] = None) -> int:
         with self._lock, self._connect() as conn:
-            row = conn.execute(
-                "SELECT MAX(closed_at) AS max_ts FROM positions WHERE symbol = ? AND status = 'CLOSED'",
-                (symbol,),
-            ).fetchone()
+            if exclude_pos_id is not None:
+                row = conn.execute(
+                    "SELECT MAX(closed_at) AS max_ts FROM positions WHERE symbol = ? AND status = 'CLOSED' AND id != ?",
+                    (symbol, int(exclude_pos_id)),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT MAX(closed_at) AS max_ts FROM positions WHERE symbol = ? AND status = 'CLOSED'",
+                    (symbol,),
+                ).fetchone()
             return int(row["max_ts"]) if (row and row["max_ts"] is not None) else 0
 
     def mark_dca_cancelled(self, pos_id: int, status: str, new_reserved_margin_usd: float) -> None:
@@ -669,6 +739,86 @@ class VikaJournal:
 
             conn.execute("INSERT OR REPLACE INTO kv_state (k, v) VALUES (?, ?)", (sl_key, json.dumps(hist)))
             return False, len(hist), 0
+
+    def get_recent_sync_missing(self, now_ms: Optional[int] = None, max_age_ms: int = 3_600_000) -> List[Dict[str, Any]]:
+        cur = int(now_ms if now_ms is not None else time.time() * 1000)
+        cutoff = cur - int(max_age_ms)
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM positions
+                WHERE status = 'CLOSED' AND exit_reason = 'SYNC_MISSING' AND COALESCE(closed_at, 0) >= ?
+                ORDER BY closed_at ASC
+                """,
+                (cutoff,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def upgrade_sync_missing_exit_atomic(
+        self,
+        *,
+        pos_id: int,
+        symbol: str,
+        side: str,
+        now_ms: int,
+        exit_price: float,
+        exit_reason: str,
+        pnl_usd: float,
+        pnl_pct: float,
+        is_hard_sl: bool = False,
+        ac_pause_until_ms: int = 0,
+        probation_window_days: int = 21,
+        probation_threshold: int = 2,
+        probation_pause_days: int = 14,
+    ) -> Tuple[bool, bool, int, int]:
+        """
+        Atomically upgrade a SYNC_MISSING row once delayed Bybit closedPnl settles.
+        Returns (upgraded, triggered_probation, sl_count_in_window, prob_until_ms).
+        """
+        side_u = side.upper()
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE positions
+                SET exit_price = ?, exit_reason = ?, pnl_usd = ?, pnl_pct = ?
+                WHERE id = ? AND status = 'CLOSED' AND exit_reason = 'SYNC_MISSING'
+                """,
+                (float(exit_price), str(exit_reason), float(pnl_usd), float(pnl_pct), int(pos_id)),
+            )
+            if cur.rowcount == 0:
+                return False, False, 0, 0
+            if not is_hard_sl:
+                return True, False, 0, 0
+
+            ac_key = f"ac_pause_{side_u}"
+            ac_row = conn.execute("SELECT v FROM kv_state WHERE k = ?", (ac_key,)).fetchone()
+            cur_ac = int(ac_row["v"] or "0") if ac_row else 0
+            conn.execute(
+                "INSERT OR REPLACE INTO kv_state (k, v) VALUES (?, ?)",
+                (ac_key, str(max(cur_ac, int(ac_pause_until_ms)))),
+            )
+
+            window_ms = int(probation_window_days * 86_400_000)
+            sl_key = f"sl_hist_{symbol}"
+            prob_key = f"prob_until_{symbol}"
+            sl_row = conn.execute("SELECT v FROM kv_state WHERE k = ?", (sl_key,)).fetchone()
+            raw_hist = sl_row["v"] if sl_row else "[]"
+            try:
+                hist = [int(x) for x in json.loads(raw_hist or "[]") if (now_ms - int(x)) <= window_ms]
+            except Exception:
+                hist = []
+            hist.append(int(now_ms))
+
+            if len(hist) >= probation_threshold:
+                prob_row = conn.execute("SELECT v FROM kv_state WHERE k = ?", (prob_key,)).fetchone()
+                cur_prob = int(prob_row["v"] or "0") if prob_row else 0
+                until_ms = max(cur_prob, int(now_ms + probation_pause_days * 86_400_000))
+                conn.execute("INSERT OR REPLACE INTO kv_state (k, v) VALUES (?, ?)", (prob_key, str(until_ms)))
+                conn.execute("INSERT OR REPLACE INTO kv_state (k, v) VALUES (?, ?)", (sl_key, "[]"))
+                return True, True, len(hist), until_ms
+
+            conn.execute("INSERT OR REPLACE INTO kv_state (k, v) VALUES (?, ?)", (sl_key, json.dumps(hist)))
+            return True, False, len(hist), 0
 
     def get_recent_closed(self, limit: int = 10) -> List[Dict[str, Any]]:
         with self._lock, self._connect() as conn:

@@ -725,10 +725,11 @@ class BybitClient:
                 raise
 
     def ensure_isolated_margin_and_leverage(self, symbol: str, leverage: int = 10) -> None:
-        """Force Isolated Margin mode (tradeMode=1) and exact leverage (10x) via Bybit v5 API."""
+        """Force Isolated Margin mode (tradeMode=1) and exact leverage (10x) via Bybit v5 API (fail-closed)."""
         client = self._require_private()
         lev_str = str(int(leverage))
-        # 1. Force Isolated Margin mode on account/symbol (ignore 'already isolated' / UTA codes)
+        iso_ok = False
+        first_err = ""
         try:
             resp = client.switch_margin_mode(
                 category="linear",
@@ -737,16 +738,31 @@ class BybitClient:
                 buyLeverage=lev_str,
                 sellLeverage=lev_str,
             )
-            if resp.get("retCode") not in (0, 110026, 100028):
-                logger.warning("switch_margin_mode non-zero for %s: %s", symbol, resp)
+            if resp.get("retCode") in (0, 110026):
+                iso_ok = True
+            else:
+                first_err = str(resp)
         except Exception as exc:
-            err = str(exc)
-            if "110026" not in err and "100028" not in err:
-                # UTA accounts use set_margin_mode(setMarginMode="ISOLATED_MARGIN") at account level
-                try:
-                    client.set_margin_mode(setMarginMode="ISOLATED_MARGIN")
-                except Exception as exc2:
-                    logger.warning("Isolated margin setup note for %s: %s / %s", symbol, exc, exc2)
+            if "110026" in str(exc):
+                iso_ok = True
+            else:
+                first_err = str(exc)
+
+        if not iso_ok:
+            try:
+                uta_resp = client.set_margin_mode(setMarginMode="ISOLATED_MARGIN")
+                if uta_resp.get("retCode") in (0, 110026, 3400045):
+                    iso_ok = True
+                else:
+                    first_err = f"{first_err} | uta={uta_resp}"
+            except Exception as exc2:
+                if "110026" in str(exc2) or "3400045" in str(exc2):
+                    iso_ok = True
+                else:
+                    first_err = f"{first_err} | uta={exc2}"
+
+        if not iso_ok:
+            raise RuntimeError(f"Failed activating ISOLATED margin for {symbol}: {first_err}")
 
         # 2. Enforce exact leverage
         self.set_leverage(symbol, leverage)
@@ -771,6 +787,7 @@ class BybitClient:
             stopLoss=fmt_num(stop_loss),
             slTriggerBy="MarkPrice",
             timeInForce="GTC",
+            positionIdx=0,
         )
         if resp.get("retCode") != 0:
             raise RuntimeError(f"place_limit_entry_with_sl error: {resp}")
@@ -794,6 +811,7 @@ class BybitClient:
             stopLoss=fmt_num(stop_loss),
             slTriggerBy="MarkPrice",
             timeInForce="IOC",
+            positionIdx=0,
         )
         if resp.get("retCode") != 0:
             raise RuntimeError(f"place_market_order_with_sl error: {resp}")
@@ -817,6 +835,7 @@ class BybitClient:
             price=fmt_num(price),
             reduceOnly=True,
             timeInForce="GTC",
+            positionIdx=0,
         )
         if resp.get("retCode") != 0:
             raise RuntimeError(f"place_limit_tp_order error: {resp}")
@@ -838,6 +857,7 @@ class BybitClient:
             qty=fmt_num(qty),
             reduceOnly=True,
             timeInForce="IOC",
+            positionIdx=0,
         )
         if resp.get("retCode") != 0:
             raise RuntimeError(f"close_position_market error: {resp}")

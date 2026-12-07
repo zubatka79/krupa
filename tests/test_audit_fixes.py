@@ -50,6 +50,7 @@ def _load_cfg() -> Dict[str, Any]:
     cfg["mode"] = "demo"
     cfg["dry_run"] = False
     cfg["entry_confirm_grace_ms"] = 0
+    cfg["dca"] = dict(cfg["dca"], default_slot_entry_mode="SPLIT")
     return cfg
 
 
@@ -579,7 +580,7 @@ class TestAuditFixes(unittest.TestCase):
             self.assertAlmostEqual(snap["total_equity"], 1850.0, places=2)
             self.assertAlmostEqual(snap["free_base"], 1850.0, places=2)
 
-            # Part C: Sizing uses realized walletBalance ($2000 -> $240 full margin), NOT inflated totalEquity ($2500 -> $300)
+            # Part C: Sizing uses realized walletBalance ($2000 -> $300 full margin at 15%), NOT inflated totalEquity ($2500 -> $375)
             mock.wallet_balance = 2000.0
             mock.total_equity = 2500.0
             mock.market_prices["DOTUSDT"] = 100.0
@@ -587,7 +588,7 @@ class TestAuditFixes(unittest.TestCase):
             pid = ex.open_signal(_short_ev("DOTUSDT", "K1_EMA_TREND_PB"))
             self.assertIsNotNone(pid)
             pos = journal.get_active_positions()[0]
-            self.assertAlmostEqual(float(pos["reserved_margin_usd"]), 240.0, delta=3.0)
+            self.assertAlmostEqual(float(pos["reserved_margin_usd"]), 300.0, delta=3.0)
 
     def test_07_medium1_cursor_pagination_positions_and_open_orders(self) -> None:
         cli = BybitClient(mode="demo", api_key="k", api_secret="s")
@@ -781,7 +782,15 @@ class TestAuditFixes(unittest.TestCase):
         df15 = pd.DataFrame(rows15, columns=cols)
         df1h = pd.DataFrame(rows1, columns=cols)
         df4h = pd.DataFrame(rows4, columns=cols)
-        fcfg = dict(cfg["filters"], retail_ls_enabled=False, allowed_directions="only_short", div_4h_strong=False)
+        fcfg = dict(
+            cfg["filters"],
+            retail_ls_enabled=False,
+            allowed_directions="only_short",
+            div_4h_strong=False,
+            n2_atr15_pct_max=1.5,
+            max_coin_dist4h_ema50_pct_short=0.0,
+            min_adx15=0.0,
+        )
 
         # -1.0 bps per 4h = -2.0 bps per 8h -> MUST block SHORT for 4h coin (ENAUSDT), pass for 8h coin (DOTUSDT)
         ev_4h = evaluate_coin(

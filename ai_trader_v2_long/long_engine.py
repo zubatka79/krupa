@@ -153,6 +153,21 @@ def atr_arr(hi: np.ndarray, lo: np.ndarray, cl: np.ndarray, n: int = 14) -> np.n
     return pd.Series(tr).ewm(alpha=1.0 / n, adjust=False).mean().to_numpy(float)
 
 
+def adx_arr(hi: np.ndarray, lo: np.ndarray, cl: np.ndarray, period: int = 14) -> np.ndarray:
+    up = np.diff(hi, prepend=hi[0])
+    dn = -np.diff(lo, prepend=lo[0])
+    pdm = np.where((up > dn) & (up > 0), up, 0.0)
+    mdm = np.where((dn > up) & (dn > 0), dn, 0.0)
+    pc = np.roll(cl, 1)
+    pc[0] = cl[0]
+    tr = np.maximum(hi - lo, np.maximum(np.abs(hi - pc), np.abs(lo - pc)))
+    atr = pd.Series(tr).ewm(alpha=1.0 / period, adjust=False).mean().to_numpy(float)
+    pdi = 100.0 * pd.Series(pdm).ewm(alpha=1.0 / period, adjust=False).mean().to_numpy(float) / np.maximum(atr, 1e-12)
+    mdi = 100.0 * pd.Series(mdm).ewm(alpha=1.0 / period, adjust=False).mean().to_numpy(float) / np.maximum(atr, 1e-12)
+    dx = 100.0 * np.abs(pdi - mdi) / np.maximum(pdi + mdi, 1e-12)
+    return pd.Series(dx).ewm(alpha=1.0 / period, adjust=False).mean().to_numpy(float)
+
+
 def stoch_arr(hi: np.ndarray, lo: np.ndarray, cl: np.ndarray, k_len: int = 14, d_len: int = 3) -> Tuple[np.ndarray, np.ndarray]:
     ll = pd.Series(lo).rolling(k_len, min_periods=k_len).min().to_numpy(float)
     hh = pd.Series(hi).rolling(k_len, min_periods=k_len).max().to_numpy(float)
@@ -256,6 +271,8 @@ def evaluate_long_coin(
     max_dist4h = float(fcfg.get("max_coin_dist4h_ema50_pct", 10.0))
     min_atr = float(fcfg.get("min_atr15_pct", 0.10))
     max_atr = float(fcfg.get("max_atr15_pct", 1.80))
+    min_adx15 = float(fcfg.get("min_adx15", 0.0))
+    min_rvol_long = float(fcfg.get("min_rvol_long", 0.0))
     q4c = q4_cfg or fcfg.get("q4_idle_fill") or {}
     q4_swing = max(1, int(q4c.get("swing_bars", 12)))
     q4_wick = float(q4c.get("wick_min", 0.35))
@@ -294,6 +311,7 @@ def evaluate_long_coin(
     e10, e20, e50 = ema_arr(cl, 10), ema_arr(cl, 20), ema_arr(cl, 50)
     a14 = atr_arr(hi, lo, cl, 14)
     atr_pct = a14 / np.maximum(cl, 1e-12) * 100.0
+    adx15 = adx_arr(hi, lo, cl, 14)
     r14 = rsi_arr(cl, 14)
     r7 = rsi_arr(cl, 7)
     st_k, st_d = stoch_arr(hi, lo, cl, 14, 3)
@@ -421,12 +439,20 @@ def evaluate_long_coin(
     max_pay_bps = float(fcfg.get("n7_max_pay_funding_bps", 1.5))
     n7_blocked_long = bool(n7_on and (round(fr_bps_8h, 6) >= max_pay_bps))
 
+    disabled_keys = {str(x) for x in (fcfg.get("disabled_keys") or [])}
+    q4_long_enabled = bool(q4c.get("long_enabled", True))
+    is_q4 = key == "Q4_QUIET_SWING_TRAP"
+
     if raw_sig == "LONG":
+        if key in disabled_keys:
+            reasons.append(f"KEY_DISABLED_{key}")
+        if is_q4 and (not q4_long_enabled):
+            reasons.append("Q4_LONG_DISABLED")
         if btc_switch_on and (not btc_regime.is_4h_up):
             reasons.append("BTC_4H_DOWN")
         if d1_lock_on and (not d1_ok):
             reasons.append("BTC_1D_BELOW_EMA20")
-        if key == "Q4_QUIET_SWING_TRAP" and (not b1h_ok):
+        if is_q4 and (not b1h_ok):
             reasons.append("BTC_1H_NOT_UP")
         if ls_enabled and ls_avail and ls_z_val > ls_max_z:
             ls_blocked = True
@@ -437,6 +463,10 @@ def evaluate_long_coin(
             reasons.append(f"4H_STRETCH_{dist4h_pct:+.1f}%")
         if n7_blocked_long:
             reasons.append(f"N7_FUNDING_{fr_bps_8h:+.2f}bps>=+{max_pay_bps:g}")
+        if (not is_q4) and min_rvol_long > 0.0 and float(rvol[idx]) < min_rvol_long:
+            reasons.append(f"LOW_RVOL_{rvol[idx]:.2f}<{min_rvol_long:g}")
+        if (not is_q4) and min_adx15 > 0.0 and float(adx15[idx]) < min_adx15:
+            reasons.append(f"LOW_ADX15_{adx15[idx]:.1f}<{min_adx15:g}")
         if reasons:
             final_sig = None
 
@@ -448,6 +478,8 @@ def evaluate_long_coin(
         high_price=float(hi[idx]),
         rvol=round(float(rvol[idx]), 2),
         atr15_pct=round(float(atr_pct[idx]), 3),
+        adx15=round(float(adx15[idx]), 2),
+        bbw15=round(float(bbw15[idx]), 2),
         h1_up=h1_up,
         h4_up=h4_up,
         dist4h_ema50_pct=round(dist4h_pct, 2),

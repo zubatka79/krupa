@@ -161,10 +161,10 @@ def test_1_configs_and_macro_calendar() -> None:
     cal = json.loads((ROOT / "config" / "macro_events_utc.json").read_text(encoding="utf-8"))
 
     for c in (cfg_main, cfg_long):
-        assert c["mode"] == "demo", "Must stay demo/testnet!"
-        assert c["leverage"] == 15
+        assert c["mode"] == "mainnet"
+        assert c["leverage"] == 10
         assert c["margin_mode"] == "ISOLATED"
-        assert c["margin_pct_per_trade"] == 12.0
+        assert c["margin_pct_per_trade"] == 15.0
         assert c["max_margin_usd"] == 5000.0
         assert c["storm_max_margin_usd"] == 2500.0
         assert c["max_same_direction"] == 5
@@ -172,7 +172,14 @@ def test_1_configs_and_macro_calendar() -> None:
         assert c["probation_sl_count"] == 2
         assert c["probation_window_days"] == 21
         assert c["probation_pause_days"] == 14
-        assert c["daily_loss_limit_pct"] == 0.0
+        assert c["daily_loss_limit_pct"] == 8.0
+        assert c["macro_timezone"] == "Europe/Warsaw"
+        assert c["q4_idle_fill"]["long_enabled"] is False
+        assert c["q4_idle_fill"]["short_enabled"] is True
+        assert c["filters"]["disabled_keys"] == ["K3_MACD_STOCH", "T13_MACD_HIST_TURN"]
+        assert c["filters"]["min_adx15"] == 18.0
+        assert c["filters"]["min_rvol_long"] == 1.1
+        assert c["dca"]["default_slot_entry_mode"] == "100"
         assert c["dca"]["be_lock_pct"] == 0.30
         assert c["dca"]["leg1_pct"] == 50.0 and c["dca"]["leg2_pct"] == 50.0
         assert c["dca"]["storm_size_mult"] == 0.50
@@ -190,20 +197,22 @@ def test_1_configs_and_macro_calendar() -> None:
     for sym in ("XRPUSDT", "SUIUSDT", "ETHUSDT", "APTUSDT", "AAVEUSDT"):
         assert s_map[sym] == "N1_EMA20_RECLAIM_S", f"{sym} expected N1_EMA20_RECLAIM_S"
 
-    # Validate calendar payload & blackout boundaries on FOMC 2026-12-09T19:00:00Z
+    # Validate Europe/Warsaw calendar payload & exact half-open [T-60m, T+45m) boundaries on FOMC 2026-12-09 20:00 CET (19:00Z)
+    assert cal["timezone"] == "Europe/Warsaw"
     now_ref = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
-    validated = update_macro_calendar.validate_calendar_payload(cal, now_utc=now_ref, min_future_events=6)
-    assert len(validated["events"]) == 6
+    validated = update_macro_calendar.validate_calendar_payload(cal, now_utc=now_ref, min_future_events=30)
+    assert len(validated["events"]) == 34
 
     guard = MacroCalendarGuard(ROOT / "config" / "macro_events_utc.json")
-    assert guard.evaluate(datetime(2026, 12, 9, 17, 59, tzinfo=timezone.utc)).in_blackout is False
-    st_in = guard.evaluate(datetime(2026, 12, 9, 18, 0, tzinfo=timezone.utc))
+    assert guard.evaluate(datetime(2026, 12, 9, 17, 59, 59, tzinfo=timezone.utc)).in_blackout is False
+    st_in = guard.evaluate(datetime(2026, 12, 9, 18, 0, 0, tzinfo=timezone.utc))
     assert st_in.in_blackout is True and st_in.active_event is not None and st_in.active_event.event_type == "FOMC"
-    assert guard.evaluate(datetime(2026, 12, 9, 19, 45, tzinfo=timezone.utc)).in_blackout is True
-    assert guard.evaluate(datetime(2026, 12, 9, 19, 46, tzinfo=timezone.utc)).in_blackout is False
+    assert "20:45 CET" in st_in.short_label
+    assert guard.evaluate(datetime(2026, 12, 9, 19, 44, 59, tzinfo=timezone.utc)).in_blackout is True
+    assert guard.evaluate(datetime(2026, 12, 9, 19, 45, 0, tzinfo=timezone.utc)).in_blackout is False
 
-    # Horizon < 3d warning check
-    st_warn = guard.evaluate(datetime(2027, 1, 25, 12, 0, tzinfo=timezone.utc))
+    # Horizon < 3d warning check near end of 2027 schedule (last event 2027-12-10T13:30:00Z)
+    st_warn = guard.evaluate(datetime(2027, 12, 8, 12, 0, tzinfo=timezone.utc))
     assert st_warn.horizon_warning is True and st_warn.horizon_days < 3.0
 
     # Bad payload must raise and preserve existing file
@@ -223,13 +232,13 @@ def test_1_configs_and_macro_calendar() -> None:
         rt_cal = Path(tmp) / "macro_events_utc.json"
         rt_payload = dict(cal)
         rt_payload["events"] = list(cal["events"]) + [
-            {"type": "NFP", "title": "US NFP (Jan 2027)", "utc": "2027-02-05T13:30:00Z"}
+            {"type": "NFP", "title": "US NFP (Dec 2027)", "warsaw": "2028-01-07T14:30:00+01:00", "utc": "2028-01-07T13:30:00Z"}
         ]
         update_macro_calendar.atomic_write_json(rt_cal, rt_payload)
         g2 = MacroCalendarGuard(ROOT / "config" / "macro_events_utc.json", runtime_override_path=rt_cal)
         st2 = g2.evaluate(now_ref)
-        assert st2.horizon_days > 65.0 and len(st2.upcoming_events) >= 6
-    print("[PASS] 1. Demo configs, Dokploy ai-trader-v2 contract, macro calendar [T-60m..T+45m] & runtime override")
+        assert st2.horizon_days > 400.0 and len(st2.upcoming_events) >= 6
+    print("[PASS] 1. Mainnet Variant 5 configs, Dokploy ai-trader-v2 contract, Europe/Warsaw macro calendar [T-60m..T+45m) & runtime override")
 
 
 def test_2_strict_closed_1d_causality() -> None:
@@ -258,6 +267,7 @@ def test_3_executor_dca_be_hard_sl_antisalvo_and_telegram() -> None:
     cfg["mode"] = "demo"
     cfg["dry_run"] = False
     cfg["entry_confirm_grace_ms"] = 0
+    cfg["dca"] = dict(cfg["dca"], default_slot_entry_mode="SPLIT")
 
     with tempfile.TemporaryDirectory() as tmp:
         journal = VikaJournal(Path(tmp) / "l2_test.db")
@@ -298,10 +308,10 @@ def test_3_executor_dca_be_hard_sl_antisalvo_and_telegram() -> None:
 
         act = journal.get_active_positions()
         assert len(act) == 2
-        # Verify 2-Step DCA placed: Leg 1 = 50% of $240 ($120), Leg 2 = 50% ($120), reserved = ~$240
+        # Verify 2-Step DCA placed: $2000 * 15% = $300 full slot -> Leg 1 = 50% ($150), Leg 2 = 50% ($150), reserved = ~$300
         assert act[0]["dca_status"] == "PENDING" and act[0]["dca_order_id"]
-        assert abs(float(act[0]["margin_usd"]) - 120.0) < 3.0
-        assert abs(float(act[0]["reserved_margin_usd"]) - 240.0) < 5.0
+        assert abs(float(act[0]["margin_usd"]) - 150.0) < 3.0
+        assert abs(float(act[0]["reserved_margin_usd"]) - 300.0) < 5.0
         assert abs(float(act[0]["be_lock_price"]) - 99.70) < 1e-3  # SHORT +0.30% profit lock
 
         # 2) Test BE +0.30% on DOTUSDT -> MUST move SL to 99.70, synchronously cancel DCA limit & free reserved margin!
@@ -369,7 +379,8 @@ def test_3_executor_dca_be_hard_sl_antisalvo_and_telegram() -> None:
 
         assert "Vika Hybrid" in welcome and "Vika Hybrid" in status
         assert "50/50" in welcome and "40/60" in welcome and "×0.5" in welcome
-        assert "15x ISOLATED" in status and "5×12%" in status and "Резерв Bybit" in status and "DCA (50/50" in status
+        assert "10x ISOLATED" in status and "5×15%" in status and "Резерв Bybit" in status and "DCA (50/50" in status
+        assert "Лимит: <code>-8%</code>" in status
         assert "Probation (14д)" in status
         assert "FOMC" in macro_v and "CPI" in macro_v and "NFP" in macro_v and "AC 6ч" in macro_v
         assert "2 Hard SL / 21д → 14д" in macro_v
@@ -404,7 +415,7 @@ def test_3_executor_dca_be_hard_sl_antisalvo_and_telegram() -> None:
         tg_l = VikaLongTelegramUI(cfg_l, ex_l, journal, get_latest_evals=lambda: {}, get_btc_regime=lambda: ex.last_btc_regime)
         assert "Vika Hybrid" in tg_l.format_status()
 
-    print("[PASS] 3. Executor L2_news (15x, DCA 50/50, BE+0.30%+cancel, HardSL vs BE, AntiSalvo) & Rebuilt Telegram UI")
+    print("[PASS] 3. Executor V2 Clean (10x, 5x15%, DCA 50/50, BE+0.30%+cancel, HardSL vs BE, AntiSalvo) & Rebuilt Telegram UI")
 
 
 def test_4_secret_hygiene() -> None:
@@ -450,8 +461,8 @@ def test_5_m2_slot12_migration_and_storm_sizing() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         db_path = Path(tmp) / "legacy_vika.db"
         j_pre = VikaJournal(db_path)
-        # Simulate pre-M2_slot12 live DB state (100% entry, MANUAL DCA, 50% deposit)
-        j_pre.set_slot_entry_mode("100")
+        # Simulate older SPLIT live DB state (SPLIT entry, MANUAL DCA, 50% deposit)
+        j_pre.set_slot_entry_mode("SPLIT")
         j_pre.set_dca_auto_mode("MANUAL")
         j_pre.set_deposit_pct_mode(50)
 
@@ -459,24 +470,20 @@ def test_5_m2_slot12_migration_and_storm_sizing() -> None:
         guard = MacroCalendarGuard(ROOT / "config" / "macro_events_utc.json")
         ex = VikaExecutor(cfg, mock, j_pre, macro_guard=guard)
 
-        # First startup MUST migrate once to SPLIT + AUTO + 100%
-        assert j_pre.get_slot_entry_mode() == "SPLIT"
-        assert j_pre.get_dca_auto_mode() == "AUTO"
+        # First startup MUST migrate once to Variant 5 100%-slot single-order entry + 100% deposit!
+        assert j_pre.get_slot_entry_mode() == "100"
         assert j_pre.get_deposit_pct_mode() == 100
 
         # Subsequent manual toggle via Telegram MUST persist across restarts!
-        j_pre.set_slot_entry_mode("100")
+        j_pre.set_slot_entry_mode("SPLIT")
         j_pre.set_dca_auto_mode("MANUAL")
         j_pre.set_deposit_pct_mode(50)
         ex2 = VikaExecutor(cfg, mock, j_pre, macro_guard=guard)
-        assert ex2.journal.get_slot_entry_mode() == "100"
+        assert ex2.journal.get_slot_entry_mode() == "SPLIT"
         assert ex2.journal.get_dca_auto_mode() == "MANUAL"
         assert ex2.journal.get_deposit_pct_mode() == 50
 
-        # Verify Storm sizing: storm_size_mult=0.5, storm_leg1=40%, storm_max_margin_usd=2500
-        j_pre.set_slot_entry_mode("SPLIT")
-        j_pre.set_dca_auto_mode("AUTO")
-        j_pre.set_deposit_pct_mode(100)
+        # Verify Storm sizing in BOTH 100% mode ($150 single order) and SPLIT mode ($60 + $90)
         for sym in ex.coin_cfg_map:
             ex.specs[sym] = InstrumentSpec(sym, sym[:-4], "USDT", "Trading", 0.01, 0.01, 5.0, 0.001, 1.0, 50.0)
             mock.market_prices[sym] = 100.0
@@ -485,6 +492,9 @@ def test_5_m2_slot12_migration_and_storm_sizing() -> None:
             v1_long=False, v1_short=True, day_ts_1d=1_794_960_000_000, close_1d=95000, ema20_1d=96000,
             d1_dir=-1, atr1d_pct=5.2, in_storm=True,
         )
+        j_pre.set_slot_entry_mode("SPLIT")
+        j_pre.set_dca_auto_mode("AUTO")
+        j_pre.set_deposit_pct_mode(100)
         ev_s = CoinEvaluation(
             symbol="DOTUSDT", key="K1_EMA_TREND_PB", bar_ts=1_795_000_000_000, close_price=100.0, rvol=1.6,
             adx15=22.0, bbw15=2.1, atr15_pct=0.5, funding_rate=0.0, funding_bps=0.0,
@@ -495,10 +505,10 @@ def test_5_m2_slot12_migration_and_storm_sizing() -> None:
         assert pid is not None
         pos = j_pre.get_position_by_id(pid)
         assert pos is not None
-        # $2000 * 12% * 0.5 = $120 full storm slot -> 40% Leg 1 ($48), 60% Leg 2 ($72), reserved = $120
-        assert abs(float(pos["margin_usd"]) - 48.0) < 2.0, f"Unexpected storm Leg-1 margin: {pos['margin_usd']}"
-        assert abs(float(pos["reserved_margin_usd"]) - 120.0) < 4.0, f"Unexpected storm reserved: {pos['reserved_margin_usd']}"
-    print("[PASS] 5. M2_slot12_base one-time DB migration (idempotent) & Storm 0.5x / 40-60 sizing verified")
+        # $2000 * 15% * 0.5 = $150 full storm slot -> 40% Leg 1 ($60), 60% Leg 2 ($90), reserved = $150
+        assert abs(float(pos["margin_usd"]) - 60.0) < 2.0, f"Unexpected storm Leg-1 margin: {pos['margin_usd']}"
+        assert abs(float(pos["reserved_margin_usd"]) - 150.0) < 4.0, f"Unexpected storm reserved: {pos['reserved_margin_usd']}"
+    print("[PASS] 5. Variant 5 100%-slot one-time DB migration (idempotent) & Storm 0.5x sizing verified")
 
 
 if __name__ == "__main__":

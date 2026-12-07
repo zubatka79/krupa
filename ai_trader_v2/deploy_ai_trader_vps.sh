@@ -61,10 +61,10 @@ if [ "${APP_USER}" != "root" ]; then
     chown -R "${APP_USER}:" "${APP_DIR}/data/ai_trader_v2" "${APP_DIR}/logs" "${APP_DIR}/config"
 fi
 
-echo "=== [3/4] Updating ${SERVICE_NAME}.service in-place -> Vika Hybrid (18L+18S, 15x, 5x12%, DEMO) ==="
+echo "=== [3/4] Updating ${SERVICE_NAME}.service in-place -> Vika Hybrid (18L+18S, 10x, 5x15%, MAINNET) ==="
 cat >/etc/systemd/system/${SERVICE_NAME}.service <<EOF
 [Unit]
-Description=Vika Hybrid Bybit Autonomous Trader (All-Thick-18 18L+18S, 15x Isolated, 5x12%, DEMO)
+Description=Vika Hybrid Bybit Autonomous Trader (All-Thick-18 18L+18S, 10x Isolated, 5x15%, Mainnet)
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=600
@@ -75,10 +75,11 @@ Type=simple
 User=${APP_USER}
 WorkingDirectory=${APP_DIR}
 EnvironmentFile=${APP_DIR}/.env
-ExecStart="${PYTHON_BIN}" -u "${APP_DIR}/ai_trader_v2/run_ai_trader.py" --demo
+ExecStart="${PYTHON_BIN}" -u "${APP_DIR}/ai_trader_v2/run_ai_trader.py"
 Restart=always
 RestartSec=10
 Environment=PYTHONUNBUFFERED=1
+Environment=TZ=Europe/Warsaw
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full

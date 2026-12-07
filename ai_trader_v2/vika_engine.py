@@ -388,6 +388,7 @@ def evaluate_coin(
     h4_up = bool(h4_up_raw[i4]) if i4 >= 50 else False
     h4_dn = bool(h4_dn_raw[i4]) if i4 >= 50 else False
     c_slope4h = float(slope4_arr[i4]) if i4 >= 50 else 0.0
+    c_dist4h_pct = float((c4[i4] - e50_4[i4]) / max(e50_4[i4], 1e-12) * 100.0) if i4 >= 50 else 0.0
     div4h_bear_strong = bool(bear4_str_arr[i4]) if i4 >= 35 else False
     div4h_bull_strong = bool(bull4_str_arr[i4]) if i4 >= 35 else False
 
@@ -560,10 +561,12 @@ def evaluate_coin(
 
     raw_signal: Optional[str] = "LONG" if sig_l else ("SHORT" if sig_s else None)
 
-    # Filter N2: Anti-Climax 15m
+    # Filter N2: Anti-Climax 15m (directional ATR15% ceiling: max_atr15_pct_long for LONG, n2_atr15_pct_max for SHORT)
     adx_max = float(filters_cfg.get("n2_adx15_max", 40.0))
     bbw_max = float(filters_cfg.get("n2_bbw15_max", 6.5))
-    atr_max = float(filters_cfg.get("n2_atr15_pct_max", 1.5))
+    atr_max_short = float(filters_cfg.get("n2_atr15_pct_max", 1.5))
+    is_long_eval = (raw_signal == "LONG") or (key.endswith("_L") and key.startswith("K"))
+    atr_max = float(filters_cfg.get("max_atr15_pct_long", atr_max_short)) if is_long_eval else atr_max_short
     n2_reasons = []
     if c_adx15 >= adx_max:
         n2_reasons.append(f"ADX15={c_adx15:.1f}>={adx_max:g}")
@@ -597,7 +600,17 @@ def evaluate_coin(
     t4_blocked_long = is_trend_key and (c_slope4h <= min_slope4)
     t4_blocked_short = is_trend_key and ((-c_slope4h) <= min_slope4)
 
-    # Apply all mandatory filters (Direction Mode, BTC 4H+1D Gate, Retail L/S, 4H STRONG Div, N2, N7, T4)
+    # Disabled keys, Q4 directional switch & SHORT 4H oversold stretch cap
+    disabled_keys = {str(x) for x in (filters_cfg.get("disabled_keys") or [])}
+    key_disabled = key in disabled_keys
+    q4c_eff = q4_cfg or filters_cfg.get("q4_idle_fill") or {}
+    is_q4 = base_key == "Q4_QUIET_SWING_TRAP"
+    q4_short_disabled = is_q4 and (not bool(q4c_eff.get("short_enabled", True)))
+    max_dist4_s = float(filters_cfg.get("max_coin_dist4h_ema50_pct_short", 0.0))
+    min_adx15 = float(filters_cfg.get("min_adx15", 0.0))
+    min_rvol_long = float(filters_cfg.get("min_rvol_long", 0.0))
+
+    # Apply all mandatory filters (Direction Mode, Disabled Keys, BTC 4H+1D Gate, Retail L/S, 4H STRONG Div, N2, 4H Stretch, N7, T4, Variant 5 ADX15/RVOL)
     allowed_dir = str(filters_cfg.get("allowed_directions", "long_short")).strip().lower()
     ls_enabled = bool(filters_cfg.get("retail_ls_enabled", False))
     ls_max_z = float(filters_cfg.get("retail_ls_max_abs_z", 1.0))
@@ -609,7 +622,10 @@ def evaluate_coin(
     final_signal = raw_signal
     block_reason: Optional[str] = None
     if raw_signal == "LONG":
-        if allowed_dir not in ("long_short", "only_long"):
+        if key_disabled:
+            final_signal = None
+            block_reason = f"Key Disabled ({key})"
+        elif allowed_dir not in ("long_short", "only_long"):
             final_signal = None
             block_reason = f"Direction Mode ({allowed_dir})"
         elif btc_allow_long is False:
@@ -632,8 +648,20 @@ def evaluate_coin(
         elif t4_blocked_long:
             final_signal = None
             block_reason = f"T4 4H Slope ({c_slope4h:+.2f}% <= +{min_slope4:g}%)"
+        elif (not is_q4) and min_rvol_long > 0.0 and c_rvol < min_rvol_long:
+            final_signal = None
+            block_reason = f"Low RVOL ({c_rvol:.2f} < {min_rvol_long:g})"
+        elif (not is_q4) and min_adx15 > 0.0 and c_adx15 < min_adx15:
+            final_signal = None
+            block_reason = f"Low ADX15 ({c_adx15:.1f} < {min_adx15:g})"
     elif raw_signal == "SHORT":
-        if allowed_dir not in ("long_short", "only_short"):
+        if key_disabled:
+            final_signal = None
+            block_reason = f"Key Disabled ({key})"
+        elif q4_short_disabled:
+            final_signal = None
+            block_reason = "Q4 SHORT Disabled"
+        elif allowed_dir not in ("long_short", "only_short"):
             final_signal = None
             block_reason = f"Direction Mode ({allowed_dir})"
         elif btc_allow_short is False:
@@ -650,12 +678,18 @@ def evaluate_coin(
         elif n2_blocked:
             final_signal = None
             block_reason = f"N2 Anti-Climax ({', '.join(n2_reasons)})"
+        elif max_dist4_s > 0.0 and c_dist4h_pct <= -max_dist4_s:
+            final_signal = None
+            block_reason = f"4H Oversold Stretch ({c_dist4h_pct:+.1f}% <= -{max_dist4_s:g}%)"
         elif n7_blocked_short:
             final_signal = None
             block_reason = f"N7 Funding ({fr_bps_8h:+.2f} bps/8h <= -{max_pay_bps:g})"
         elif t4_blocked_short:
             final_signal = None
             block_reason = f"T4 4H Slope ({c_slope4h:+.2f}%, aligned {-c_slope4h:+.2f}% <= +{min_slope4:g}%)"
+        elif (not is_q4) and min_adx15 > 0.0 and c_adx15 < min_adx15:
+            final_signal = None
+            block_reason = f"Low ADX15 ({c_adx15:.1f} < {min_adx15:g})"
 
     return CoinEvaluation(
         symbol=symbol,

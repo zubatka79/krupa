@@ -53,6 +53,7 @@ def _load_cfg() -> Dict[str, Any]:
     cfg["mode"] = "demo"
     cfg["dry_run"] = False
     cfg["entry_confirm_grace_ms"] = 0
+    cfg["dca"] = dict(cfg["dca"], default_slot_entry_mode="SPLIT")
     return cfg
 
 
@@ -319,16 +320,44 @@ class TestB0N7AndQ4(unittest.TestCase):
         )
         self.assertIsNone(ev_flat.final_signal)
 
-        # Synthetic Q4 SHORT + High == Low guard
+        # Synthetic Q4 SHORT + High == Low guard + V2 Clean -8.0% 4H oversold stretch block
         df15_s, df1h_s, df4h_s, close_s = _make_quiet_downtrend_with_q4_short(now_ms)
         cfg = _load_cfg()
-        sf = dict(cfg["filters"], retail_ls_enabled=False, allowed_directions="only_short", div_4h_strong=False)
+        sf = dict(
+            cfg["filters"],
+            retail_ls_enabled=False,
+            allowed_directions="only_short",
+            div_4h_strong=False,
+            max_coin_dist4h_ema50_pct_short=0.0,
+        )
         ev_q4_s = evaluate_coin(
             "XRPUSDT", "Q4_QUIET_SWING_TRAP", df15_s, df1h_s, df4h_s, -0.00005, close_s + 1000,
             sf, btc_allow_short=True, btc_allow_long=False, tier=2,
         )
         self.assertEqual(ev_q4_s.final_signal, "SHORT")
         self.assertEqual(ev_q4_s.tier, 2)
+
+        # Default V2 Clean max_coin_dist4h_ema50_pct_short=8.0 allows -7.9% stretch, blocks <= -8.0% stretch
+        sf_v2 = dict(cfg["filters"], retail_ls_enabled=False, allowed_directions="only_short", div_4h_strong=False)
+        ev_q4_s_ok = evaluate_coin(
+            "XRPUSDT", "Q4_QUIET_SWING_TRAP", df15_s, df1h_s, df4h_s, -0.00005, close_s + 1000,
+            sf_v2, btc_allow_short=True, btc_allow_long=False, tier=2,
+        )
+        self.assertEqual(ev_q4_s_ok.final_signal, "SHORT")
+
+        df4h_steep = df4h_s.copy()
+        steep_cl = [240.0 - k * 1.1 for k in range(len(df4h_steep))]
+        df4h_steep["open"] = [x + 0.3 for x in steep_cl]
+        df4h_steep["high"] = [x + 0.5 for x in steep_cl]
+        df4h_steep["low"] = [x - 0.3 for x in steep_cl]
+        df4h_steep["close"] = steep_cl
+        ev_q4_s_stretched = evaluate_coin(
+            "XRPUSDT", "Q4_QUIET_SWING_TRAP", df15_s, df1h_s, df4h_steep, -0.00005, close_s + 1000,
+            sf_v2, btc_allow_short=True, btc_allow_long=False, tier=2,
+        )
+        self.assertEqual(ev_q4_s_stretched.raw_signal, "SHORT")
+        self.assertIsNone(ev_q4_s_stretched.final_signal)
+        self.assertIn("4H Oversold Stretch", ev_q4_s_stretched.block_reason or "")
 
         df15_s_flat = df15_s.copy()
         fp_s = float(df15_s_flat["close"].iloc[-1])

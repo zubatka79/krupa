@@ -42,10 +42,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ai_trader_v2.executor import VikaExecutor
-from ai_trader_v2.journal import VikaJournal
+from ai_trader_v2.journal import VikaJournal, resolve_mode_db_path
 from ai_trader_v2.l2_market_data import BtcL2Regime, evaluate_btc_l2_regime, fetch_retail_ls_snapshot
 from ai_trader_v2.liveness import RunState, StallGuard, git_version, send_telegram_plain
-from ai_trader_v2.macro_calendar import MacroCalendarGuard, MacroCalendarStatus
+from ai_trader_v2.macro_calendar import MacroCalendarGuard, MacroCalendarStatus, fmt_warsaw_ts_ms
 from ai_trader_v2.telegram_ui import VikaTelegramUI
 from ai_trader_v2.vika_engine import CoinEvaluation, M15_MS, evaluate_coin
 from ai_trader_v2_long.long_engine import BtcRegimeState, LongCoinEvaluation, evaluate_long_coin
@@ -161,10 +161,15 @@ class VikaRunner:
         self.short_coins: List[Dict[str, Any]] = list(cfg.get("short_coins", cfg.get("coins", [])))
         self.q4_cfg: Dict[str, Any] = dict(cfg.get("q4_idle_fill") or {})
         self.q4_enabled: bool = bool(self.q4_cfg.get("enabled", False))
+        self.q4_long_enabled: bool = bool(self.q4_cfg.get("long_enabled", True))
+        self.q4_short_enabled: bool = bool(self.q4_cfg.get("short_enabled", True))
 
         cal_rel = str(cfg.get("macro_calendar_path", "config/macro_events_utc.json"))
         self.macro_cal_path = Path(cal_rel) if Path(cal_rel).is_absolute() else (ROOT / cal_rel)
-        db_dir = (ROOT / cfg.get("db_path", "data/ai_trader_v2/vika_trades.db")).parent
+        raw_db_cfg = Path(cfg.get("db_path", "data/ai_trader_v2/vika_trades.db"))
+        base_db_path = raw_db_cfg if raw_db_cfg.is_absolute() else (ROOT / raw_db_cfg)
+        live_db_path = resolve_mode_db_path(base_db_path, self.mode)
+        db_dir = live_db_path.parent
         self.macro_runtime_path = db_dir / "macro_events_utc.json"
         self.macro_refresh_days = float(cfg.get("macro_refresh_interval_days", 7.0))
         self.macro_guard = MacroCalendarGuard(
@@ -183,7 +188,6 @@ class VikaRunner:
             cache_dir=ROOT / cfg.get("cache_dir", "data/ai_trader_v2/cache"),
             public_mainnet=True,
         )
-        live_db_path = ROOT / cfg.get("db_path", "data/ai_trader_v2/vika_trades.db")
         self._dry_tmp_dir: Optional[tempfile.TemporaryDirectory[str]] = None
         if dry_run_override:
             self._dry_tmp_dir = tempfile.TemporaryDirectory(prefix="vika_drycheck_")
@@ -193,6 +197,7 @@ class VikaRunner:
             self.journal = VikaJournal(db_for_run)
         else:
             self.journal = VikaJournal(live_db_path)
+            self.journal.ensure_db_mode(self.mode)
 
         self._evals_lock = threading.Lock()
         self._latest_long_evals: Dict[str, LongCoinEvaluation] = {}
@@ -201,6 +206,7 @@ class VikaRunner:
         self._latest_btc_regime: Optional[BtcL2Regime] = None
         self.last_btc_1h_fetch_ms: float = 0.0
         self.last_scan_elapsed_sec: float = 0.0
+        self._scan_retry_counts: Dict[int, int] = {}
         self._stop_evt = threading.Event()
         self.version = "unknown"
         self.run_state: Optional[RunState] = None
@@ -365,10 +371,13 @@ class VikaRunner:
             "skip_utc_hours": self.filters_cfg.get("skip_utc_hours_long", [8, 9, 10, 11]),
             "max_coin_dist4h_ema50_pct": float(self.filters_cfg.get("max_coin_dist4h_ema50_pct", 10.0)),
             "min_atr15_pct": float(self.filters_cfg.get("min_atr15_pct_long", 0.10)),
-            "max_atr15_pct": float(self.filters_cfg.get("max_atr15_pct_long", 1.80)),
+            "max_atr15_pct": float(self.filters_cfg.get("max_atr15_pct_long", 0.85)),
+            "min_adx15": float(self.filters_cfg.get("min_adx15", 0.0)),
+            "min_rvol_long": float(self.filters_cfg.get("min_rvol_long", 0.0)),
             "n7_enabled_long": bool(self.filters_cfg.get("n7_enabled_long", True)),
             "n7_max_pay_funding_bps": float(self.filters_cfg.get("n7_max_pay_funding_bps", 1.5)),
             "funding_interval_hours_map": self.filters_cfg.get("funding_interval_hours_map"),
+            "disabled_keys": list(self.filters_cfg.get("disabled_keys") or []),
             "q4_idle_fill": self.q4_cfg,
         }
         short_filters = dict(self.filters_cfg)
@@ -447,7 +456,7 @@ class VikaRunner:
                         tier=1,
                     )
                 if self.q4_enabled:
-                    if sym in long_map and btc_1h_ok and (ev_l is None or ev_l.final_signal != "LONG"):
+                    if self.q4_long_enabled and sym in long_map and btc_1h_ok and (ev_l is None or ev_l.final_signal != "LONG"):
                         ev_q4_l = evaluate_long_coin(
                             symbol=sym,
                             key="Q4_QUIET_SWING_TRAP",
@@ -466,7 +475,7 @@ class VikaRunner:
                             tier=2,
                         )
                         q4_list.append(ev_q4_l)
-                    if sym in short_map and (ev_s is None or ev_s.final_signal != "SHORT"):
+                    if self.q4_short_enabled and sym in short_map and (ev_s is None or ev_s.final_signal != "SHORT"):
                         ev_q4_s = evaluate_coin(
                             symbol=sym,
                             key="Q4_QUIET_SWING_TRAP",
@@ -501,6 +510,9 @@ class VikaRunner:
                 if q4_items:
                     q4_evals.extend(q4_items)
 
+        if unique_syms and not long_evals and not short_evals:
+            raise RuntimeError("All symbol evaluations failed in scan_all_coins (0 symbols evaluated)")
+
         elapsed = time.monotonic() - t0
         self.last_scan_elapsed_sec = round(elapsed, 2)
         q4_pass = sum(1 for e in q4_evals if e.final_signal in ("LONG", "SHORT"))
@@ -517,6 +529,24 @@ class VikaRunner:
             self._latest_q4_candidates = q4_evals
         return btc_regime, long_evals, short_evals
 
+    def _fill_missing_open_position_bars(
+        self, price_by_sym: Dict[str, Tuple[int, float]], now_ms: int
+    ) -> None:
+        """Ensure open positions still run closed-bar BE check even if their scan worker errored."""
+        for open_pos in self.journal.get_open_positions():
+            sym = str(open_pos["symbol"])
+            if sym in price_by_sym:
+                continue
+            try:
+                df_fb = fetch_recent_klines(self.client, sym, "15", limit=5)
+                if not df_fb.empty:
+                    closed_fb = df_fb[df_fb["timestamp"].astype("int64") + M15_MS <= now_ms]
+                    if not closed_fb.empty:
+                        last_r = closed_fb.iloc[-1]
+                        price_by_sym[sym] = (int(last_r["timestamp"]), float(last_r["close"]))
+            except Exception as exc:
+                logger.warning("Fallback 15m bar fetch for open position %s failed: %s", sym, exc)
+
     # ------------------------------------------------------------------
     # --dry-run-check Mode
     # ------------------------------------------------------------------
@@ -530,10 +560,11 @@ class VikaRunner:
             macro_st = self.executor.check_macro_calendar(notify_events=False)
             btc_regime, long_evals, short_evals = self.scan_all_coins()
 
+            slot_pct_i = int(round(self.executor.margin_pct * 100))
             print("\n" + "=" * 124)
             print(
                 f"VIKA HYBRID | {btc_regime.mode_label} | Wallet=${eq:,.2f} (avail=${avail:,.2f}) | "
-                f"15x Isolated 5x12% Cap=${self.executor.max_margin_usd:,.0f}/${self.executor.storm_max_margin_usd:,.0f}"
+                f"{self.executor.leverage}x Isolated {self.executor.max_same_dir}x{slot_pct_i}% Cap=${self.executor.max_margin_usd:,.0f}/${self.executor.storm_max_margin_usd:,.0f}"
             )
             print(f"Macro Calendar: {macro_st.short_label if macro_st else 'disabled'} (horizon={macro_st.horizon_days if macro_st else 0:.1f}d)")
             print("-" * 124)
@@ -558,8 +589,9 @@ class VikaRunner:
                         all_ok = False
                         continue
                     spec = specs[sym]
+                    eff_lev = self.executor._effective_leverage(sym)
                     px = round_tick(float(ev.close_price), spec.tick_size)
-                    qty1 = round_step_down((m1 * self.executor.leverage) / px, spec.qty_step)
+                    qty1 = round_step_down((m1 * eff_lev) / px, spec.qty_step)
                     ls_s = f"{ev.retail_ls_z:+.2f}" if ev.retail_ls_available else "n/a"
                     print(
                         f"{side_lbl:<6} {sym:<13} {ev.key:<20} {px:>10.5g} {qty1:>12.6g} {ls_s:>7} "
@@ -569,7 +601,7 @@ class VikaRunner:
             ok_lev = sum(1 for v in lev_status.values() if v.startswith("OK") or v.startswith("DRY_RUN"))
             q4_pass_cands = [e for e in self.get_latest_q4_candidates() if e.final_signal in ("LONG", "SHORT")]
             print(
-                f"Summary: instruments={len(specs)}/{n_total} | lev_15x={ok_lev}/{n_total} | "
+                f"Summary: instruments={len(specs)}/{n_total} | lev_{self.executor.leverage}x={ok_lev}/{n_total} | "
                 f"LONG={len(long_evals)}/{len(self.long_coins)} | SHORT={len(short_evals)}/{len(self.short_coins)} | "
                 f"BTC_1H_UP={btc_regime.btc_1h_up} (fetch={self.last_btc_1h_fetch_ms:.1f}ms) | "
                 f"Q4_IDLE={'ON' if self.q4_enabled else 'OFF'}(<={self.executor.q4_max_open_for_entry}, pass={len(q4_pass_cands)}) | "
@@ -633,12 +665,22 @@ class VikaRunner:
             cur_bucket = now_ms // M15_MS
             ms_into_bar = now_ms % M15_MS
             if cur_bucket > last_scanned_bucket and ms_into_bar >= 2500:
-                last_scanned_bucket = cur_bucket
-                bar_dt = datetime.fromtimestamp((cur_bucket * M15_MS) / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-                logger.info("--- Closed 15m Vika Hybrid scan @ %s ---", bar_dt)
+                bar_close_ms = cur_bucket * M15_MS
+                bar_dt = fmt_warsaw_ts_ms(bar_close_ms, "%Y-%m-%d %H:%M %Z")
+                attempt_no = self._scan_retry_counts.get(cur_bucket, 0) + 1
+                logger.info("--- Closed 15m Vika Hybrid scan @ %s (attempt %d) ---", bar_dt, attempt_no)
                 try:
                     self.executor.sync_with_exchange()
+                    bar_close_utc = datetime.fromtimestamp(bar_close_ms / 1000.0, tz=timezone.utc)
+                    self.executor.check_macro_calendar(
+                        notify_events=True,
+                        now_utc=max(datetime.now(timezone.utc), bar_close_utc),
+                    )
                     btc_regime, long_evals, short_evals = self.scan_all_coins()
+                    last_scanned_bucket = cur_bucket
+                    for k_b in list(self._scan_retry_counts.keys()):
+                        if k_b <= cur_bucket:
+                            self._scan_retry_counts.pop(k_b, None)
 
                     # 1. Check BE (+1.00% -> +0.30% + synchronous Leg-2 DCA cancel) on ALL open positions
                     price_by_sym: Dict[str, Tuple[int, float]] = {}
@@ -646,6 +688,7 @@ class VikaRunner:
                         price_by_sym[sym] = (ev.bar_ts, float(ev.close_price))
                     for sym, ev in long_evals.items():
                         price_by_sym.setdefault(sym, (ev.bar_ts, float(ev.close_price)))
+                    self._fill_missing_open_position_bars(price_by_sym, now_ms)
                     for sym, (bts, cpx) in price_by_sym.items():
                         self.executor.check_breakeven_on_closed_bar(sym, bts, cpx)
 
@@ -662,9 +705,30 @@ class VikaRunner:
                             self.executor.open_signal(ev, btc_regime=btc_regime)
                         except Exception as exc:
                             logger.error("Failed opening %s %s: %s", ev.symbol, ev.final_signal, exc)
+                            safe_err = str(exc).replace("<", "&lt;").replace(">", "&gt;")[:300]
+                            self.executor.notify_throttled(
+                                "_last_exec_err_warn_ts",
+                                300.0,
+                                f"🚨 <b>ОШИБКА ОТКРЫТИЯ СДЕЛКИ | {ev.symbol} {ev.final_signal}</b>\n"
+                                f"Ключ: <code>{ev.key}</code>\n"
+                                f"Причина: <code>{safe_err}</code>",
+                            )
                 except Exception as exc:
-                    logger.error("15m Vika Hybrid scan error: %s", exc)
+                    self._scan_retry_counts[cur_bucket] = attempt_no
+                    logger.error("15m Vika Hybrid scan error (attempt %d/3): %s", attempt_no, exc)
                     self.client.reset_sessions()
+                    if attempt_no >= 3:
+                        last_scanned_bucket = cur_bucket
+                        safe_scan_err = str(exc).replace("<", "&lt;").replace(">", "&gt;")[:300]
+                        self.executor.notify_throttled(
+                            "_last_exec_err_warn_ts",
+                            600.0,
+                            f"⚠️ <b>ОШИБКА СКАНА 15M СВЕЧИ ({bar_dt})</b>\n"
+                            f"Не удалось просканировать рынок после 3 попыток: <code>{safe_scan_err}</code>",
+                        )
+                    else:
+                        self._stop_evt.wait(timeout=4.0)
+                        continue
 
             self._stop_evt.wait(timeout=1.0)
 
@@ -683,11 +747,12 @@ class VikaRunner:
 
 
 def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Vika Hybrid Bybit Autonomous Trader (15x, 5x12%, All-Thick-18)")
+    p = argparse.ArgumentParser(description="Vika Hybrid Bybit Autonomous Trader (10x, 5x15%, All-Thick-18)")
     p.add_argument("--config", default="ai_trader_v2/config_ai_trader.json", help="Path to JSON config")
     mode_grp = p.add_mutually_exclusive_group()
     mode_grp.add_argument("--demo", action="store_true", help="Run on Bybit Demo Trading")
     mode_grp.add_argument("--testnet", action="store_true", help="Run on Bybit Testnet")
+    mode_grp.add_argument("--mainnet", action="store_true", help="Run on Bybit Mainnet (explicit flag required)")
     mode_grp.add_argument("--paper", action="store_true", help="Run in offline/paper execution mode")
     p.add_argument("--dry-run-check", action="store_true", help="Run live verification check and exit")
     return p.parse_args()
@@ -708,6 +773,9 @@ def main() -> int:
     elif args.testnet:
         cfg["mode"] = "testnet"
         cfg["dry_run"] = False
+    elif args.mainnet:
+        cfg["mode"] = "mainnet"
+        cfg["dry_run"] = False
     elif args.paper:
         cfg["mode"] = "paper"
         cfg["dry_run"] = True
@@ -717,7 +785,9 @@ def main() -> int:
         return VikaRunner(cfg, dry_run_override=True).run_dry_run_check()
 
     version = git_version(ROOT)
-    db_dir = (ROOT / cfg.get("db_path", "data/ai_trader_v2/vika_trades.db")).parent
+    raw_db_cfg = Path(cfg.get("db_path", "data/ai_trader_v2/vika_trades.db"))
+    base_db = raw_db_cfg if raw_db_cfg.is_absolute() else (ROOT / raw_db_cfg)
+    db_dir = resolve_mode_db_path(base_db, str(cfg.get("mode", "demo"))).parent
     run_state = RunState(db_dir / "run_state.json")
     run_state.start(version)
 
