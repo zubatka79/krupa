@@ -82,7 +82,9 @@ class VikaJournal:
                     dca_margin_usd REAL NOT NULL DEFAULT 0.0,
                     dca_status TEXT NOT NULL DEFAULT 'NONE',
                     in_storm INTEGER NOT NULL DEFAULT 0,
-                    tp_pct REAL NOT NULL DEFAULT 1.5
+                    tp_pct REAL NOT NULL DEFAULT 1.5,
+                    trail_active INTEGER NOT NULL DEFAULT 0,
+                    best_price REAL NOT NULL DEFAULT 0.0
                 );
                 CREATE TABLE IF NOT EXISTS daily_state (
                     day_utc TEXT PRIMARY KEY,
@@ -114,6 +116,8 @@ class VikaJournal:
                 ("dca_status", "TEXT NOT NULL DEFAULT 'NONE'"),
                 ("in_storm", "INTEGER NOT NULL DEFAULT 0"),
                 ("tp_pct", "REAL NOT NULL DEFAULT 1.5"),
+                ("trail_active", "INTEGER NOT NULL DEFAULT 0"),
+                ("best_price", "REAL NOT NULL DEFAULT 0.0"),
             ]
             for col_name, col_def in migrations:
                 if col_name not in existing_cols:
@@ -416,12 +420,12 @@ class VikaJournal:
                     sl_hist_cleared += 1
                 conn.execute("DELETE FROM kv_state WHERE k = ?", (r["k"],))
 
-            # 4. Post-close cooldowns (cd_*)
-            for r in conn.execute("SELECT k, v FROM kv_state WHERE k LIKE 'cd_%'").fetchall():
+            # 4. Post-close cooldowns (cd_*) and per-coin post-SL cooldowns (coin_sl_cd_*)
+            for r in conn.execute("SELECT k, v FROM kv_state WHERE k LIKE 'cd_%' OR k LIKE 'coin_sl_cd_%'").fetchall():
                 k_name = str(r["k"])
                 try:
                     if int(r["v"] or "0") > cur:
-                        cd_cleared.append(k_name.replace("cd_", "", 1))
+                        cd_cleared.append(k_name.replace("coin_sl_cd_", "SL:", 1).replace("cd_", "", 1))
                 except Exception:
                     pass
                 conn.execute("DELETE FROM kv_state WHERE k = ?", (k_name,))
@@ -737,6 +741,40 @@ class VikaJournal:
                 conn.execute(
                     "UPDATE positions SET be_active = 1, sl_price = ? WHERE id = ?",
                     (float(new_sl), int(pos_id)),
+                )
+
+    def get_coin_sl_cooldown_until_ms(self, symbol: str) -> int:
+        v = self.get_kv(f"coin_sl_cd_{symbol}", "0")
+        return int(v or "0")
+
+    def set_coin_sl_cooldown_until_ms(self, symbol: str, until_ms: int) -> None:
+        cur = self.get_coin_sl_cooldown_until_ms(symbol)
+        self.set_kv(f"coin_sl_cd_{symbol}", str(max(cur, int(until_ms))))
+
+    def update_position_trailing(
+        self,
+        pos_id: int,
+        *,
+        best_price: float,
+        new_sl: Optional[float] = None,
+        trail_active: Optional[bool] = None,
+    ) -> None:
+        """Persist Variant A closed-15m trailing stop best_price, trail_active, and updated server SL."""
+        with self._lock, self._connect() as conn:
+            if new_sl is not None and trail_active is not None:
+                conn.execute(
+                    "UPDATE positions SET best_price = ?, sl_price = ?, trail_active = ?, be_active = CASE WHEN ? = 1 THEN 1 ELSE be_active END WHERE id = ?",
+                    (float(best_price), float(new_sl), 1 if trail_active else 0, 1 if trail_active else 0, int(pos_id)),
+                )
+            elif new_sl is not None:
+                conn.execute(
+                    "UPDATE positions SET best_price = ?, sl_price = ? WHERE id = ?",
+                    (float(best_price), float(new_sl), int(pos_id)),
+                )
+            else:
+                conn.execute(
+                    "UPDATE positions SET best_price = ? WHERE id = ?",
+                    (float(best_price), int(pos_id)),
                 )
 
     def mark_cancelled(self, pos_id: int, reason: str = "TTL_EXPIRED") -> None:

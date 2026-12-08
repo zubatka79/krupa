@@ -148,11 +148,21 @@ class VikaExecutor:
         self.cooldown_bars_short = int(cfg.get("cooldown_bars_short", cfg.get("cooldown_bars_after_close", 4)))
         self.cooldown_bars = self.cooldown_bars_short
         self.ac_pause_hours = int(cfg.get("ac_pause_hours", 6))
+        self.coin_sl_cooldown_hours = int(cfg.get("coin_sl_cooldown_hours", 0))
         self.probation_sl_count = int(cfg.get("probation_sl_count", 2))
         self.probation_window_days = int(cfg.get("probation_window_days", 21))
         self.probation_pause_days = int(cfg.get("probation_pause_days", 14))
         self.ttl_bars = int(cfg.get("limit_entry_ttl_bars", 3))
         self.ttl_sec = int(cfg.get("limit_entry_ttl_sec", 2700))
+
+        b15_cfg = cfg.get("btc15_adaptive_sizing") or {}
+        self.btc15_adaptive_enabled = bool(b15_cfg.get("enabled", False))
+        self.btc15_contra_mult = float(b15_cfg.get("contra_mult", 1.0)) if self.btc15_adaptive_enabled else 1.0
+        raw_taper = cfg.get("same_dir_taper")
+        if isinstance(raw_taper, list) and len(raw_taper) > 0:
+            self.same_dir_taper: List[float] = [max(0.05, float(x)) for x in raw_taper]
+        else:
+            self.same_dir_taper = [1.0]
 
         dca_cfg = cfg.get("dca", {}) or {}
         self.dca_enabled = bool(dca_cfg.get("enabled", True))
@@ -162,6 +172,8 @@ class VikaExecutor:
         self.dca_tp_pct = float(dca_cfg.get("tp_pct", 1.5)) / 100.0
         self.be_trigger_pct = float(dca_cfg.get("be_trigger_pct", 1.0)) / 100.0
         self.be_lock_pct = float(dca_cfg.get("be_lock_pct", 0.30)) / 100.0
+        self.trail_trigger_pct = float(dca_cfg.get("trail_trigger_pct", 0.0)) / 100.0
+        self.trail_distance_pct = float(dca_cfg.get("trail_distance_pct", 0.0)) / 100.0
 
         self.storm_size_mult = float(dca_cfg.get("storm_size_mult", 0.50))
         self.storm_leg1_pct = float(dca_cfg.get("storm_leg1_pct", 40.0)) / 100.0
@@ -1080,6 +1092,10 @@ class VikaExecutor:
                 self.last_skip_reason = "PROBATION"
                 logger.info("Skip %s %s: symbol in Coin Probation (%dd quarantine)", sym, side, self.probation_pause_days)
                 return None
+            if self.coin_sl_cooldown_hours > 0 and now_ms < self.journal.get_coin_sl_cooldown_until_ms(sym):
+                self.last_skip_reason = "COIN_SL_COOLDOWN"
+                logger.info("Skip %s %s: symbol in %dh post-Hard-SL cooldown", sym, side, self.coin_sl_cooldown_hours)
+                return None
             if now_ms < self.journal.get_cooldown_until_ms(sym, side):
                 self.last_skip_reason = "COOLDOWN"
                 logger.info("Skip %s %s: symbol in post-close cooldown", sym, side)
@@ -1135,10 +1151,15 @@ class VikaExecutor:
 
             in_storm = bool(regime.in_storm) if regime is not None else False
             s_mult = self.get_effective_storm_size_mult() if in_storm else 1.0
+            ev_b15 = getattr(ev, "btc_15m_aligned", None)
+            if ev_b15 is None and regime is not None and getattr(regime, "btc_15m_up", None) is not None:
+                ev_b15 = bool(regime.btc_15m_up) if side == "LONG" else (not bool(regime.btc_15m_up))
+            c_mult = self.btc15_contra_mult if (self.btc15_adaptive_enabled and ev_b15 is False) else 1.0
+            taper_m = float(self.same_dir_taper[min(same_dir_cnt, len(self.same_dir_taper) - 1)])
             eff_cap = self.storm_max_margin_usd if in_storm else self.max_margin_usd
             dep_mode = self.journal.get_deposit_pct_mode()
             dep_mult = dep_mode / 100.0
-            full_margin = min(wb * self.margin_pct * s_mult * dep_mult, eff_cap)
+            full_margin = min(wb * self.margin_pct * s_mult * c_mult * taper_m * dep_mult, eff_cap)
             if full_margin < 10.0:
                 self.last_skip_reason = "MARGIN_LT_10"
                 logger.warning(
@@ -1912,6 +1933,10 @@ class VikaExecutor:
 
     @staticmethod
     def _exit_reason_for(pos: Dict[str, Any], pnl_usd: float, exit_px: float) -> Tuple[str, bool]:
+        if bool(pos.get("trail_active")):
+            dist_sl = abs(exit_px - float(pos["sl_price"]))
+            dist_tp = abs(exit_px - float(pos["tp_price"]))
+            return ("TP" if (pnl_usd > 0 and dist_tp < dist_sl) else "TRAIL"), False
         if bool(pos.get("be_active")):
             dist_be = abs(exit_px - float(pos["be_lock_price"]))
             dist_tp = abs(exit_px - float(pos["tp_price"]))
@@ -1922,7 +1947,7 @@ class VikaExecutor:
 
     def _backfill_sync_missing_exits(self, now_ms: int) -> int:
         """Bybit publishes closedPnl a few seconds after the fill, so an exit can be journaled as SYNC_MISSING
-        with pnl=0. Re-query those rows with a growing delay and store the real result (plus AC 6h / Probation)."""
+        with pnl=0. Re-query those rows with a growing delay and store the real result (plus AC / Probation / SL-CD)."""
         fixed = 0
         pending = self.journal.get_sync_missing_closed(now_ms - SYNC_MISSING_BACKFILL_MS)
         pending_ids = {int(p["id"]) for p in pending}
@@ -1968,6 +1993,8 @@ class VikaExecutor:
                 probation_threshold=self.probation_sl_count,
                 probation_pause_days=self.probation_pause_days,
             )
+            if is_hard_sl and self.coin_sl_cooldown_hours > 0:
+                self.journal.set_coin_sl_cooldown_until_ms(sym, closed_at + self.coin_sl_cooldown_hours * 3_600_000)
             self._sync_missing_retry.pop(pos_id, None)
             if res is None:
                 continue
@@ -1982,6 +2009,8 @@ class VikaExecutor:
                 prob_hit, sl_cnt, prob_until = res
                 ac_dt = fmt_warsaw_ts_ms(ac_until, "%H:%M %Z")
                 pause_note = f"\n🧊 <b>AC {self.ac_pause_hours}ч ({side}):</b> пауза до <code>{ac_dt}</code>"
+                if self.coin_sl_cooldown_hours > 0:
+                    pause_note += f" | SL-CD {sym}: <code>{self.coin_sl_cooldown_hours}ч</code>"
                 if prob_hit:
                     pr_dt = fmt_warsaw_ts_ms(prob_until, "%d.%m %H:%M %Z")
                     pause_note += (
@@ -1990,7 +2019,7 @@ class VikaExecutor:
                     )
                 else:
                     pause_note += f" | Probation {sym}: <code>{sl_cnt}/{self.probation_sl_count}</code> Hard SL за {self.probation_window_days}д"
-            icon = "❌" if is_hard_sl else ("🛡" if reason == "BE" else "✅")
+            icon = "❌" if is_hard_sl else ("🛡" if reason in ("BE", "TRAIL") else "✅")
             badge = "🟢 LONG" if side == "LONG" else "🔴 SHORT"
             self.notify(
                 f"{icon} <b>ДОСВЕРКА BYBIT (SYNC_MISSING → {reason}) | {sym} {badge}</b>\n"
@@ -2019,7 +2048,7 @@ class VikaExecutor:
             self.journal.mark_cancelled(pos_id, "CANCELLED_EXTERNAL")
             return
 
-        # STRICT L2_news SEPARATION (Step 16/17): BE exits NEVER trigger AC 6h or Coin Probation!
+        # STRICT SEPARATION: BE & TRAIL exits NEVER trigger AC pause, SL-CD, or Coin Probation!
         is_hard_sl = False
         if (not found_closed) and abs(float(pnl_usd)) < 1e-12:
             reason = "SYNC_MISSING"
@@ -2052,23 +2081,29 @@ class VikaExecutor:
             probation_threshold=self.probation_sl_count,
             probation_pause_days=self.probation_pause_days,
         )
+        if is_hard_sl and self.coin_sl_cooldown_hours > 0:
+            self.journal.set_coin_sl_cooldown_until_ms(sym, now_ms + self.coin_sl_cooldown_hours * 3_600_000)
 
         pause_note = ""
         if is_hard_sl:
             ac_dt = fmt_warsaw_ts_ms(ac_until, "%H:%M %Z")
             pause_note = f"\n🧊 <b>AC {self.ac_pause_hours}ч ({side}):</b> пауза до <code>{ac_dt}</code>"
+            if self.coin_sl_cooldown_hours > 0:
+                pause_note += f" | SL-CD {sym}: <code>{self.coin_sl_cooldown_hours}ч</code>"
             if prob_hit:
                 pr_dt = fmt_warsaw_ts_ms(prob_until, "%d.%m %H:%M %Z")
                 pause_note += f"\n⛔ <b>Probation ({sym}):</b> {sl_cnt}/{self.probation_sl_count} Hard SL → карантин {self.probation_pause_days}д до <code>{pr_dt}</code>"
             else:
                 pause_note += f" | Probation {sym}: <code>{sl_cnt}/{self.probation_sl_count}</code> Hard SL за {self.probation_window_days}д"
+        elif reason == "TRAIL":
+            pause_note = f"\n📈 <i>Выход по трейлинг-стопу: AC {self.ac_pause_hours}ч и Probation НЕ затронуты.</i>"
         elif reason == "BE":
-            pause_note = "\n🛡 <i>Выход по BE +0.30%: AC 6ч и Probation НЕ затронуты.</i>"
+            pause_note = f"\n🛡 <i>Выход по BE +0.30%: AC {self.ac_pause_hours}ч и Probation НЕ затронуты.</i>"
         elif reason == "SYNC_MISSING":
-            pause_note = "\n⚠️ <i>Позиция не найдена на бирже и в closedPnl (SYNC_MISSING): AC 6ч и Probation НЕ затронуты.</i>"
+            pause_note = f"\n⚠️ <i>Позиция не найдена на бирже и в closedPnl (SYNC_MISSING): AC {self.ac_pause_hours}ч и Probation НЕ затронуты.</i>"
 
         ds = self.check_daily_stop()
-        icon = "❌" if is_hard_sl else ("⚠️" if reason == "SYNC_MISSING" else ("🛡" if reason == "BE" else "✅"))
+        icon = "❌" if is_hard_sl else ("⚠️" if reason == "SYNC_MISSING" else ("🛡" if reason in ("BE", "TRAIL") else "✅"))
         badge = "🟢 LONG" if side == "LONG" else "🔴 SHORT"
         dca_lbl = " (2-я нога залита)" if pos.get("dca_status") in ("FILLED", "PARTIAL_FILLED") else ""
         msg = (
@@ -2083,20 +2118,69 @@ class VikaExecutor:
         self.notify(msg)
 
     # ------------------------------------------------------------------
-    # Closed-15m-Bar Breakeven (+1.00% -> +0.30%) + Synchronous Leg-2 DCA Limit Cancel
+    # Closed-15m-Bar Breakeven (+1.00% -> +0.30%) + Variant A Trailing Stop (+1.50% / 0.55%)
     # ------------------------------------------------------------------
+    def _apply_closed_bar_trailing(
+        self, pos: Dict[str, Any], sym: str, is_l: bool, tick: float, closed_price: float
+    ) -> bool:
+        """Variant A closed-15m trailing stop: persists best_price in SQLite and moves native Bybit SL."""
+        if self.trail_trigger_pct <= 0.0 or self.trail_distance_pct <= 0.0:
+            return False
+        ep = float(pos["entry_price"])
+        if ep <= 0.0:
+            return False
+        cur_best = float(pos.get("best_price") or 0.0)
+        if cur_best <= 0.0:
+            cur_best = ep
+        new_best = max(cur_best, closed_price) if is_l else min(cur_best, closed_price)
+        fav_pct = (new_best / ep - 1.0) if is_l else (1.0 - new_best / ep)
+        if fav_pct >= self.trail_trigger_pct:
+            raw_sl = new_best * (1.0 - self.trail_distance_pct) if is_l else new_best * (1.0 + self.trail_distance_pct)
+            cand_sl = round_tick(raw_sl, tick)
+            cur_sl = float(pos["sl_price"])
+            improves = (cand_sl > cur_sl + tick * 0.5) if is_l else (cand_sl < cur_sl - tick * 0.5)
+            if improves:
+                if not self.dry_run and self.client.has_credentials:
+                    try:
+                        self.client.set_trading_stop(sym, cand_sl)
+                    except Exception as exc:
+                        logger.error("Failed moving trailing SL to %s for %s: %s", cand_sl, sym, exc)
+                        if abs(new_best - cur_best) >= tick * 0.5:
+                            self.journal.update_position_trailing(pos["id"], best_price=new_best)
+                        return False
+                self.journal.update_position_trailing(
+                    pos["id"], best_price=new_best, new_sl=cand_sl, trail_active=True
+                )
+                badge = "🟢 LONG" if is_l else "🔴 SHORT"
+                lock_pct = ((cand_sl / ep - 1.0) if is_l else (1.0 - cand_sl / ep)) * 100.0
+                logger.info(
+                    "Trailing SL moved for %s %s: best=%s -> new_sl=%s (%+.2f%%)",
+                    sym, pos["side"], new_best, cand_sl, lock_pct,
+                )
+                self.notify(
+                    f"📈 <b>ТРЕЙЛИНГ-СТОП (15m) | {sym} {badge}</b>\n"
+                    f"Закрытие 15m: <code>{closed_price}</code> (пик <code>{new_best}</code>)\n"
+                    f"Новый серверный SL: <code>{cand_sl}</code> (<code>{lock_pct:+.2f}%</code> от входа <code>{ep}</code>)"
+                )
+                return True
+        if abs(new_best - cur_best) >= tick * 0.5:
+            self.journal.update_position_trailing(pos["id"], best_price=new_best)
+        return False
+
     def check_breakeven_on_closed_bar(self, sym: str, closed_bar_ts: int, closed_price: float) -> bool:
         """
         On closed 15m candle:
-          - If close passes be_trigger_price (+1.00% from current avg entry):
+          - If not yet at BE and close passes be_trigger_price (+1.00%):
             1) Synchronously cancel any pending Leg-2 DCA limit order on Bybit FIRST.
-            2) Re-verify live exchange position (size & avgPrice) against 110001/race fills before moving SL.
-            3) Move server-side SL on Bybit to be_lock_price (+0.30%) & update SQLite state.
+            2) Move server-side SL on Bybit to be_lock_price (+0.30%) & update SQLite state.
+          - Variant A Trailing Stop (+1.50% / 0.55%):
+            Updates best_price on every closed 15m candle and moves native Bybit SL upward/downward
+            whenever best_price passes +1.50% and new trailing SL strictly improves current SL.
         """
         with self._lock:
             moved_any = False
             for pos in self.journal.get_open_positions():
-                if pos["symbol"] != sym or pos["be_active"]:
+                if pos["symbol"] != sym:
                     continue
                 if closed_bar_ts <= int(pos["entry_bar_ts"]):
                     continue
@@ -2106,6 +2190,11 @@ class VikaExecutor:
                 tick = spec.tick_size if spec else 0.0001
                 step = spec.qty_step if spec and spec.qty_step > 0 else 1e-6
                 eps_qty = max(step * 0.5, float(pos["qty"]) * 1e-6, 1e-9)
+
+                if pos["be_active"]:
+                    if self._apply_closed_bar_trailing(pos, sym, is_l, tick, closed_price):
+                        moved_any = True
+                    continue
 
                 # Pre-sync if Leg-2 DCA already filled/partially filled before BE check
                 if not self.dry_run and self.client.has_credentials:
@@ -2135,6 +2224,8 @@ class VikaExecutor:
                 trig = float(pos["be_trigger_price"])
                 hit = (closed_price >= trig) if is_l else (closed_price <= trig)
                 if not hit:
+                    if self._apply_closed_bar_trailing(pos, sym, is_l, tick, closed_price):
+                        moved_any = True
                     continue
 
                 dca_cancelled = False
@@ -2263,6 +2354,12 @@ class VikaExecutor:
                 )
                 logger.info("Moved %s %s SL to BE +0.30%% (%s), dca_cancelled=%s", sym, pos["side"], lock_px, dca_cancelled)
                 self.notify(msg)
+
+                # If the same closed 15m bar also jumped past +1.50%, immediately engage Variant A trailing stop!
+                pos_after_be = dict(pos)
+                pos_after_be["be_active"] = 1
+                pos_after_be["sl_price"] = lock_px
+                self._apply_closed_bar_trailing(pos_after_be, sym, is_l, tick, closed_price)
             return moved_any
 
     # ------------------------------------------------------------------

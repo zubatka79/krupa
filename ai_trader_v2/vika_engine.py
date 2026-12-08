@@ -82,6 +82,7 @@ class CoinEvaluation:
     funding_interval_hours: float = 8.0
     funding_bps_8h: float = 0.0
     tier: int = 1
+    btc_15m_aligned: Optional[bool] = None
 
     @property
     def div4h_label(self) -> str:
@@ -341,6 +342,7 @@ def evaluate_coin(
     funding_interval_hours: Optional[float] = None,
     q4_cfg: Optional[Dict[str, Any]] = None,
     tier: int = 1,
+    btc_15m_up: Optional[bool] = None,
 ) -> CoinEvaluation:
     """
     Evaluate the latest CLOSED 15m candle for `symbol` using its assigned VIKA key
@@ -561,12 +563,25 @@ def evaluate_coin(
 
     raw_signal: Optional[str] = "LONG" if sig_l else ("SHORT" if sig_s else None)
 
-    # Filter N2: Anti-Climax 15m (directional ATR15% ceiling: max_atr15_pct_long for LONG, n2_atr15_pct_max for SHORT)
+    # Filter N2: Anti-Climax 15m (directional ATR15% ceiling; H2.3 relaxes thresholds when BTC 15m EMA20 aligns)
     adx_max = float(filters_cfg.get("n2_adx15_max", 40.0))
     bbw_max = float(filters_cfg.get("n2_bbw15_max", 6.5))
     atr_max_short = float(filters_cfg.get("n2_atr15_pct_max", 1.5))
     is_long_eval = (raw_signal == "LONG") or (key.endswith("_L") and key.startswith("K"))
-    atr_max = float(filters_cfg.get("max_atr15_pct_long", atr_max_short)) if is_long_eval else atr_max_short
+    btc15_aligned: Optional[bool] = (
+        (bool(btc_15m_up) if is_long_eval else (not bool(btc_15m_up)))
+        if btc_15m_up is not None
+        else None
+    )
+    relax_cfg = filters_cfg.get("btc15_aligned_relax") or {}
+    use_btc15_relax = bool(relax_cfg.get("enabled", False)) and (btc15_aligned is True)
+    atr_max_long = float(filters_cfg.get("max_atr15_pct_long", atr_max_short))
+    if use_btc15_relax:
+        if "max_atr15_pct_long" in relax_cfg:
+            atr_max_long = float(relax_cfg["max_atr15_pct_long"])
+        if "max_atr15_pct_short" in relax_cfg:
+            atr_max_short = float(relax_cfg["max_atr15_pct_short"])
+    atr_max = atr_max_long if is_long_eval else atr_max_short
     n2_reasons = []
     if c_adx15 >= adx_max:
         n2_reasons.append(f"ADX15={c_adx15:.1f}>={adx_max:g}")
@@ -611,6 +626,13 @@ def evaluate_coin(
     max_dist4_s = float(filters_cfg.get("max_coin_dist4h_ema50_pct_short", 0.0))
     min_adx15 = float(filters_cfg.get("min_adx15", 0.0))
     min_rvol_long = float(filters_cfg.get("min_rvol_long", 0.0))
+    if use_btc15_relax:
+        if "max_coin_dist4h_ema50_pct_short" in relax_cfg:
+            max_dist4_s = float(relax_cfg["max_coin_dist4h_ema50_pct_short"])
+        if "min_adx15" in relax_cfg:
+            min_adx15 = float(relax_cfg["min_adx15"])
+        if "min_rvol_long" in relax_cfg:
+            min_rvol_long = float(relax_cfg["min_rvol_long"])
 
     # Apply all mandatory filters (Direction Mode, Disabled Keys, BTC 4H+1D Gate, Retail L/S, 4H STRONG Div, N2, 4H Stretch, N7, T4, Variant 5 ADX15/RVOL)
     allowed_dir = str(filters_cfg.get("allowed_directions", "long_short")).strip().lower()
@@ -729,4 +751,5 @@ def evaluate_coin(
         funding_interval_hours=eff_fi_hours,
         funding_bps_8h=round(fr_bps_8h, 2),
         tier=int(tier),
+        btc_15m_aligned=btc15_aligned,
     )

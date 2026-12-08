@@ -164,7 +164,6 @@ def test_1_configs_and_macro_calendar() -> None:
         assert c["mode"] == "mainnet"
         assert c["leverage"] == 10
         assert c["margin_mode"] == "ISOLATED"
-        assert c["margin_pct_per_trade"] == 15.0
         assert c["max_margin_usd"] == 5000.0
         assert c["storm_max_margin_usd"] == 2500.0
         assert c["max_same_direction"] == 5
@@ -174,7 +173,6 @@ def test_1_configs_and_macro_calendar() -> None:
         assert c["probation_pause_days"] == 14
         assert c["daily_loss_limit_pct"] == 8.0
         assert c["macro_timezone"] == "Europe/Warsaw"
-        assert c["q4_idle_fill"]["long_enabled"] is False
         assert c["q4_idle_fill"]["short_enabled"] is True
         assert c["filters"]["disabled_keys"] == ["K3_MACD_STOCH", "T13_MACD_HIST_TURN"]
         assert c["filters"]["min_adx15"] == 18.0
@@ -182,8 +180,19 @@ def test_1_configs_and_macro_calendar() -> None:
         assert c["dca"]["default_slot_entry_mode"] == "100"
         assert c["dca"]["be_lock_pct"] == 0.30
         assert c["dca"]["leg1_pct"] == 50.0 and c["dca"]["leg2_pct"] == 50.0
-        assert c["dca"]["storm_size_mult"] == 0.50
         assert c["dca"]["storm_leg1_pct"] == 40.0 and c["dca"]["storm_leg2_pct"] == 60.0
+
+    # H2.3 production config checks on main hybrid bot
+    assert cfg_main["margin_pct_per_trade"] == 20.0
+    assert cfg_main["ac_pause_hours"] == 10
+    assert cfg_main["coin_sl_cooldown_hours"] == 72
+    assert cfg_main["same_dir_taper"] == [1.0, 1.0, 0.85, 0.70, 0.55]
+    assert cfg_main["btc15_adaptive_sizing"]["enabled"] is True
+    assert cfg_main["btc15_adaptive_sizing"]["contra_mult"] == 0.40
+    assert cfg_main["dca"]["tp_pct"] == 4.0 and cfg_main["dca"]["storm_tp_pct"] == 4.5
+    assert cfg_main["dca"]["trail_trigger_pct"] == 1.5 and cfg_main["dca"]["trail_distance_pct"] == 0.55
+    assert cfg_main["dca"]["storm_size_mult"] == 0.55
+    assert cfg_main["q4_idle_fill"]["long_enabled"] is True
 
     assert len(cfg_main["long_coins"]) == 18 and len(cfg_main["short_coins"]) == 18
     assert len(cfg_long["coins"]) == 18
@@ -308,10 +317,10 @@ def test_3_executor_dca_be_hard_sl_antisalvo_and_telegram() -> None:
 
         act = journal.get_active_positions()
         assert len(act) == 2
-        # Verify 2-Step DCA placed: $2000 * 15% = $300 full slot -> Leg 1 = 50% ($150), Leg 2 = 50% ($150), reserved = ~$300
+        # Verify 2-Step DCA placed: $2000 * 20% = $400 full slot -> Leg 1 = 50% ($200), Leg 2 = 50% ($200), reserved = ~$400
         assert act[0]["dca_status"] == "PENDING" and act[0]["dca_order_id"]
-        assert abs(float(act[0]["margin_usd"]) - 150.0) < 3.0
-        assert abs(float(act[0]["reserved_margin_usd"]) - 300.0) < 5.0
+        assert abs(float(act[0]["margin_usd"]) - 200.0) < 3.0
+        assert abs(float(act[0]["reserved_margin_usd"]) - 400.0) < 5.0
         assert abs(float(act[0]["be_lock_price"]) - 99.70) < 1e-3  # SHORT +0.30% profit lock
 
         # 2) Test BE +0.30% on DOTUSDT -> MUST move SL to 99.70, synchronously cancel DCA limit & free reserved margin!
@@ -330,7 +339,7 @@ def test_3_executor_dca_be_hard_sl_antisalvo_and_telegram() -> None:
         ex.sync_with_exchange()
         assert journal.get_ac_pause_until_ms("SHORT") == 0, "BE exit must NEVER trigger AC 6h!"
         assert journal.get_coin_probation_until_ms("DOTUSDT") == 0, "BE exit must NEVER trigger Probation!"
-        assert any("AC 6ч и Probation НЕ затронуты" in m for m in sent)
+        assert any(f"AC {ex.ac_pause_hours}ч и Probation НЕ затронуты" in m for m in sent)
 
         # 4) Simulate Leg-2 DCA fill on LTCUSDT -> size increases, DCA order disappears -> sync recomputes TP & notifies!
         ltc_row = [p for p in journal.get_active_positions() if p["symbol"] == "LTCUSDT"][0]
@@ -347,7 +356,7 @@ def test_3_executor_dca_be_hard_sl_antisalvo_and_telegram() -> None:
         mock.closed_pnl_by_sym["LTCUSDT"] = [{"updatedTime": str(int(time.time() * 1000)), "closedPnl": "-110.0", "avgExitPrice": "104.0"}]
         ex.sync_with_exchange()
         assert journal.get_ac_pause_until_ms("SHORT") > int(time.time() * 1000), "Hard SL MUST trigger AC 6h!"
-        assert any("ЗАКРЫТИЕ (HARD_SL)" in m and "AC 6ч (SHORT)" in m for m in sent)
+        assert any("ЗАКРЫТИЕ (HARD_SL)" in m and f"AC {ex.ac_pause_hours}ч (SHORT)" in m for m in sent)
 
         # 6) Verify Rebuilt Telegram UI formatters & handlers (ZERO legacy strings, < 4096 chars!)
         evals_s = {"DOTUSDT": _mk_s("DOTUSDT", "K1_EMA_TREND_PB"), "LTCUSDT": CoinEvaluation(
@@ -378,11 +387,11 @@ def test_3_executor_dca_be_hard_sl_antisalvo_and_telegram() -> None:
             assert "<" not in cleaned_html and ">" not in cleaned_html, f"Unescaped HTML bracket in Telegram msg: {cleaned_html}"
 
         assert "Vika Hybrid" in welcome and "Vika Hybrid" in status
-        assert "100% одним ордером" in welcome and "×0.5" in welcome
-        assert "10x ISOLATED" in status and "5×15%" in status and "Резерв Bybit" in status and "100% одним ордером" in status
+        assert "100% одним ордером" in welcome and "×0.55" in welcome
+        assert "10x ISOLATED" in status and "5×20%" in status and "Резерв Bybit" in status and "100% одним ордером" in status
         assert "Лимит: <code>-8%</code>" in status
         assert "Probation (14д)" in status
-        assert "FOMC" in macro_v and "CPI" in macro_v and "NFP" in macro_v and "AC 6ч" in macro_v
+        assert "FOMC" in macro_v and "CPI" in macro_v and "NFP" in macro_v and f"AC {ex.ac_pause_hours}ч" in macro_v
         assert "2 Hard SL / 21д → 14д" in macro_v
         assert "All-Thick-18 (18L + 18S)" in portfolio
         assert "SHORT (18 | допущено: 1)" in portfolio and "⚪ <b>LONG (18 | откл. BTC)" in portfolio
@@ -396,7 +405,7 @@ def test_3_executor_dca_be_hard_sl_antisalvo_and_telegram() -> None:
             d1_dir=-1, atr1d_pct=5.0, in_storm=True,
         )
         storm_status = tg.format_status()
-        assert "$2,500 ⚡ШТОРМ ×0.5" in storm_status
+        assert "$2,500 ⚡ШТОРМ ×0.55" in storm_status
 
         # Test interactive Telegram update router (buttons + panic inline confirm)
         tg.chat_id = "12345"
@@ -505,9 +514,9 @@ def test_5_m2_slot12_migration_and_storm_sizing() -> None:
         assert pid is not None
         pos = j_pre.get_position_by_id(pid)
         assert pos is not None
-        # $2000 * 15% * 0.5 = $150 full storm slot -> 40% Leg 1 ($60), 60% Leg 2 ($90), reserved = $150
-        assert abs(float(pos["margin_usd"]) - 60.0) < 2.0, f"Unexpected storm Leg-1 margin: {pos['margin_usd']}"
-        assert abs(float(pos["reserved_margin_usd"]) - 150.0) < 4.0, f"Unexpected storm reserved: {pos['reserved_margin_usd']}"
+        # $2000 * 20% * 0.55 = $220 full storm slot -> 40% Leg 1 ($88), 60% Leg 2 ($132), reserved = $220
+        assert abs(float(pos["margin_usd"]) - 88.0) < 2.0, f"Unexpected storm Leg-1 margin: {pos['margin_usd']}"
+        assert abs(float(pos["reserved_margin_usd"]) - 220.0) < 4.0, f"Unexpected storm reserved: {pos['reserved_margin_usd']}"
     print("[PASS] 5. Variant 5 100%-slot one-time DB migration (idempotent) & Storm 0.5x sizing verified")
 
 

@@ -250,9 +250,11 @@ def test_v2_clean_filters_directional_atr_disabled_keys_and_q4_split() -> None:
         "q4_idle_fill": cfg["q4_idle_fill"],
     }
     # Q4 LONG is blocked when q4_idle_fill.long_enabled == False
+    q4_off = dict(cfg["q4_idle_fill"], long_enabled=False)
+    f_long_q4_off = dict(f_long, q4_idle_fill=q4_off)
     ev_ql = evaluate_long_coin(
-        "BNBUSDT", "Q4_QUIET_SWING_TRAP", df15, df1h, df4h, btc_reg, 0.0, eval_now, f_long,
-        btc_1d_up=True, btc_1h_up=True, q4_cfg=cfg["q4_idle_fill"], tier=2,
+        "BNBUSDT", "Q4_QUIET_SWING_TRAP", df15, df1h, df4h, btc_reg, 0.0, eval_now, f_long_q4_off,
+        btc_1d_up=True, btc_1h_up=True, q4_cfg=q4_off, tier=2,
     )
     if ev_ql.raw_signal == "LONG":
         assert ev_ql.final_signal is None
@@ -266,11 +268,12 @@ def test_v2_clean_filters_directional_atr_disabled_keys_and_q4_split() -> None:
     )
     assert ev_t13.final_signal is None
 
-    # Executor also blocks Q4 LONG while allowing Q4 SHORT!
+    # Executor also blocks Q4 LONG when long_enabled=False while allowing Q4 SHORT!
     with tempfile.TemporaryDirectory() as tmp:
         journal = VikaJournal(Path(tmp) / "q4_dir.db")
         mock = _HardeningClient(wallet_balance=2000.0)
-        ex = VikaExecutor(cfg, mock, journal)
+        cfg_q4_off = dict(cfg, q4_idle_fill=q4_off)
+        ex = VikaExecutor(cfg_q4_off, mock, journal)
         _attach_specs(ex)
         mock.market_prices["BNBUSDT"] = 600.0
         ex.last_btc_regime = _regime(allow_l=True, allow_s=False)
@@ -608,8 +611,8 @@ def test_variant5_adx15_rvol_100pct_slot_and_warsaw_dst_news_filter() -> None:
         assert pid is not None
         pos = journal.get_position_by_id(pid)
         assert pos is not None
-        assert abs(float(pos["margin_usd"]) - 300.0) < 2.0
-        assert abs(float(pos["reserved_margin_usd"]) - 300.0) < 2.0
+        assert abs(float(pos["margin_usd"]) - 400.0) < 2.0
+        assert abs(float(pos["reserved_margin_usd"]) - 400.0) < 2.0
         assert pos["dca_status"] == "NONE" and pos["dca_order_id"] == ""
         mkt_orders = [c for c in mock.place_calls if c.get("orderType") == "Market"]
         dca_orders = [c for c in mock.place_calls if c.get("orderType") == "Limit" and not c.get("reduceOnly")]
@@ -696,7 +699,7 @@ def test_variant5_adx15_rvol_100pct_slot_and_warsaw_dst_news_filter() -> None:
 
 
 def test_variant5_telegram_ui_storm_slot_toggle_and_2step_lock_reset() -> None:
-    """Variant 5 Telegram UI: clean 100%-mode texts, Storm Slot 50%/100% toggle (persisted), and 2-step lock reset."""
+    """H2.3 Telegram UI: clean 100%-mode texts, Storm Slot 50%/100% toggle (persisted), and 2-step lock reset."""
     cfg = _load_cfg()
     with tempfile.TemporaryDirectory() as tmp:
         db_path = Path(tmp) / "v5_ui.db"
@@ -716,7 +719,7 @@ def test_variant5_telegram_ui_storm_slot_toggle_and_2step_lock_reset() -> None:
         tg.edit_message_text = lambda cid, mid, text, reply_markup=None, parse_mode="HTML": (edited_msgs.append((text, reply_markup)) or True)
         tg._answer_callback = lambda cid, text="": None
 
-        # 1. Variant 5 startup & /status texts: strictly 100% single-order, zero DCA / 2nd-leg mentions
+        # 1. H2.3 startup & /status texts: strictly 100% single-order, zero DCA / 2nd-leg mentions
         from ai_trader_v2.telegram_ui import BTN_POSITIONS
         assert BTN_POSITIONS == "📈 Позиции"
         welcome = tg.format_startup_welcome({"DOTUSDT": "OK (10x Isolated)"})
@@ -730,14 +733,15 @@ def test_variant5_telegram_ui_storm_slot_toggle_and_2step_lock_reset() -> None:
             assert "100% одним ордером" in txt
             assert "ADX15 ≥ 18" in txt and "LONG RVOL ≥ 1.1" in txt
             assert "Europe/Warsaw" in txt
-            assert "15%" in txt and "7.5%" in txt
+            assert "20%" in txt and "11%" in txt
+            assert "Trail(15m)" in txt
 
         kb = tg._status_inline_keyboard()
         cb_ids = [btn["callback_data"] for row in kb["inline_keyboard"] for btn in row]
         assert cb_ids == ["toggle_deposit_pct", "toggle_storm_slot_pct", "reset_locks_prompt"]
         assert tg._positions_inline_keyboard() is None
 
-        # 2. Storm Slot 50% (default) -> 0.5x = $150 margin; toggle to 100% -> 1.0x = $300 margin + survives restart
+        # 2. Storm Slot 50% (default 0.55x) -> $220 margin; toggle to 100% -> 1.0x = $400 margin + survives restart
         assert journal.get_storm_slot_pct_mode() == 50
         ev_dot = CoinEvaluation(
             symbol="DOTUSDT", key="K1_EMA_TREND_PB", bar_ts=1_795_000_000_000, close_price=100.0, rvol=1.6,
@@ -748,9 +752,9 @@ def test_variant5_telegram_ui_storm_slot_toggle_and_2step_lock_reset() -> None:
         pid_50 = ex.open_signal(ev_dot)
         assert pid_50 is not None
         pos_50 = journal.get_position_by_id(pid_50)
-        assert abs(float(pos_50["margin_usd"]) - 150.0) < 1.0
+        assert abs(float(pos_50["margin_usd"]) - 220.0) < 1.0
         assert abs(float(pos_50["sl_price"]) - 105.0) < 0.05  # Storm -5% SL preserved
-        assert abs(float(pos_50["tp_price"]) - 98.4) < 0.05   # Storm +1.6% TP preserved
+        assert abs(float(pos_50["tp_price"]) - 95.5) < 0.05   # Storm +4.5% TP (H2.3)
 
         # Toggle Storm Slot via Telegram callback
         tg._handle_update({
@@ -762,7 +766,7 @@ def test_variant5_telegram_ui_storm_slot_toggle_and_2step_lock_reset() -> None:
             }
         })
         assert journal.get_storm_slot_pct_mode() == 100
-        assert "15%</code> шторм" in edited_msgs[-1][0]
+        assert "20%</code> шторм" in edited_msgs[-1][0]
 
         # Simulate restart: new journal & executor reading same SQLite DB
         journal2 = VikaJournal(db_path)
@@ -779,9 +783,9 @@ def test_variant5_telegram_ui_storm_slot_toggle_and_2step_lock_reset() -> None:
         pid_100 = ex2.open_signal(ev_sol)
         assert pid_100 is not None
         pos_100 = journal2.get_position_by_id(pid_100)
-        assert abs(float(pos_100["margin_usd"]) - 300.0) < 1.0
+        assert abs(float(pos_100["margin_usd"]) - 400.0) < 1.0
         assert abs(float(pos_100["sl_price"]) - 105.0) < 0.05
-        assert abs(float(pos_100["tp_price"]) - 98.4) < 0.05
+        assert abs(float(pos_100["tp_price"]) - 95.5) < 0.05
 
         # 3. 2-step Lock Reset: set daily stop, AC 6h, Probation, cooldown, AntiSalvo; cancel -> intact; confirm -> cleared
         now_ms = int(time.time() * 1000)
@@ -1084,3 +1088,109 @@ def test_missing_funding_rate_fails_closed_without_zero_fallback() -> None:
     assert ev_vika_none.final_signal is None
     assert ev_vika_none.n7_blocked_long is True and ev_vika_none.n7_blocked_short is True
     assert "FUNDING_UNAVAILABLE" in (ev_vika_none.block_reason or "")
+
+
+def test_h23_variant_a_trailing_taper_btc15_and_sl_cooldown() -> None:
+    """
+    Verify H2.3 production mechanics end-to-end:
+      1. Closed-bar BTC 15m EMA20 causality (evaluate_btc_15m_up strips forming bar).
+      2. BTC 15m adaptive sizing (0.40x contra) + GentleTaper [1.0, 1.0, 0.85, 0.70, 0.55].
+      3. 72h per-coin Hard-SL cooldown (COIN_SL_COOLDOWN) + cleared by reset_all_entry_locks.
+      4. Variant A closed-15m Trailing Stop (+1.5% / 0.55%): BE -> Trail SL ratchet -> no backward move -> TRAIL exit != Hard SL.
+    """
+    from ai_trader_v2.l2_market_data import evaluate_btc_15m_up
+
+    # 1. evaluate_btc_15m_up strips forming 15m candle
+    now_ms = int(pd.Timestamp("2026-10-10 12:05:00", tz="UTC").timestamp() * 1000)
+    last_closed_ts = int(pd.Timestamp("2026-10-10 11:45:00", tz="UTC").timestamp() * 1000)
+    rows_b15 = [
+        [last_closed_ts - (30 - k) * M15_MS, 60000 + k * 20, 60050 + k * 20, 59950 + k * 20, 60000 + k * 20, 100.0, 1e6]
+        for k in range(31)
+    ]
+    # Append forming bar crashing down (timestamp = 12:00, close_ts = 12:15 > 12:05) -> MUST be stripped!
+    rows_b15.append([last_closed_ts + M15_MS, 60600.0, 60600.0, 50000.0, 50000.0, 999.0, 1e7])
+    b15_up, b15_ts = evaluate_btc_15m_up(pd.DataFrame(rows_b15, columns=COLS), now_ms)
+    assert b15_up is True and b15_ts == last_closed_ts
+
+    cfg = _load_cfg()
+    with tempfile.TemporaryDirectory() as tmp:
+        journal = VikaJournal(Path(tmp) / "h23.db")
+        mock = _HardeningClient(wallet_balance=2000.0, equity=2000.0)
+        for s in ("DOTUSDT", "SOLUSDT", "ADAUSDT", "LTCUSDT"):
+            mock.market_prices[s] = 100.0
+        ex = VikaExecutor(cfg, mock, journal)
+        _attach_specs(ex)
+        # BTC 15m DOWN -> SHORT is aligned (1.0x), LONG is contra (0.40x)
+        ex.last_btc_regime = BtcL2Regime(
+            bar_ts_4h=1_795_000_000_000, close_4h=60000.0, ema20_4h=61000.0, ema50_4h=62000.0,
+            v1_long=True, v1_short=True, day_ts_1d=1_795_000_000_000, close_1d=60000.0, ema20_1d=61000.0,
+            d1_dir=-1, atr1d_pct=3.0, in_storm=False, btc_1h_up=False, btc_15m_up=False,
+        )
+
+        def _ev(sym: str, key: str, side: str, ts_bar: int, aligned: Optional[bool] = None) -> CoinEvaluation:
+            return CoinEvaluation(
+                symbol=sym, key=key, bar_ts=ts_bar, close_price=100.0, rvol=1.6, adx15=22.0, bbw15=2.0,
+                atr15_pct=0.4, funding_rate=0.0, funding_bps=0.0, div4h_bear_strong=False, div4h_bull_strong=False,
+                n2_blocked=False, slope4h_pct=-0.4, raw_signal=side, final_signal=side, btc_15m_aligned=aligned,
+            )
+
+        t0 = 1_795_000_000_000
+        # 2. GentleTaper [1.0, 1.0, 0.85, ...]: 1st SHORT=$400, 2nd SHORT=$400, 3rd SHORT=$340 (0.85x), contra LONG=$160 (0.40x)!
+        p1 = ex.open_signal(_ev("DOTUSDT", "K1_EMA_TREND_PB", "SHORT", t0, aligned=True))
+        p2 = ex.open_signal(_ev("SOLUSDT", "K6_VWAP_RECLAIM", "SHORT", t0, aligned=True))
+        p3 = ex.open_signal(_ev("ADAUSDT", "K8_SUPERTREND_BO", "SHORT", t0 + M15_MS, aligned=True))
+        # Allow LONG on L2 (d1_dir=+1) while BTC 15m is DOWN (contra -> 0.40x = $160)
+        ex.last_btc_regime = BtcL2Regime(
+            bar_ts_4h=1_795_000_000_000, close_4h=60000.0, ema20_4h=59000.0, ema50_4h=58000.0,
+            v1_long=True, v1_short=True, day_ts_1d=1_795_000_000_000, close_1d=60000.0, ema20_1d=59000.0,
+            d1_dir=1, atr1d_pct=3.0, in_storm=False, btc_1h_up=True, btc_15m_up=False,
+        )
+        p4 = ex.open_signal(_ev("LTCUSDT", "K6_VWAP_RECLAIM", "LONG", t0 + M15_MS, aligned=False))
+        ex.last_btc_regime = BtcL2Regime(
+            bar_ts_4h=1_795_000_000_000, close_4h=60000.0, ema20_4h=61000.0, ema50_4h=62000.0,
+            v1_long=True, v1_short=True, day_ts_1d=1_795_000_000_000, close_1d=60000.0, ema20_1d=61000.0,
+            d1_dir=-1, atr1d_pct=3.0, in_storm=False, btc_1h_up=False, btc_15m_up=False,
+        )
+        assert all(x is not None for x in (p1, p2, p3, p4))
+        assert abs(float(journal.get_position_by_id(p1)["margin_usd"]) - 400.0) < 2.0
+        assert abs(float(journal.get_position_by_id(p2)["margin_usd"]) - 400.0) < 2.0
+        assert abs(float(journal.get_position_by_id(p3)["margin_usd"]) - 340.0) < 2.0
+        assert abs(float(journal.get_position_by_id(p4)["margin_usd"]) - 160.0) < 2.0
+
+        # 3. Variant A closed-15m Trailing Stop (+1.5% / 0.55%) on DOTUSDT SHORT (entry=100.0)
+        # Bar +1: close=98.90 (+1.10%) -> BE (+0.30% -> 99.70), trail_active still 0
+        assert ex.check_breakeven_on_closed_bar("DOTUSDT", t0 + M15_MS, 98.90) is True
+        d1 = journal.get_position_by_id(p1)
+        assert d1["be_active"] == 1 and d1["trail_active"] == 0
+        assert abs(float(d1["sl_price"]) - 99.70) < 0.02
+
+        # Bar +2: close=98.40 (+1.60% >= 1.50%) -> Trail engages! SL = 98.40 * 1.0055 = 98.94
+        assert ex.check_breakeven_on_closed_bar("DOTUSDT", t0 + 2 * M15_MS, 98.40) is True
+        d2 = journal.get_position_by_id(p1)
+        assert d2["trail_active"] == 1 and abs(float(d2["best_price"]) - 98.40) < 0.02
+        assert abs(float(d2["sl_price"]) - 98.94) < 0.03
+
+        # Bar +3: close=97.50 (+2.50%) -> Trail ratchets SL down to 97.50 * 1.0055 = 98.04
+        assert ex.check_breakeven_on_closed_bar("DOTUSDT", t0 + 3 * M15_MS, 97.50) is True
+        d3 = journal.get_position_by_id(p1)
+        assert abs(float(d3["best_price"]) - 97.50) < 0.02
+        assert abs(float(d3["sl_price"]) - 98.04) < 0.03
+
+        # Bar +4: pullback close=98.00 -> SL MUST NOT move backward!
+        assert ex.check_breakeven_on_closed_bar("DOTUSDT", t0 + 4 * M15_MS, 98.00) is False
+        d4 = journal.get_position_by_id(p1)
+        assert abs(float(d4["sl_price"]) - 98.04) < 0.03
+
+        # Exit on TRAIL MUST NOT trigger Hard SL / AC / 72h coin SL cooldown
+        reason, is_hard = ex._exit_reason_for(d4, pnl_usd=60.0, exit_px=98.04)
+        assert reason == "TRAIL" and is_hard is False
+
+        # 4. 72h per-coin Hard-SL cooldown blocks re-entry until reset_all_entry_locks
+        now_live_ms = int(time.time() * 1000)
+        journal.set_coin_sl_cooldown_until_ms("XRPUSDT", now_live_ms + 72 * 3_600_000)
+        mock.market_prices["XRPUSDT"] = 100.0
+        assert ex.open_signal(_ev("XRPUSDT", "N1_EMA20_RECLAIM_S", "SHORT", t0 + 5 * M15_MS, aligned=True)) is None
+        assert ex.last_skip_reason == "COIN_SL_COOLDOWN"
+        ex.reset_all_entry_locks()
+        assert journal.get_coin_sl_cooldown_until_ms("XRPUSDT") == 0
+

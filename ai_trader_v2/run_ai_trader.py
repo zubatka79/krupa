@@ -401,9 +401,10 @@ class VikaRunner:
         t0 = time.monotonic()
         now_ms = int(time.time() * 1000)
 
-        # 1. BTC 4H V1 + strictly closed previous-UTC-day 1D EMA20 & 1D ATR(14) + optional BTC 1H (for Q4 LONG)
+        # 1. BTC 4H V1 + strictly closed previous-UTC-day 1D EMA20 & 1D ATR(14) + BTC 1H (Q4 LONG) + BTC 15m EMA20 (H2.3)
         df_btc_4h = fetch_recent_klines(self.client, "BTCUSDT", "240", limit=600)
         df_btc_1h: Optional[pd.DataFrame] = None
+        df_btc_15m: Optional[pd.DataFrame] = None
         btc_1h_ok = False
         t_b1h = time.monotonic()
         try:
@@ -413,12 +414,17 @@ class VikaRunner:
         except Exception as exc:
             self.last_btc_1h_fetch_ms = round((time.monotonic() - t_b1h) * 1000.0, 1)
             logger.warning("BTCUSDT 1H kline fetch failed (%s) — skipping Q4 LONG in this scan cycle.", exc)
+        try:
+            df_btc_15m = fetch_recent_klines(self.client, "BTCUSDT", "15", limit=100)
+        except Exception as exc:
+            logger.warning("BTCUSDT 15m kline fetch failed (%s) — falling back to strict V5 thresholds.", exc)
 
         btc_regime = evaluate_btc_l2_regime(
             df_btc_4h,
             now_ms,
             storm_atr_pct=self.storm_atr_thresh,
             df_btc_1h_raw=df_btc_1h,
+            df_btc_15m_raw=df_btc_15m,
         )
         with self.executor._lock:
             self.executor.last_btc_regime = btc_regime
@@ -452,6 +458,7 @@ class VikaRunner:
             "n7_max_pay_funding_bps": float(self.filters_cfg.get("n7_max_pay_funding_bps", 1.5)),
             "funding_interval_hours_map": self.filters_cfg.get("funding_interval_hours_map"),
             "disabled_keys": list(self.filters_cfg.get("disabled_keys") or []),
+            "btc15_aligned_relax": self.filters_cfg.get("btc15_aligned_relax") or {},
             "q4_idle_fill": self.q4_cfg,
         }
         short_filters = dict(self.filters_cfg)
@@ -498,6 +505,7 @@ class VikaRunner:
                             btc_allow_short=False,
                             funding_interval_hours=fi_hours,
                             tier=1,
+                            btc_15m_up=btc_regime.btc_15m_up,
                         )
                     else:
                         ev_l = evaluate_long_coin(
@@ -515,6 +523,7 @@ class VikaRunner:
                             btc_1h_up=btc_regime.btc_1h_up,
                             funding_interval_hours=fi_hours,
                             tier=1,
+                            btc_15m_up=btc_regime.btc_15m_up,
                         )
                 if sym in short_map:
                     ev_s = evaluate_coin(
@@ -531,6 +540,7 @@ class VikaRunner:
                         btc_allow_long=False,
                         funding_interval_hours=fi_hours,
                         tier=1,
+                        btc_15m_up=btc_regime.btc_15m_up,
                     )
                 if self.q4_enabled:
                     if self.q4_long_enabled and sym in long_map and btc_1h_ok and (ev_l is None or ev_l.final_signal != "LONG"):
@@ -550,6 +560,7 @@ class VikaRunner:
                             funding_interval_hours=fi_hours,
                             q4_cfg=self.q4_cfg,
                             tier=2,
+                            btc_15m_up=btc_regime.btc_15m_up,
                         )
                         q4_list.append(ev_q4_l)
                     if self.q4_short_enabled and sym in short_map and (ev_s is None or ev_s.final_signal != "SHORT"):
@@ -568,6 +579,7 @@ class VikaRunner:
                             funding_interval_hours=fi_hours,
                             q4_cfg=self.q4_cfg,
                             tier=2,
+                            btc_15m_up=btc_regime.btc_15m_up,
                         )
                         q4_list.append(ev_q4_s)
                 return sym, ev_l, ev_s, q4_list

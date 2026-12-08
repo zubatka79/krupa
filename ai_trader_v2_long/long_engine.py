@@ -111,6 +111,7 @@ class LongCoinEvaluation:
     funding_interval_hours: float = 8.0
     funding_bps_8h: float = 0.0
     tier: int = 1
+    btc_15m_aligned: Optional[bool] = None
 
     @property
     def div4h_label(self) -> str:
@@ -263,6 +264,7 @@ def evaluate_long_coin(
     funding_interval_hours: Optional[float] = None,
     q4_cfg: Optional[Dict[str, Any]] = None,
     tier: int = 1,
+    btc_15m_up: Optional[bool] = None,
 ) -> LongCoinEvaluation:
     """Evaluate a single coin strictly on the latest CLOSED 15m/1H/4H candles."""
     fcfg = filters_cfg or {}
@@ -273,6 +275,15 @@ def evaluate_long_coin(
     max_atr = float(fcfg.get("max_atr15_pct", 1.80))
     min_adx15 = float(fcfg.get("min_adx15", 0.0))
     min_rvol_long = float(fcfg.get("min_rvol_long", 0.0))
+    btc15_aligned: Optional[bool] = bool(btc_15m_up) if btc_15m_up is not None else None
+    relax_cfg = fcfg.get("btc15_aligned_relax") or {}
+    if bool(relax_cfg.get("enabled", False)) and btc15_aligned is True:
+        if "max_atr15_pct_long" in relax_cfg:
+            max_atr = float(relax_cfg["max_atr15_pct_long"])
+        if "min_adx15" in relax_cfg:
+            min_adx15 = float(relax_cfg["min_adx15"])
+        if "min_rvol_long" in relax_cfg:
+            min_rvol_long = float(relax_cfg["min_rvol_long"])
     q4c = q4_cfg or fcfg.get("q4_idle_fill") or {}
     q4_swing = max(1, int(q4c.get("swing_bars", 12)))
     q4_wick = float(q4c.get("wick_min", 0.35))
@@ -456,6 +467,8 @@ def evaluate_long_coin(
             reasons.append("BTC_1D_BELOW_EMA20")
         if is_q4 and (not b1h_ok):
             reasons.append("BTC_1H_NOT_UP")
+        if is_q4 and (btc15_aligned is False):
+            reasons.append("BTC_15M_NOT_UP")
         if ls_enabled and ls_avail and ls_z_val > ls_max_z:
             ls_blocked = True
             reasons.append(f"RETAIL_LS_z={ls_z_val:+.2f}")
@@ -500,6 +513,7 @@ def evaluate_long_coin(
         funding_interval_hours=eff_fi_hours,
         funding_bps_8h=round(fr_bps_8h, 2),
         tier=int(tier),
+        btc_15m_aligned=btc15_aligned,
         raw_signal=raw_sig,
         final_signal=final_sig,
         block_reason=", ".join(reasons) if reasons else None,

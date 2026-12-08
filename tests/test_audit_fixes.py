@@ -50,7 +50,15 @@ def _load_cfg() -> Dict[str, Any]:
     cfg["mode"] = "demo"
     cfg["dry_run"] = False
     cfg["entry_confirm_grace_ms"] = 0
-    cfg["dca"] = dict(cfg["dca"], default_slot_entry_mode="SPLIT")
+    cfg["margin_pct_per_trade"] = 15.0
+    cfg["dca"] = dict(
+        cfg["dca"],
+        default_slot_entry_mode="SPLIT",
+        tp_pct=1.5,
+        storm_tp_pct=1.6,
+        storm_size_mult=0.50,
+        trail_trigger_pct=0.0,
+    )
     return cfg
 
 

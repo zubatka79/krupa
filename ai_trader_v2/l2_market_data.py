@@ -54,6 +54,8 @@ class BtcL2Regime:
     in_storm: bool         # True when strictly closed 1D ATR(14)% > storm_atr_pct (4.0%)
     btc_1h_up: bool = False
     bar_ts_1h: int = 0
+    btc_15m_up: Optional[bool] = None
+    bar_ts_15m: int = 0
 
     @property
     def allow_long(self) -> bool:
@@ -70,11 +72,16 @@ class BtcL2Regime:
     @property
     def mode_label(self) -> str:
         storm_tag = f" ⚡ ШТОРМ (1D ATR {self.atr1d_pct:.2f}% &gt; 4%)" if self.in_storm else f" (1D ATR {self.atr1d_pct:.2f}%)"
+        b15_tag = ""
+        if self.btc_15m_up is True:
+            b15_tag = " | 15m▲"
+        elif self.btc_15m_up is False:
+            b15_tag = " | 15m▼"
         if self.allow_long:
-            return f"🟢 LONG-РЕЖИМ (BTC 4H UP + 1D &gt; EMA20){storm_tag}"
+            return f"🟢 LONG-РЕЖИМ (BTC 4H UP + 1D &gt; EMA20){storm_tag}{b15_tag}"
         if self.allow_short:
-            return f"🔴 SHORT-РЕЖИМ (BTC 4H DN + 1D &lt; EMA20){storm_tag}"
-        return f"⚪ НЕЙТРАЛ / СПИМ (4H={('UP' if self.v1_long else ('DN' if self.v1_short else 'FLAT'))}, 1D={('UP' if self.d1_dir == 1 else 'DN')}){storm_tag}"
+            return f"🔴 SHORT-РЕЖИМ (BTC 4H DN + 1D &lt; EMA20){storm_tag}{b15_tag}"
+        return f"⚪ НЕЙТРАЛ / СПИМ (4H={('UP' if self.v1_long else ('DN' if self.v1_short else 'FLAT'))}, 1D={('UP' if self.d1_dir == 1 else 'DN')}){storm_tag}{b15_tag}"
 
 
 def evaluate_btc_1h_up(
@@ -107,12 +114,41 @@ def evaluate_btc_1h_up(
     return is_up, int(closed_1h["timestamp"].iloc[idx])
 
 
+def evaluate_btc_15m_up(
+    df_btc_15m_raw: Optional[pd.DataFrame],
+    now_ms: int,
+) -> Tuple[Optional[bool], int]:
+    """
+    Evaluate strictly closed BTC 15m momentum (Close_15m > EMA20_15m) for H2.3 adaptive sizing
+    and aligned filter relaxation. Zero lookahead: strips forming 15m candle.
+    Returns (None, 0) safely if 15m candles are absent or insufficient (< 25 closed bars).
+    """
+    if df_btc_15m_raw is None or df_btc_15m_raw.empty:
+        return None, 0
+
+    df15 = (
+        df_btc_15m_raw.drop_duplicates(subset=["timestamp"])
+        .sort_values("timestamp")
+        .reset_index(drop=True)
+    )
+    df15["timestamp"] = df15["timestamp"].astype(np.int64)
+    closed_15 = df15[(df15["timestamp"] + 900_000) <= now_ms].reset_index(drop=True)
+    if len(closed_15) < 25:
+        return None, 0
+
+    c15 = closed_15["close"].to_numpy(float)
+    e20_15 = ema_arr(c15, 20)
+    idx = len(c15) - 1
+    return bool(c15[idx] > e20_15[idx]), int(closed_15["timestamp"].iloc[idx])
+
+
 def evaluate_btc_l2_regime(
     df_btc_4h_raw: pd.DataFrame,
     now_ms: int,
     *,
     storm_atr_pct: float = 4.0,
     df_btc_1h_raw: Optional[pd.DataFrame] = None,
+    df_btc_15m_raw: Optional[pd.DataFrame] = None,
 ) -> BtcL2Regime:
     """
     Evaluate strictly closed BTC 4H V1 + strictly closed previous UTC day 1D EMA20 & 1D ATR(14).
@@ -171,6 +207,15 @@ def evaluate_btc_l2_regime(
             logger.warning("Failed evaluating BTC 1H trend (%s) — defaulting btc_1h_up=False.", exc)
             btc_1h_up, bar_ts_1h = False, 0
 
+    btc_15m_up: Optional[bool] = None
+    bar_ts_15m = 0
+    if df_btc_15m_raw is not None:
+        try:
+            btc_15m_up, bar_ts_15m = evaluate_btc_15m_up(df_btc_15m_raw, now_ms)
+        except Exception as exc:
+            logger.warning("Failed evaluating BTC 15m EMA20 (%s) — defaulting btc_15m_up=None.", exc)
+            btc_15m_up, bar_ts_15m = None, 0
+
     return BtcL2Regime(
         bar_ts_4h=int(closed_4h["timestamp"].iloc[i4]),
         close_4h=float(c4[i4]),
@@ -186,6 +231,8 @@ def evaluate_btc_l2_regime(
         in_storm=in_storm,
         btc_1h_up=btc_1h_up,
         bar_ts_1h=bar_ts_1h,
+        btc_15m_up=btc_15m_up,
+        bar_ts_15m=bar_ts_15m,
     )
 
 

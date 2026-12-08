@@ -99,7 +99,7 @@ class VikaTelegramUI:
             {"command": "positions", "description": "Открытые позиции, SL/TP и BE +0.30%"},
             {"command": "scan", "description": "Отчёт по последнему 15m скану и сводка отклонений за 24ч"},
             {"command": "errors", "description": "Здоровье бота, аптайм и ошибки за 24ч"},
-            {"command": "macro", "description": "Макроокно FOMC/CPI/NFP, паузы AC 6ч и Probation"},
+            {"command": "macro", "description": f"Макроокно FOMC/CPI/NFP, паузы AC {self.executor.ac_pause_hours}ч и Probation"},
             {"command": "portfolio", "description": f"Пул All-Thick-18 ({self.n_long}L+{self.n_short}S) и Retail L/S"},
             {"command": "history", "description": "Последние 10 сделок (TP / BE+0.30% / Hard SL)"},
             {"command": "pause", "description": "Пауза / Возобновление торговли"},
@@ -363,6 +363,15 @@ class VikaTelegramUI:
         tp_s = self.executor.storm_tp_pct * 100.0
         be_tr = self.executor.be_trigger_pct * 100.0
         be_lk = self.executor.be_lock_pct * 100.0
+        tr_tr = self.executor.trail_trigger_pct * 100.0
+        tr_ds = self.executor.trail_distance_pct * 100.0
+        trail_txt = f" | Trail(15m): <code>+{tr_tr:g}% / -{tr_ds:g}%</code>" if (tr_tr > 0 and tr_ds > 0) else ""
+        taper_txt = "/".join(f"{x:g}" for x in self.executor.same_dir_taper)
+        adapt_txt = (
+            f" | BTC15-против: <code>×{self.executor.btc15_contra_mult:g}</code> | Taper: <code>{taper_txt}</code>"
+            if self.executor.btc15_adaptive_enabled
+            else ""
+        )
 
         q4_dir_note = ""
         if self.executor.q4_idle_enabled:
@@ -376,7 +385,7 @@ class VikaTelegramUI:
             else "⚪ выкл"
         )
         lines = [
-            f"📊 <b>СТАТУС Vika Hybrid (Вариант 5) | Bybit {self.executor.mode.upper()}</b>",
+            f"📊 <b>СТАТУС Vika Hybrid (H2.3) | Bybit {self.executor.mode.upper()}</b>",
             f"Состояние: <b>{run_state}</b> | Плечо: <code>{self.executor.leverage}x {self.executor.margin_mode}</code>",
         ]
         if not self.executor.margin_mode_verified:
@@ -393,17 +402,17 @@ class VikaTelegramUI:
         ])
         lines.extend([
             f"🎯 Вход: <b>100% одним ордером</b> | Депозит: <b>{dep_mode}%</b>",
-            f"📐 Слот ({self.executor.max_same_dir}×{norm_slot_pct:g}%): <code>{norm_slot_pct:g}%</code> обычный / <code>{storm_slot_pct:g}%</code> шторм (⚡Шторм слот: <b>{storm_slot_mode}%</b>)",
+            f"📐 Слот ({self.executor.max_same_dir}×{norm_slot_pct:g}%): <code>{norm_slot_pct:g}%</code> обычный / <code>{storm_slot_pct:g}%</code> шторм (⚡Шторм слот: <b>{storm_slot_mode}%</b>){adapt_txt}",
             f"🧩 Позиции: 🟢L <b>{snap['open_long']}/{self.executor.max_same_dir}</b> | 🔴S <b>{snap['open_short']}/{self.executor.max_same_dir}</b> | Всего <b>{snap['open_total']}/{self.executor.max_open}</b>",
-            f"🛡 SL/TP: <code>-{sl_n:g}% / +{tp_n:g}%</code> (шторм <code>-{sl_s:g}% / +{tp_s:g}%</code>) | BE: <code>+{be_tr:g}% → +{be_lk:.2f}%</code>",
-            f"🔎 Фильтры V5: <code>ADX15 ≥ {min_adx15:g}</code> | <code>LONG RVOL ≥ {min_rvol_l:g}</code>",
+            f"🛡 SL/TP: <code>-{sl_n:g}% / +{tp_n:g}%</code> (шторм <code>-{sl_s:g}% / +{tp_s:g}%</code>) | BE: <code>+{be_tr:g}% → +{be_lk:.2f}%</code>{trail_txt}",
+            f"🔎 Фильтры H2.3: <code>ADX15 ≥ {min_adx15:g}</code> | <code>LONG RVOL ≥ {min_rvol_l:g}</code> (при BTC15▲/▼: 14 / 0.95)",
             f"🎯 Добор Q4 (Swing Trap): {q4_state}",
             f"💼 Кап слота: <code>{cap_tag}</code> | {res_icon} Резерв Bybit: <b>{snap['reserve_pct']:.1f}% / {snap['limit_pct']:.0f}%</b> (<code>${snap['reserved_usd']:,.1f}</code>)",
             "",
             f"🧊 Паузы (только Hard SL):",
             f"  • AC {self.executor.ac_pause_hours}ч LONG: {ac_l}",
             f"  • AC {self.executor.ac_pause_hours}ч SHORT: {ac_s}",
-            f"  • Probation ({self.executor.probation_pause_days}д): <code>{prob_txt}</code>",
+            f"  • SL-кулдаун монеты: <code>{self.executor.coin_sl_cooldown_hours}ч</code> | Probation ({self.executor.probation_pause_days}д): <code>{prob_txt}</code>",
         ])
         if self.executor.stale_warnings:
             lines.append("\n⚠️ <b>Внешние позиции/ордера на бирже:</b>")
@@ -765,9 +774,12 @@ class VikaTelegramUI:
         tp_s = self.executor.storm_tp_pct * 100.0
         be_tr = self.executor.be_trigger_pct * 100.0
         be_lk = self.executor.be_lock_pct * 100.0
+        tr_tr = self.executor.trail_trigger_pct * 100.0
+        tr_ds = self.executor.trail_distance_pct * 100.0
+        trail_txt = f" | Trail(15m): <code>+{tr_tr:g}% / -{tr_ds:g}%</code>" if (tr_tr > 0 and tr_ds > 0) else ""
 
         lines = [
-            f"🤖 <b>ЗАПУСК: Vika Hybrid — Вариант 5 (All-Thick-18)</b>",
+            f"🤖 <b>ЗАПУСК: Vika Hybrid — H2.3 (All-Thick-18)</b>",
         ]
         if not self.executor.margin_mode_verified:
             safe_err = str(self.executor.margin_mode_error).replace("<", "&lt;").replace(">", "&gt;")
@@ -781,11 +793,11 @@ class VikaTelegramUI:
         lines.extend([
             f"Биржа: <code>Bybit {self.executor.mode.upper()} | {self.executor.leverage}x {self.executor.margin_mode} ({ok_cnt}/{n_uniq})</code>",
             f"Пул: <b>{self.n_long} LONG + {self.n_short} SHORT</b> | Добор <code>Q4 (Swing Trap)</code>: <b>{q4_txt}</b> | Retail L/S: <code>z &gt; +{ls_max_z:.1f}</code> (LONG), <code>z &lt; -{ls_max_z:.1f}</code> (SHORT)",
-            f"Фильтры V5: <code>ADX15 ≥ {min_adx15:g}</code> | <code>LONG RVOL ≥ {min_rvol_l:g}</code>",
+            f"Фильтры H2.3: <code>ADX15 ≥ {min_adx15:g}</code> | <code>LONG RVOL ≥ {min_rvol_l:g}</code> (при BTC15▲/▼: 14 / 0.95)",
             f"Слот: <code>{norm_slot_pct:g}%</code> обычный / <code>{storm_slot_pct:g}%</code> шторм (⚡Шторм слот: <b>{storm_slot_mode}%</b>, ×{eff_storm_mult:g}) | Депозит: <b>{dep_mode}%</b>",
             f"Риск: кап <code>${self.executor.max_margin_usd:,.0f}</code> (шторм <code>${self.executor.storm_max_margin_usd:,.0f}</code>) | Резерв <code>≤{self.executor.max_total_margin_pct*100:.0f}%</code> | Дн.стоп: <code>{limit_lbl}</code>",
-            f"SL/TP: <code>-{sl_n:g}% / +{tp_n:g}%</code> (шторм <code>-{sl_s:g}% / +{tp_s:g}%</code>) | BE: <code>+{be_tr:g}% → +{be_lk:.2f}%</code>",
-            "Режим входа: <b>100% одним ордером</b> | AC 6ч &amp; Probation: <code>только Hard SL</code>",
+            f"SL/TP: <code>-{sl_n:g}% / +{tp_n:g}%</code> (шторм <code>-{sl_s:g}% / +{tp_s:g}%</code>) | BE: <code>+{be_tr:g}% → +{be_lk:.2f}%</code>{trail_txt}",
+            f"Режим входа: <b>100% одним ордером</b> | AC {self.executor.ac_pause_hours}ч, SL-CD {self.executor.coin_sl_cooldown_hours}ч &amp; Probation: <code>только Hard SL</code>",
             f"Баланс: <b>${ds['current_equity']:,.2f}</b> | Резерв: <code>{snap['reserve_pct']:.1f}%</code>",
             f"BTC: {btc.mode_label if btc else '⏳ сканируется'}",
             f"Макро (Europe/Warsaw): {macro_st.short_label if macro_st else '⚪ выкл'}",
@@ -886,7 +898,7 @@ class VikaTelegramUI:
                 self._answer_callback(cq["id"])
                 self.send_message(
                     "⚠️ <b>ПОДТВЕРЖДЕНИЕ: СБРОС БЛОКИРОВОК ВХОДОВ</b>\n\n"
-                    "Будут сброшены: дневной стоп (-8% UTC), паузы AC 6ч, карантин Coin Probation, "
+                    f"Будут сброшены: дневной стоп (-8% UTC), паузы AC {self.executor.ac_pause_hours}ч, карантин Coin Probation, "
                     "все кулдауны и счётчик AntiSalvo.\n"
                     "<b>Открытые позиции и их SL/TP на бирже затронуты НЕ будут.</b>\n\n"
                     "Подтвердить сброс?",
@@ -911,7 +923,7 @@ class VikaTelegramUI:
                     self.send_message(cancel_txt, chat_id=cid)
             elif cdata == "reset_ac_pauses":
                 self.journal.clear_ac_pauses()
-                self._answer_callback(cq["id"], "🔓 Паузы AC 6ч (LONG и SHORT) сброшены")
+                self._answer_callback(cq["id"], f"🔓 Паузы AC {self.executor.ac_pause_hours}ч (LONG и SHORT) сброшены")
                 kb = self._macro_inline_keyboard()
                 txt = self.format_macro_and_pauses()
                 if msg_id > 0:
@@ -920,7 +932,7 @@ class VikaTelegramUI:
                     self.send_message(txt, reply_markup=kb, chat_id=cid)
             elif cdata == "reset_ac_pauses_status":
                 self.journal.clear_ac_pauses()
-                self._answer_callback(cq["id"], "🔓 Паузы AC 6ч (LONG и SHORT) сброшены")
+                self._answer_callback(cq["id"], f"🔓 Паузы AC {self.executor.ac_pause_hours}ч (LONG и SHORT) сброшены")
                 kb = self._status_inline_keyboard()
                 txt = self.format_status()
                 if msg_id > 0:

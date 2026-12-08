@@ -142,14 +142,14 @@ def test_journal_executor_and_telegram() -> None:
             raw_signal="SHORT", final_signal="SHORT", block_reason=None,
         )
 
-        # Paper wallet=2000, 15% slot=$300 -> 50% Leg-1=$150, 50% Leg-2=$150, reserved=$300
+        # Paper wallet=2000, 20% slot=$400 -> 50% Leg-1=$200, 50% Leg-2=$200, reserved=$400
         pos_id = executor.open_signal(ev)
         assert pos_id is not None
         active = journal.get_active_positions()
         assert len(active) == 1
-        assert abs(active[0]["margin_usd"] - 150.0) < 2.0
-        assert abs(active[0]["reserved_margin_usd"] - 300.0) < 3.0
-        assert abs(active[0]["tp_price"] - 4.9250) < 1e-4  # SHORT -1.5%
+        assert abs(active[0]["margin_usd"] - 200.0) < 2.0
+        assert abs(active[0]["reserved_margin_usd"] - 400.0) < 3.0
+        assert abs(active[0]["tp_price"] - 4.8000) < 1e-4  # SHORT -4.0% (H2.3)
         assert len(sent_msgs) == 1 and "ВХОД Vika Hybrid" in sent_msgs[0]
 
         # Closed-bar BE trigger (+1.0% -> <= 4.9500 moves SL to 4.9850 and cancels DCA)
@@ -378,10 +378,10 @@ def test_market_entry_dca_and_limit_maker_tp() -> None:
         assert po_mkt["orderType"] == "Market" and po_mkt["timeInForce"] == "IOC" and po_mkt["positionIdx"] == 0
         assert float(po_mkt["stopLoss"]) > 0 and "takeProfit" not in po_mkt
         assert po_dca["orderType"] == "Limit" and po_dca["positionIdx"] == 0 and str(po_dca["orderLinkId"]).startswith("vika-dca-")
-        # Resting Limit Maker TP placed from actual avgPrice 0.1802 (+1.5% = 0.1829)
+        # Resting Limit Maker TP placed from actual avgPrice 0.1802 (+4.0% = 0.1874)
         assert len(mock.limit_tp_calls) == 1
         assert mock.limit_tp_calls[0][1] == "Sell"
-        assert abs(mock.limit_tp_calls[0][3] - 0.1829) < 1e-6
+        assert abs(mock.limit_tp_calls[0][3] - 0.1874) < 1e-6
 
         # If Limit Maker TP disappears during sync -> automatically restored (keep DCA order intact)
         mock.open_orders = [o for o in mock.open_orders if not o.get("reduceOnly")]
