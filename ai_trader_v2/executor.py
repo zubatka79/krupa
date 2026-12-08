@@ -1933,7 +1933,11 @@ class VikaExecutor:
 
     @staticmethod
     def _exit_reason_for(pos: Dict[str, Any], pnl_usd: float, exit_px: float) -> Tuple[str, bool]:
+        margin_usd = float(pos.get("margin_usd") or 0.0)
+        deep_loss = margin_usd > 0.0 and pnl_usd < -0.5 * margin_usd
         if bool(pos.get("trail_active")):
+            if deep_loss:
+                return "HARD_SL", True
             dist_sl = abs(exit_px - float(pos["sl_price"]))
             dist_tp = abs(exit_px - float(pos["tp_price"]))
             return ("TP" if (pnl_usd > 0 and dist_tp < dist_sl) else "TRAIL"), False
@@ -2144,9 +2148,54 @@ class VikaExecutor:
                     try:
                         self.client.set_trading_stop(sym, cand_sl)
                     except Exception as exc:
-                        logger.error("Failed moving trailing SL to %s for %s: %s", cand_sl, sym, exc)
-                        if abs(new_best - cur_best) >= tick * 0.5:
-                            self.journal.update_position_trailing(pos["id"], best_price=new_best)
+                        err_s = str(exc).lower()
+                        price_breached = any(
+                            k in err_s for k in ("base_price", "should be less than", "should be greater than")
+                        )
+                        live_qty = float(pos.get("qty") or 0.0)
+                        live_exists = True
+                        try:
+                            ex_positions = self.client.get_positions(sym)
+                            if ex_positions:
+                                ex_p = ex_positions[0]
+                                live_qty = float(ex_p.get("size") or 0.0)
+                                mark_px = float(ex_p.get("markPrice") or 0.0)
+                                if live_qty <= 0.0:
+                                    live_exists = False
+                                elif mark_px > 0.0:
+                                    if (is_l and mark_px <= cand_sl) or ((not is_l) and mark_px >= cand_sl):
+                                        price_breached = True
+                            else:
+                                live_exists = False
+                        except Exception as pos_exc:
+                            logger.warning(
+                                "Failed rechecking live position for %s after trailing SL reject: %s", sym, pos_exc
+                            )
+
+                        if live_exists and price_breached and live_qty > 0.0:
+                            close_side = "Sell" if is_l else "Buy"
+                            try:
+                                self.client.close_position_market(sym, close_side, live_qty)
+                                self.journal.update_position_trailing(
+                                    pos["id"], best_price=cur_best, new_sl=cur_sl, trail_active=True
+                                )
+                                badge = "🟢 LONG" if is_l else "🔴 SHORT"
+                                logger.warning(
+                                    "Trailing SL %s already breached for %s %s -> force-closed at market (qty=%s): %s",
+                                    cand_sl, sym, pos["side"], live_qty, exc,
+                                )
+                                self.notify(
+                                    f"📈 <b>ТРЕЙЛИНГ-СТОП ПРОБИТ (РЫНОЧНОЕ ЗАКРЫТИЕ) | {sym} {badge}</b>\n"
+                                    f"Цена уже ушла за расчётный SL <code>{cand_sl}</code> — позиция закрыта по рынку."
+                                )
+                                return True
+                            except Exception as close_exc:
+                                logger.error(
+                                    "Failed market-closing %s after trailing SL %s rejection: %s",
+                                    sym, cand_sl, close_exc,
+                                )
+                        else:
+                            logger.error("Failed moving trailing SL to %s for %s: %s", cand_sl, sym, exc)
                         return False
                 self.journal.update_position_trailing(
                     pos["id"], best_price=new_best, new_sl=cand_sl, trail_active=True

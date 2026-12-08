@@ -1185,12 +1185,36 @@ def test_h23_variant_a_trailing_taper_btc15_and_sl_cooldown() -> None:
         reason, is_hard = ex._exit_reason_for(d4, pnl_usd=60.0, exit_px=98.04)
         assert reason == "TRAIL" and is_hard is False
 
+        # Edge case A: deep negative PnL (< -50% of margin) MUST override trail_active -> HARD_SL
+        reason_deep, is_hard_deep = ex._exit_reason_for(d4, pnl_usd=-250.0, exit_px=106.0)
+        assert reason_deep == "HARD_SL" and is_hard_deep is True
+
+        # Edge case B: transient set_trading_stop failure MUST NOT persist unreachable best_price
+        orig_set_sl = mock.set_trading_stop
+        mock.set_trading_stop = lambda sym, sl, position_idx=0: (_ for _ in ()).throw(RuntimeError("network timeout"))
+        assert ex.check_breakeven_on_closed_bar("DOTUSDT", t0 + 5 * M15_MS, 96.00) is False
+        d5 = journal.get_position_by_id(p1)
+        assert abs(float(d5["best_price"]) - 97.50) < 0.02  # NOT 96.00!
+
+        # Edge case C: price already breached cand_sl -> set_trading_stop rejects with base_price -> market-close & no phantom best_price
+        closed_mkt: List[Tuple[str, str, float]] = []
+        mock.close_position_market = lambda sym, side, qty: (closed_mkt.append((sym, side, qty)) or {"orderId": "MKT-TRAIL"})
+        mock.set_trading_stop = lambda sym, sl, position_idx=0: (_ for _ in ()).throw(
+            RuntimeError("ErrCode: 10001 StopLoss should be greater than base_price")
+        )
+        assert ex.check_breakeven_on_closed_bar("DOTUSDT", t0 + 6 * M15_MS, 96.00) is True
+        assert len(closed_mkt) == 1 and closed_mkt[0][0] == "DOTUSDT" and closed_mkt[0][1] == "Buy"
+        d6 = journal.get_position_by_id(p1)
+        assert abs(float(d6["best_price"]) - 97.50) < 0.02  # NOT 96.00!
+        mock.set_trading_stop = orig_set_sl
+
         # 4. 72h per-coin Hard-SL cooldown blocks re-entry until reset_all_entry_locks
         now_live_ms = int(time.time() * 1000)
         journal.set_coin_sl_cooldown_until_ms("XRPUSDT", now_live_ms + 72 * 3_600_000)
         mock.market_prices["XRPUSDT"] = 100.0
-        assert ex.open_signal(_ev("XRPUSDT", "N1_EMA20_RECLAIM_S", "SHORT", t0 + 5 * M15_MS, aligned=True)) is None
+        assert ex.open_signal(_ev("XRPUSDT", "N1_EMA20_RECLAIM_S", "SHORT", t0 + 7 * M15_MS, aligned=True)) is None
         assert ex.last_skip_reason == "COIN_SL_COOLDOWN"
         ex.reset_all_entry_locks()
         assert journal.get_coin_sl_cooldown_until_ms("XRPUSDT") == 0
+
 
