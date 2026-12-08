@@ -77,7 +77,7 @@ class InstrumentSpec:
     last_price: float = 0.0
     turnover_24h: float = 0.0
     volume_24h: float = 0.0
-    funding_rate: float = 0.0
+    funding_rate: Optional[float] = None
     open_interest: float = 0.0
     funding_interval_hours: float = 8.0
 
@@ -344,21 +344,31 @@ class BybitClient:
                 break
         return specs
 
-    def get_tickers(self) -> Dict[str, Dict[str, float]]:
+    def get_tickers(self) -> Dict[str, Dict[str, Any]]:
         """Fetch 24h linear tickers including turnover, price, funding rate, and OI."""
         result = self._public_get("/v5/market/tickers", params={"category": "linear"})
-        tickers: Dict[str, Dict[str, float]] = {}
+        tickers: Dict[str, Dict[str, Any]] = {}
         for item in result.get("list", []):
             sym = item.get("symbol", "")
             if not sym:
                 continue
             raw_fih = float(item.get("fundingIntervalHour") or 0.0)
+            raw_fr = item.get("fundingRate")
+            fr_val: Optional[float] = None
+            if raw_fr is not None and str(raw_fr).strip() != "":
+                try:
+                    parsed_fr = float(raw_fr)
+                    if math.isfinite(parsed_fr):
+                        fr_val = parsed_fr
+                except (TypeError, ValueError):
+                    fr_val = None
             tickers[sym] = {
                 "last_price": float(item.get("lastPrice") or 0.0),
                 "price_24h_pcnt": float(item.get("price24hPcnt") or 0.0),
                 "turnover_24h": float(item.get("turnover24h") or 0.0),
                 "volume_24h": float(item.get("volume24h") or 0.0),
-                "funding_rate": float(item.get("fundingRate") or 0.0),
+                "funding_rate": fr_val,
+                "funding_rate_available": fr_val is not None,
                 "open_interest": float(item.get("openInterest") or 0.0),
                 "open_interest_value": float(item.get("openInterestValue") or 0.0),
                 "funding_interval_hours": raw_fih if raw_fih > 0 else 0.0,
@@ -388,7 +398,7 @@ class BybitClient:
             spec.last_price = t["last_price"]
             spec.turnover_24h = t["turnover_24h"]
             spec.volume_24h = t["volume_24h"]
-            spec.funding_rate = t["funding_rate"]
+            spec.funding_rate = t.get("funding_rate")
             spec.open_interest = t["open_interest"]
             if t.get("funding_interval_hours", 0.0) > 0:
                 spec.funding_interval_hours = t["funding_interval_hours"]
@@ -410,7 +420,7 @@ class BybitClient:
                 spec.last_price = t.get("last_price", 0.0)
                 spec.turnover_24h = t.get("turnover_24h", 0.0)
                 spec.volume_24h = t.get("volume_24h", 0.0)
-                spec.funding_rate = t.get("funding_rate", 0.0)
+                spec.funding_rate = t.get("funding_rate")
                 spec.open_interest = t.get("open_interest", 0.0)
                 if t.get("funding_interval_hours", 0.0) > 0:
                     spec.funding_interval_hours = t["funding_interval_hours"]

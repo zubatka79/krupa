@@ -128,6 +128,9 @@ def classify_and_humanize_reason(
             return "Режим BTC", "режим BTC: 4H тренд против входа"
         return "Режим BTC", "режим BTC не разрешает направление"
 
+    if tok == "FUNDING_UNAVAILABLE":
+        return "N7 Фандинг", "фандинг недоступен от API Bybit — вход пропущен"
+
     if tok.startswith("N7_FUNDING") or "FUNDING" in tok:
         fbps = getattr(ev, "funding_bps_8h", None)
         max_bps = float(fcfg.get("n7_max_pay_funding_bps", 1.5) or 1.5)

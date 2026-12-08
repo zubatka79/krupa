@@ -331,7 +331,7 @@ def evaluate_coin(
     df15_raw: pd.DataFrame,
     df1h_raw: pd.DataFrame,
     df4h_raw: pd.DataFrame,
-    funding_rate: float,
+    funding_rate: Optional[float],
     now_ms: int,
     filters_cfg: Dict[str, Any],
     *,
@@ -576,7 +576,7 @@ def evaluate_coin(
         n2_reasons.append(f"ATR15={c_atr15_pct:.2f}%>={atr_max:g}%")
     n2_blocked = len(n2_reasons) > 0
 
-    # Filter N7: Funding Rate crowding (normalized to 8h equivalent)
+    # Filter N7: Funding Rate crowding (normalized to 8h equivalent; fail-closed if fundingRate unavailable)
     eff_fi_hours = (
         float(funding_interval_hours)
         if (funding_interval_hours is not None and float(funding_interval_hours) > 0)
@@ -588,11 +588,13 @@ def evaluate_coin(
     )
     if eff_fi_hours <= 0:
         eff_fi_hours = 8.0
-    fr_bps = float(funding_rate) * 10000.0
+    funding_available = (funding_rate is not None) and bool(np.isfinite(float(funding_rate)))
+    fr_val = float(funding_rate) if funding_available else 0.0
+    fr_bps = fr_val * 10000.0
     fr_bps_8h = fr_bps * (8.0 / eff_fi_hours)
     max_pay_bps = float(filters_cfg.get("n7_max_pay_funding_bps", 1.5))
-    n7_blocked_long = fr_bps_8h >= max_pay_bps
-    n7_blocked_short = (-fr_bps_8h) >= max_pay_bps
+    n7_blocked_long = (not funding_available) or (fr_bps_8h >= max_pay_bps)
+    n7_blocked_short = (not funding_available) or ((-fr_bps_8h) >= max_pay_bps)
 
     # Filter T4: 4H EMA50 aligned slope > +0.15% for trend keys
     min_slope4 = float(filters_cfg.get("t4_min_4h_ema50_slope_pct", 0.15))
@@ -642,6 +644,9 @@ def evaluate_coin(
         elif n2_blocked:
             final_signal = None
             block_reason = f"N2 Anti-Climax ({', '.join(n2_reasons)})"
+        elif not funding_available:
+            final_signal = None
+            block_reason = "FUNDING_UNAVAILABLE"
         elif n7_blocked_long:
             final_signal = None
             block_reason = f"N7 Funding ({fr_bps_8h:+.2f} bps/8h >= +{max_pay_bps:g})"
@@ -681,6 +686,9 @@ def evaluate_coin(
         elif max_dist4_s > 0.0 and c_dist4h_pct <= -max_dist4_s:
             final_signal = None
             block_reason = f"4H Oversold Stretch ({c_dist4h_pct:+.1f}% <= -{max_dist4_s:g}%)"
+        elif not funding_available:
+            final_signal = None
+            block_reason = "FUNDING_UNAVAILABLE"
         elif n7_blocked_short:
             final_signal = None
             block_reason = f"N7 Funding ({fr_bps_8h:+.2f} bps/8h <= -{max_pay_bps:g})"
@@ -700,7 +708,7 @@ def evaluate_coin(
         adx15=round(c_adx15, 2),
         bbw15=round(c_bbw15, 2),
         atr15_pct=round(c_atr15_pct, 3),
-        funding_rate=float(funding_rate),
+        funding_rate=fr_val,
         funding_bps=round(fr_bps, 2),
         div4h_bear_strong=div4h_bear_strong,
         div4h_bull_strong=div4h_bull_strong,

@@ -1011,5 +1011,76 @@ def test_telegram_scan_report_and_bot_errors_buttons() -> None:
             assert "<" not in cleaned and ">" not in cleaned
 
 
+def test_missing_funding_rate_fails_closed_without_zero_fallback() -> None:
+    """Missing/empty fundingRate from Bybit must never fall back to 0.0 and must skip entry (FUNDING_UNAVAILABLE)."""
+    from bot.bybit_client import BybitClient
 
+    client = BybitClient(mode="testnet")
+    client._public_get = lambda path, params=None: {
+        "list": [
+            {"symbol": "EMPTYUSDT", "lastPrice": "10.0", "turnover24h": "1000000", "fundingRate": ""},
+            {"symbol": "MISSINGUSDT", "lastPrice": "10.0", "turnover24h": "1000000"},
+            {"symbol": "ZEROUSDT", "lastPrice": "10.0", "turnover24h": "1000000", "fundingRate": "0"},
+            {"symbol": "REALUSDT", "lastPrice": "10.0", "turnover24h": "1000000", "fundingRate": "-0.0001"},
+        ]
+    }
+    tickers = client.get_tickers()
+    assert tickers["EMPTYUSDT"]["funding_rate"] is None
+    assert tickers["EMPTYUSDT"]["funding_rate_available"] is False
+    assert tickers["MISSINGUSDT"]["funding_rate"] is None
+    assert tickers["MISSINGUSDT"]["funding_rate_available"] is False
+    assert tickers["ZEROUSDT"]["funding_rate"] == 0.0
+    assert tickers["ZEROUSDT"]["funding_rate_available"] is True
+    assert abs(float(tickers["REALUSDT"]["funding_rate"]) - (-0.0001)) < 1e-12
+    assert tickers["REALUSDT"]["funding_rate_available"] is True
 
+    # Verify both evaluate_coin and evaluate_long_coin fail closed with FUNDING_UNAVAILABLE when funding_rate=None
+    now_ms = int(pd.Timestamp("2026-09-15 14:00:00", tz="UTC").timestamp() * 1000)
+    rows_4h = [[now_ms - (80 - k) * H4_MS, 90 + k * 0.15, 90.4 + k * 0.15, 89.8 + k * 0.15, 90.2 + k * 0.15, 1000.0, 1e5] for k in range(80)]
+    rows_1h = [[now_ms - (80 - k) * H1_MS, 98 + k * 0.05, 98.3 + k * 0.05, 97.9 + k * 0.05, 98.2 + k * 0.05, 500.0, 5e4] for k in range(80)]
+    rows_15 = []
+    for k in range(119):
+        ts = now_ms - (120 - k) * M15_MS
+        p = 102.0 + (0.25 if k % 2 == 0 else -0.25)
+        rows_15.append([ts, p, p + 0.30, p - 0.30, p, 100.0, 1e4])
+    rows_15.append([now_ms - M15_MS, 101.40, 102.35, 101.20, 102.30, 200.0, 2e4])
+    df15 = pd.DataFrame(rows_15, columns=COLS)
+    df1h = pd.DataFrame(rows_1h, columns=COLS)
+    df4h = pd.DataFrame(rows_4h, columns=COLS)
+    eval_now = int(df15["timestamp"].iloc[-1]) + M15_MS + 1000
+    btc_reg = BtcRegimeState(int(df4h["timestamp"].iloc[-1]), 100000.0, 99000.0, 96000.0, True, 4.1)
+
+    ev_long = evaluate_long_coin(
+        "WLDUSDT", "T1_BB_BOUNCE", df15, df1h, df4h, btc_reg, None, eval_now,
+        {"btc_4h_up_switch": True, "skip_utc_hours": [], "min_rvol_long": 0.0, "min_adx15": 0.0},
+    )
+    assert ev_long.raw_signal == "LONG"
+    assert ev_long.final_signal is None
+    assert "FUNDING_UNAVAILABLE" in (ev_long.block_reason or "")
+
+    # Build a 15m series that triggers K1_EMA_TREND_PB LONG (dip on bar -2 so RSI <= 48, reclaim above EMA21 on bar -1)
+    rows_15_k1 = []
+    for k in range(118):
+        ts = now_ms - (120 - k) * M15_MS
+        p = 102.0 + (0.15 if k % 2 == 0 else -0.15)
+        rows_15_k1.append([ts, p, p + 0.25, p - 0.25, p, 100.0, 1e4])
+    rows_15_k1.append([now_ms - 2 * M15_MS, 102.0, 102.1, 101.0, 101.1, 120.0, 1.2e4])
+    rows_15_k1.append([now_ms - M15_MS, 101.2, 102.5, 101.1, 102.4, 150.0, 1.5e4])
+    df15_k1 = pd.DataFrame(rows_15_k1, columns=COLS)
+
+    ev_vika_ok = evaluate_coin(
+        "DOTUSDT", "K1_EMA_TREND_PB", df15_k1, df1h, df4h, 0.0, eval_now,
+        {"btc_4h_up_switch": False, "skip_utc_hours": [], "min_rvol_long": 0.0, "min_adx15": 0.0, "t4_min_slope4h_pct": -99.0},
+        btc_allow_long=True, btc_allow_short=True,
+    )
+    assert ev_vika_ok.raw_signal == "LONG" and ev_vika_ok.final_signal == "LONG"
+
+    ev_vika_none = evaluate_coin(
+        "DOTUSDT", "K1_EMA_TREND_PB", df15_k1, df1h, df4h, None, eval_now,
+        {"btc_4h_up_switch": False, "skip_utc_hours": [], "min_rvol_long": 0.0, "min_adx15": 0.0, "t4_min_slope4h_pct": -99.0},
+        btc_allow_long=True, btc_allow_short=True,
+    )
+    assert ev_vika_none.raw_signal == "LONG"
+    assert ev_vika_none.final_signal is None
+    assert ev_vika_none.n7_blocked_long is True and ev_vika_none.n7_blocked_short is True
+    assert "FUNDING_UNAVAILABLE" in (ev_vika_none.block_reason or "")

@@ -468,7 +468,10 @@ class VikaRunner:
                 df1h = fetch_recent_klines(self.client, sym, "60", limit=240)
                 df4h = fetch_recent_klines(self.client, sym, "240", limit=600)
                 t_info = tickers.get(sym, {})
-                fr = float(t_info.get("funding_rate", 0.0))
+                raw_fr = t_info.get("funding_rate")
+                fr: Optional[float] = float(raw_fr) if raw_fr is not None else None
+                if fr is None:
+                    logger.warning("Funding rate unavailable for %s in Bybit tickers — entry will be skipped this cycle.", sym)
                 fi_h_raw = float(t_info.get("funding_interval_hours") or 0.0)
                 if fi_h_raw <= 0 and sym in self.executor.specs:
                     fi_h_raw = float(getattr(self.executor.specs[sym], "funding_interval_hours", 0.0) or 0.0)

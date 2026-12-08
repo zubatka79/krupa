@@ -253,7 +253,7 @@ def evaluate_long_coin(
     df1h_raw: pd.DataFrame,
     df4h_raw: pd.DataFrame,
     btc_regime: BtcRegimeState,
-    funding_rate: float,
+    funding_rate: Optional[float],
     now_ms: int,
     filters_cfg: Optional[Dict[str, Any]] = None,
     *,
@@ -421,7 +421,7 @@ def evaluate_long_coin(
     d1_ok = True if btc_1d_up is None else bool(btc_1d_up)
     b1h_ok = bool(btc_1h_up)
 
-    # Filter 8h-N7: Funding Rate crowding normalized to 8h equivalent (symmetric with SHORTs)
+    # Filter 8h-N7: Funding Rate crowding normalized to 8h equivalent (fail-closed if fundingRate unavailable)
     eff_fi_hours = (
         float(funding_interval_hours)
         if (funding_interval_hours is not None and float(funding_interval_hours) > 0)
@@ -433,11 +433,13 @@ def evaluate_long_coin(
     )
     if eff_fi_hours <= 0:
         eff_fi_hours = 8.0
-    fr_bps = float(funding_rate) * 10000.0
+    funding_available = (funding_rate is not None) and bool(np.isfinite(float(funding_rate)))
+    fr_val = float(funding_rate) if funding_available else 0.0
+    fr_bps = fr_val * 10000.0
     fr_bps_8h = fr_bps * (8.0 / eff_fi_hours)
     n7_on = bool(fcfg.get("n7_enabled_long", True))
     max_pay_bps = float(fcfg.get("n7_max_pay_funding_bps", 1.5))
-    n7_blocked_long = bool(n7_on and (round(fr_bps_8h, 6) >= max_pay_bps))
+    n7_blocked_long = (not funding_available) or bool(n7_on and (round(fr_bps_8h, 6) >= max_pay_bps))
 
     disabled_keys = {str(x) for x in (fcfg.get("disabled_keys") or [])}
     q4_long_enabled = bool(q4c.get("long_enabled", True))
@@ -461,7 +463,9 @@ def evaluate_long_coin(
             reasons.append(f"UTC_{utc_hour:02d}_CHOP")
         if max_dist4h > 0 and dist4h_pct >= max_dist4h:
             reasons.append(f"4H_STRETCH_{dist4h_pct:+.1f}%")
-        if n7_blocked_long:
+        if not funding_available:
+            reasons.append("FUNDING_UNAVAILABLE")
+        elif n7_blocked_long:
             reasons.append(f"N7_FUNDING_{fr_bps_8h:+.2f}bps>=+{max_pay_bps:g}")
         if (not is_q4) and min_rvol_long > 0.0 and float(rvol[idx]) < min_rvol_long:
             reasons.append(f"LOW_RVOL_{rvol[idx]:.2f}<{min_rvol_long:g}")
@@ -485,7 +489,7 @@ def evaluate_long_coin(
         dist4h_ema50_pct=round(dist4h_pct, 2),
         btc_4h_up=btc_regime.is_4h_up,
         utc_hour=utc_hour,
-        funding_rate=float(funding_rate),
+        funding_rate=fr_val,
         funding_bps=round(fr_bps, 2),
         n7_blocked_long=n7_blocked_long,
         retail_ls_z=round(ls_z_val, 3),
