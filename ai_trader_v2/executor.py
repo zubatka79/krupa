@@ -727,7 +727,7 @@ class VikaExecutor:
         with self._lock:
             res_m = sum(float(p.get("reserved_margin_usd") or p["margin_usd"]) for p in self.journal.get_active_positions())
             if self.dry_run or not self.client.has_credentials:
-                stats = self.journal.get_total_realized_stats()
+                stats = self.journal.get_total_realized_stats(since_baseline=False)
                 wb = max(50.0, 2000.0 + float(stats["pnl_usd"]))
                 unr = sum(float(p.get("unrealisedPnl") or 0.0) for p in self.last_exchange_positions.values())
                 self.last_wallet_balance = wb

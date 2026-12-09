@@ -1025,10 +1025,28 @@ class VikaJournal:
             ).fetchall()
             return [dict(r) for r in rows]
 
-    def get_total_realized_stats(self) -> Dict[str, Any]:
+    STATS_BASELINE_KEY = "stats_baseline_ms"
+
+    def reset_stats_baseline(self, now_ms: Optional[int] = None) -> int:
+        """Zero the *displayed* statistics: only trades closed after this moment are counted.
+        Does NOT delete any rows and does NOT touch pauses, cooldowns, probation or open positions."""
+        cur = int(now_ms if now_ms is not None else time.time() * 1000)
+        self.set_kv(self.STATS_BASELINE_KEY, str(cur))
+        return cur
+
+    def get_stats_baseline_ms(self) -> int:
+        try:
+            return int(self.get_kv(self.STATS_BASELINE_KEY, "0") or "0")
+        except Exception:
+            return 0
+
+    def get_total_realized_stats(self, since_baseline: bool = True) -> Dict[str, Any]:
+        base = self.get_stats_baseline_ms() if since_baseline else 0
         with self._lock, self._connect() as conn:
             rows = conn.execute(
-                "SELECT pnl_usd, exit_reason FROM positions WHERE status = 'CLOSED' AND COALESCE(exit_reason, '') != 'SYNC_MISSING'"
+                "SELECT pnl_usd, exit_reason FROM positions WHERE status = 'CLOSED' "
+                "AND COALESCE(exit_reason, '') != 'SYNC_MISSING' AND COALESCE(closed_at, 0) > ?",
+                (int(base),),
             ).fetchall()
             n = len(rows)
             pnl = sum(float(r["pnl_usd"] or 0.0) for r in rows)
