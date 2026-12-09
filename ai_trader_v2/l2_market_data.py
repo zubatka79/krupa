@@ -260,7 +260,7 @@ def fetch_retail_ls_snapshot(
     now_ms: int,
     *,
     rolling_hours: int = 72,
-    cache_ttl_sec: float = 300.0,
+    cache_ttl_sec: float = 3000.0,  # hourly data: reused until a newer closed hour is required (ts_h check below)
 ) -> RetailLsSnapshot:
     """
     Fetch Bybit V5 `/v5/market/account-ratio?period=1h` for `symbol` and compute causal 72h rolling z-score.

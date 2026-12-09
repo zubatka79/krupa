@@ -317,7 +317,8 @@ class VikaExecutor:
 
     def _retry_symbol_setup(self, sym: str) -> bool:
         now = time.monotonic()
-        if now - self._setup_retry_ts.get(sym, 0.0) < SETUP_RETRY_SEC:
+        last_try = self._setup_retry_ts.get(sym)
+        if last_try is not None and now - last_try < SETUP_RETRY_SEC:  # None = never tried (monotonic clock may be < SETUP_RETRY_SEC after a reboot)
             return False
         self._setup_retry_ts[sym] = now
         self.ensure_margin_and_leverage([sym])

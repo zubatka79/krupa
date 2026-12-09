@@ -32,6 +32,7 @@ import signal
 import sys
 import tempfile
 import threading
+import random
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -168,18 +169,50 @@ def _get_thread_session() -> requests.Session:
     return sess
 
 
+# --- Closed-bar kline cache for slow timeframes (1h / 4h) -------------------------------------------------
+# A scan runs every 15m, but a NEW closed 1h bar appears only once per hour and a new 4h bar once per 4h.
+# Re-requesting them on every scan multiplies API load (Bybit retCode=10006) without changing any signal input,
+# because the forming bar is stripped downstream and the set of closed bars is identical inside one bucket.
+# Safety rules: (1) cache only within the same interval bucket; (2) cache only a fetch made >= SETTLE ms after
+# the bucket opened, so a just-closed bar that Bybit has not finalised yet is never frozen; (3) 15m is never cached.
+_KLINE_BUCKET_MS = {"60": 3_600_000, "240": 14_400_000}
+KLINE_CACHE_SETTLE_MS = 20_000
+_kline_cache: Dict[Tuple[int, str, str, int], Tuple[int, pd.DataFrame]] = {}
+_kline_cache_lock = threading.Lock()
+
+
 def fetch_recent_klines(client: BybitClient, symbol: str, interval: str, limit: int = 600) -> pd.DataFrame:
+    """Latest `limit` klines; 1h/4h are reused inside the same bucket (see cache notes above)."""
+    bucket_ms = _KLINE_BUCKET_MS.get(str(interval))
+    if bucket_ms is None or os.getenv("KLINE_CACHE_DISABLE", "").strip() in ("1", "true", "yes"):
+        return _fetch_recent_klines_uncached(client, symbol, interval, limit)
+    key = (id(client), str(symbol), str(interval), int(limit))
+    t_req = int(time.time() * 1000)
+    bucket = t_req // bucket_ms
+    with _kline_cache_lock:
+        hit = _kline_cache.get(key)
+    if hit is not None and hit[0] == bucket:
+        return hit[1].copy()
+    df = _fetch_recent_klines_uncached(client, symbol, interval, limit)
+    t_done = int(time.time() * 1000)
+    if (not df.empty) and (t_done // bucket_ms == bucket) and (t_req % bucket_ms >= KLINE_CACHE_SETTLE_MS):
+        with _kline_cache_lock:
+            _kline_cache[key] = (bucket, df.copy())
+    return df
+
+
+def _fetch_recent_klines_uncached(client: BybitClient, symbol: str, interval: str, limit: int = 600) -> pd.DataFrame:
     """Thread-safe single-request fetch of the latest `limit` klines (forming bar stripped downstream)."""
     url = f"{client.public_base_url}/v5/market/kline"
     params = {"category": "linear", "symbol": symbol, "interval": str(interval), "limit": int(limit)}
     sess = _get_thread_session()
     last_err: Optional[Exception] = None
-    max_attempts = 4  # 1 initial + up to 3 retries on retCode=10006 / transient errors
+    max_attempts = 5  # 1 initial + up to 4 retries on retCode=10006 / transient errors
     for attempt in range(max_attempts):
         try:
             resp = sess.get(url, params=params, timeout=(6, 12))
             if resp.status_code == 429:
-                delay = min(0.5 * (attempt + 1), 1.5)
+                delay = min(0.6 * (2 ** attempt), 4.0) + random.uniform(0.0, 0.4)
                 last_err = RuntimeError("Bybit HTTP 429 Too Many Requests")
                 logger.warning("Bybit HTTP 429 on kline %s %sm (attempt %d/%d); retrying in %.1fs", symbol, interval, attempt + 1, max_attempts, delay)
                 if attempt < max_attempts - 1:
@@ -198,7 +231,7 @@ def fetch_recent_klines(client: BybitClient, symbol: str, interval: str, limit: 
                     df[col] = df[col].astype("float64")
                 return df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").reset_index(drop=True)
             if ret_code in (10006, 10018):
-                delay = min(0.5 * (attempt + 1), 1.5)
+                delay = min(0.6 * (2 ** attempt), 4.0) + random.uniform(0.0, 0.4)
                 last_err = RuntimeError(f"Bybit kline retCode={ret_code}: {payload.get('retMsg')}")
                 logger.warning("Bybit retCode=%s on kline %s %sm (attempt %d/%d); retrying in %.1fs", ret_code, symbol, interval, attempt + 1, max_attempts, delay)
                 if attempt < max_attempts - 1:
@@ -208,7 +241,7 @@ def fetch_recent_klines(client: BybitClient, symbol: str, interval: str, limit: 
         except Exception as exc:
             last_err = exc
         if attempt < max_attempts - 1:
-            time.sleep(min(0.5 * (attempt + 1), 1.5))
+            time.sleep(min(0.5 * (attempt + 1), 1.5) + random.uniform(0.0, 0.3))
     raise RuntimeError(f"Failed fetching klines {symbol} {interval}m: {last_err}")
 
 
