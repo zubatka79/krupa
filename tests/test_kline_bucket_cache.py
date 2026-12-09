@@ -82,3 +82,19 @@ class TestKlineBucketCache(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPacing(unittest.TestCase):
+    def test_requests_are_spaced(self):
+        rt._pace_next_ts = 0.0
+        t0 = time.monotonic()
+        for _ in range(6):
+            rt._pace_wait()
+        self.assertGreaterEqual(time.monotonic() - t0, 5 * rt.KLINE_MIN_INTERVAL_SEC * 0.8)
+
+    def test_backoff_delays_everyone(self):
+        rt._pace_next_ts = 0.0
+        rt._pace_backoff(0.3)
+        t0 = time.monotonic()
+        rt._pace_wait()
+        self.assertGreaterEqual(time.monotonic() - t0, 0.25)
