@@ -81,6 +81,27 @@ EXECUTOR_SKIP_LABELS: Dict[str, Tuple[str, str]] = {
 }
 
 
+def _split_reasons(raw: str) -> List[str]:
+    """Split a reason string on commas that are not inside parentheses."""
+    out: List[str] = []
+    depth = 0
+    cur = ""
+    for ch in str(raw or ""):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        if ch == "," and depth == 0:
+            if cur.strip():
+                out.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    if cur.strip():
+        out.append(cur.strip())
+    return out
+
+
 def classify_and_humanize_reason(
     raw_token: str,
     *,
@@ -95,6 +116,24 @@ def classify_and_humanize_reason(
 
     if tok in EXECUTOR_SKIP_LABELS:
         return EXECUTOR_SKIP_LABELS[tok]
+
+    orig_tok = tok
+    low = tok.lower()
+    if low.startswith("direction mode"):
+        return "Режим направления", "запрещено настройкой направления (Direction Mode)"
+    if low.startswith("key disabled"):
+        return "Откл. ключ / Q4", "ключ отключён в конфиге"
+    if low.startswith("q4 short disabled"):
+        return "Откл. ключ / Q4", "добор Q4 для шортов отключён"
+    # engine writes e.g. "Low ADX15 (..)", "Retail L/S crowded (..)", "BTC 4H+1D Regime (..)", "4H STRONG ... Divergence"
+    if low.startswith("retail l/s"):
+        tok = "RETAIL_LS"
+    elif low.startswith("btc 4h+1d regime") or "regime" in low:
+        return "Режим BTC", "режим BTC не разрешает это направление"
+    elif "strong" in low and "divergence" in low:
+        tok = "DIV_4H"
+    else:
+        tok = tok.upper().replace(" ", "_") if not tok.isupper() else tok
 
     fcfg = cfg_filters or {}
     min_adx = float(fcfg.get("min_adx15", 18.0) or 18.0)
@@ -167,7 +206,7 @@ def classify_and_humanize_reason(
     if tok.startswith("KEY_DISABLED") or tok.startswith("Q4_"):
         return "Откл. ключ / Q4", "ключ отключён в конфиге"
 
-    return "Прочее", _esc(tok)
+    return "Прочее", _esc(orig_tok)
 
 
 @dataclass
@@ -619,7 +658,7 @@ class BotDiagnostics:
                         )
                 else:
                     raw_reason = str(getattr(ev, "block_reason", "") or "")
-                    tokens = [t.strip() for t in raw_reason.split(",") if t.strip()]
+                    tokens = _split_reasons(raw_reason)
                     if not tokens:
                         tokens = ["FILTER_BLOCK"]
                     cats: List[str] = []
@@ -656,7 +695,7 @@ class BotDiagnostics:
                     notes.append(f"RVOL {rvol:.2f} &lt; {min_rvol_l:g}")
                 elif ls_z is not None and ((side == "LONG" and ls_z > ls_max_z) or (side == "SHORT" and ls_z < -ls_max_z)):
                     notes.append(f"Retail L/S z={ls_z:+.2f}")
-                notes.append("нет свечного паттерна")
+                notes.append("нет сигнала (сетап не сложился)")
                 candidates.append(
                     ScanCandidate(
                         symbol=sym,
