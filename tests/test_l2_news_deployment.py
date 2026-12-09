@@ -183,7 +183,7 @@ def test_1_configs_and_macro_calendar() -> None:
         assert c["dca"]["storm_leg1_pct"] == 40.0 and c["dca"]["storm_leg2_pct"] == 60.0
 
     # H2.3 production config checks on main hybrid bot
-    assert cfg_main["margin_pct_per_trade"] == 20.0
+    assert cfg_main["margin_pct_per_trade"] == 15.0
     assert cfg_main["ac_pause_hours"] == 10
     assert cfg_main["coin_sl_cooldown_hours"] == 72
     assert cfg_main["same_dir_taper"] == [1.0, 1.0, 0.85, 0.70, 0.55]
