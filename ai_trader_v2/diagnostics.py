@@ -769,5 +769,6 @@ class BotDiagnostics:
             "unrecovered_count": len(unrecovered),
             "by_category": dict(by_cat),
             "recent_5": list(reversed(events[-5:])),
+            "recent_unrecovered": list(reversed(unrecovered[-5:])),
             "uptime_sec": self.uptime_sec(cur),
         }
