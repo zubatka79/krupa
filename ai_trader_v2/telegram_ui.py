@@ -250,6 +250,7 @@ class VikaTelegramUI:
                 [{"text": f"💼 Депозит: {dep_mode}%", "callback_data": "toggle_deposit_pct"}],
                 [{"text": f"⚡ Шторм слот: {storm_slot_mode}%", "callback_data": "toggle_storm_slot_pct"}],
                 [{"text": "🔓 Сброс блокировок", "callback_data": "reset_locks_prompt"}],
+                [{"text": "🧹 Сброс статистики", "callback_data": "reset_stats_prompt"}],
             ]
         }
 
@@ -914,6 +915,34 @@ class VikaTelegramUI:
                 else:
                     self.send_message(report, chat_id=cid)
                 self.send_message(self.format_status(), reply_markup=self._status_inline_keyboard(), chat_id=cid)
+            elif cdata == "reset_stats_prompt":
+                self._answer_callback(cq["id"])
+                self.send_message(
+                    "⚠️ <b>СБРОС СТАТИСТИКИ</b>\n\n"
+                    "Счётчики (итого, WR, стопы, BE) начнутся с нуля.\n"
+                    "История сделок в журнале <b>сохраняется</b>. Паузы AC, кулдауны, карантин монет, "
+                    "открытые позиции и их SL/TP <b>не затрагиваются</b>.\n\n"
+                    "Подтвердить?",
+                    reply_markup={"inline_keyboard": [[
+                        {"text": "✅ Да, обнулить статистику", "callback_data": "reset_stats_confirm"},
+                        {"text": "❌ Отмена", "callback_data": "reset_stats_cancel"},
+                    ]]},
+                    chat_id=cid,
+                )
+            elif cdata == "reset_stats_confirm":
+                self.journal.reset_stats_baseline()
+                self._answer_callback(cq["id"], "🧹 Статистика обнулена")
+                if msg_id > 0:
+                    self.edit_message_text(cid, msg_id, "🧹 Статистика обнулена. Блокировки и позиции не тронуты.", reply_markup={"inline_keyboard": []})
+                else:
+                    self.send_message("🧹 Статистика обнулена. Блокировки и позиции не тронуты.", chat_id=cid)
+                self.send_message(self.format_status(), reply_markup=self._status_inline_keyboard(), chat_id=cid)
+            elif cdata == "reset_stats_cancel":
+                self._answer_callback(cq["id"], "Отменено")
+                if msg_id > 0:
+                    self.edit_message_text(cid, msg_id, "❌ Сброс статистики отменён.", reply_markup={"inline_keyboard": []})
+                else:
+                    self.send_message("❌ Сброс статистики отменён.", chat_id=cid)
             elif cdata == "reset_locks_cancel":
                 self._answer_callback(cq["id"], "Отменено")
                 cancel_txt = "❌ Сброс блокировок отменён."
