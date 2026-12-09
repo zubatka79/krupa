@@ -722,6 +722,17 @@ class VikaTelegramUI:
                 continue
             lines.append(f"  • {ERROR_CATEGORY_LABELS[cat_key]}: <code>{cnt}</code>")
 
+        unrec_recent = summary.get("recent_unrecovered") or []
+        if unrec_recent:
+            lines.append("")
+            lines.append(f"🔴 <b>Сбои, требующие внимания (последние {len(unrec_recent)}):</b>")
+            for ev in unrec_recent:
+                dt_s = fmt_warsaw_ts_ms(ev.ts_ms, "%d.%m %H:%M:%S %Z")
+                sym_tag = f" <b>{ev.symbol[:-4] if ev.symbol.endswith('USDT') else ev.symbol}</b>" if ev.symbol else ""
+                raw_s = short_raw_detail(ev.raw_message, max_len=160)
+                detail_line = f"\n     <code>{raw_s}</code>" if raw_s else ""
+                lines.append(f"  🔴 <code>{dt_s}</code>{sym_tag} — {ev.summary_ru}{detail_line}")
+
         recent = summary["recent_5"]
         lines.append("")
         if not recent:
