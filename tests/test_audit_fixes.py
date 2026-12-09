@@ -708,11 +708,11 @@ class TestAuditFixes(unittest.TestCase):
             tg = VikaTelegramUI(cfg, ex, journal, get_latest_evals=lambda: {})
             port_txt = tg.format_portfolio()
             welc_txt = tg.format_startup_welcome({"DOTUSDT": "OK (15x Isolated)"})
-            self.assertIn("z &gt; +1.0", port_txt)
-            self.assertIn("z &lt; -1.0", port_txt)
-            self.assertNotIn("|z|≥1.0", port_txt)
-            self.assertIn("z &gt; +1.0", welc_txt)
-            self.assertIn("z &lt; -1.0", welc_txt)
+            self.assertIn("z &gt; +1.5", port_txt)
+            self.assertIn("z &lt; -1.5", port_txt)
+            self.assertNotIn("|z|≥1.5", port_txt)
+            self.assertIn("z &gt; +1.5", welc_txt)
+            self.assertIn("z &lt; -1.5", welc_txt)
             self.assertNotIn("|z|", welc_txt)
 
             # panic_close_all records actual closedPnl instead of 0.0
