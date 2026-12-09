@@ -201,6 +201,31 @@ def fetch_recent_klines(client: BybitClient, symbol: str, interval: str, limit: 
     return df
 
 
+# --- global request pacing (shared by all scan threads) -------------------------------------
+KLINE_MIN_INTERVAL_SEC = float(os.getenv("KLINE_MIN_INTERVAL_SEC", "0.05") or 0.05)
+_pace_lock = threading.Lock()
+_pace_next_ts = 0.0
+
+
+def _pace_wait() -> None:
+    """Spread kline requests across threads (>= KLINE_MIN_INTERVAL_SEC apart) and honour shared back-off."""
+    global _pace_next_ts
+    with _pace_lock:
+        now = time.monotonic()
+        start = max(now, _pace_next_ts)
+        _pace_next_ts = start + KLINE_MIN_INTERVAL_SEC
+    wait = start - now
+    if wait > 0:
+        time.sleep(wait)
+
+
+def _pace_backoff(delay: float) -> None:
+    """After a rate-limit hit make ALL threads pause, not just the one that was rejected."""
+    global _pace_next_ts
+    with _pace_lock:
+        _pace_next_ts = max(_pace_next_ts, time.monotonic() + max(0.0, float(delay)))
+
+
 def _fetch_recent_klines_uncached(client: BybitClient, symbol: str, interval: str, limit: int = 600) -> pd.DataFrame:
     """Thread-safe single-request fetch of the latest `limit` klines (forming bar stripped downstream)."""
     url = f"{client.public_base_url}/v5/market/kline"
@@ -210,10 +235,12 @@ def _fetch_recent_klines_uncached(client: BybitClient, symbol: str, interval: st
     max_attempts = 5  # 1 initial + up to 4 retries on retCode=10006 / transient errors
     for attempt in range(max_attempts):
         try:
+            _pace_wait()
             resp = sess.get(url, params=params, timeout=(6, 12))
             if resp.status_code == 429:
                 delay = min(0.6 * (2 ** attempt), 4.0) + random.uniform(0.0, 0.4)
                 last_err = RuntimeError("Bybit HTTP 429 Too Many Requests")
+                _pace_backoff(delay)
                 logger.warning("Bybit HTTP 429 on kline %s %sm (attempt %d/%d); retrying in %.1fs", symbol, interval, attempt + 1, max_attempts, delay)
                 if attempt < max_attempts - 1:
                     time.sleep(delay)
@@ -233,6 +260,7 @@ def _fetch_recent_klines_uncached(client: BybitClient, symbol: str, interval: st
             if ret_code in (10006, 10018):
                 delay = min(0.6 * (2 ** attempt), 4.0) + random.uniform(0.0, 0.4)
                 last_err = RuntimeError(f"Bybit kline retCode={ret_code}: {payload.get('retMsg')}")
+                _pace_backoff(delay)
                 logger.warning("Bybit retCode=%s on kline %s %sm (attempt %d/%d); retrying in %.1fs", ret_code, symbol, interval, attempt + 1, max_attempts, delay)
                 if attempt < max_attempts - 1:
                     time.sleep(delay)
