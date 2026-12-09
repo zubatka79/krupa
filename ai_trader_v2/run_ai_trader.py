@@ -32,6 +32,7 @@ import signal
 import sys
 import tempfile
 import threading
+import random
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -206,12 +207,12 @@ def _fetch_recent_klines_uncached(client: BybitClient, symbol: str, interval: st
     params = {"category": "linear", "symbol": symbol, "interval": str(interval), "limit": int(limit)}
     sess = _get_thread_session()
     last_err: Optional[Exception] = None
-    max_attempts = 4  # 1 initial + up to 3 retries on retCode=10006 / transient errors
+    max_attempts = 5  # 1 initial + up to 4 retries on retCode=10006 / transient errors
     for attempt in range(max_attempts):
         try:
             resp = sess.get(url, params=params, timeout=(6, 12))
             if resp.status_code == 429:
-                delay = min(0.5 * (attempt + 1), 1.5)
+                delay = min(0.6 * (2 ** attempt), 4.0) + random.uniform(0.0, 0.4)
                 last_err = RuntimeError("Bybit HTTP 429 Too Many Requests")
                 logger.warning("Bybit HTTP 429 on kline %s %sm (attempt %d/%d); retrying in %.1fs", symbol, interval, attempt + 1, max_attempts, delay)
                 if attempt < max_attempts - 1:
@@ -230,7 +231,7 @@ def _fetch_recent_klines_uncached(client: BybitClient, symbol: str, interval: st
                     df[col] = df[col].astype("float64")
                 return df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").reset_index(drop=True)
             if ret_code in (10006, 10018):
-                delay = min(0.5 * (attempt + 1), 1.5)
+                delay = min(0.6 * (2 ** attempt), 4.0) + random.uniform(0.0, 0.4)
                 last_err = RuntimeError(f"Bybit kline retCode={ret_code}: {payload.get('retMsg')}")
                 logger.warning("Bybit retCode=%s on kline %s %sm (attempt %d/%d); retrying in %.1fs", ret_code, symbol, interval, attempt + 1, max_attempts, delay)
                 if attempt < max_attempts - 1:
@@ -240,7 +241,7 @@ def _fetch_recent_klines_uncached(client: BybitClient, symbol: str, interval: st
         except Exception as exc:
             last_err = exc
         if attempt < max_attempts - 1:
-            time.sleep(min(0.5 * (attempt + 1), 1.5))
+            time.sleep(min(0.5 * (attempt + 1), 1.5) + random.uniform(0.0, 0.3))
     raise RuntimeError(f"Failed fetching klines {symbol} {interval}m: {last_err}")
 
 
