@@ -168,7 +168,39 @@ def _get_thread_session() -> requests.Session:
     return sess
 
 
+# --- Closed-bar kline cache for slow timeframes (1h / 4h) -------------------------------------------------
+# A scan runs every 15m, but a NEW closed 1h bar appears only once per hour and a new 4h bar once per 4h.
+# Re-requesting them on every scan multiplies API load (Bybit retCode=10006) without changing any signal input,
+# because the forming bar is stripped downstream and the set of closed bars is identical inside one bucket.
+# Safety rules: (1) cache only within the same interval bucket; (2) cache only a fetch made >= SETTLE ms after
+# the bucket opened, so a just-closed bar that Bybit has not finalised yet is never frozen; (3) 15m is never cached.
+_KLINE_BUCKET_MS = {"60": 3_600_000, "240": 14_400_000}
+KLINE_CACHE_SETTLE_MS = 20_000
+_kline_cache: Dict[Tuple[int, str, str, int], Tuple[int, pd.DataFrame]] = {}
+_kline_cache_lock = threading.Lock()
+
+
 def fetch_recent_klines(client: BybitClient, symbol: str, interval: str, limit: int = 600) -> pd.DataFrame:
+    """Latest `limit` klines; 1h/4h are reused inside the same bucket (see cache notes above)."""
+    bucket_ms = _KLINE_BUCKET_MS.get(str(interval))
+    if bucket_ms is None or os.getenv("KLINE_CACHE_DISABLE", "").strip() in ("1", "true", "yes"):
+        return _fetch_recent_klines_uncached(client, symbol, interval, limit)
+    key = (id(client), str(symbol), str(interval), int(limit))
+    t_req = int(time.time() * 1000)
+    bucket = t_req // bucket_ms
+    with _kline_cache_lock:
+        hit = _kline_cache.get(key)
+    if hit is not None and hit[0] == bucket:
+        return hit[1].copy()
+    df = _fetch_recent_klines_uncached(client, symbol, interval, limit)
+    t_done = int(time.time() * 1000)
+    if (not df.empty) and (t_done // bucket_ms == bucket) and (t_req % bucket_ms >= KLINE_CACHE_SETTLE_MS):
+        with _kline_cache_lock:
+            _kline_cache[key] = (bucket, df.copy())
+    return df
+
+
+def _fetch_recent_klines_uncached(client: BybitClient, symbol: str, interval: str, limit: int = 600) -> pd.DataFrame:
     """Thread-safe single-request fetch of the latest `limit` klines (forming bar stripped downstream)."""
     url = f"{client.public_base_url}/v5/market/kline"
     params = {"category": "linear", "symbol": symbol, "interval": str(interval), "limit": int(limit)}
