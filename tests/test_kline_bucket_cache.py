@@ -98,3 +98,30 @@ class TestPacing(unittest.TestCase):
         t0 = time.monotonic()
         rt._pace_wait()
         self.assertGreaterEqual(time.monotonic() - t0, 0.25)
+
+
+class TestSecondRound(unittest.TestCase):
+    def test_second_round_recovers(self):
+        rt._kline_cache.clear()
+        calls = {"n": 0}
+
+        def flaky(client, symbol, interval, limit=600):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("Bybit kline retCode=10006")
+            return _df()
+
+        with mock.patch.object(rt, "_fetch_recent_klines_uncached", flaky), mock.patch.object(rt, "KLINE_SECOND_ROUND_PAUSE_SEC", 0.05):
+            out = rt.fetch_recent_klines(_Client(), "WLDUSDT", "60", 240)
+        self.assertEqual(calls["n"], 2)
+        self.assertFalse(out.empty)
+
+    def test_second_round_failure_still_raises(self):
+        rt._kline_cache.clear()
+
+        def bad(client, symbol, interval, limit=600):
+            raise RuntimeError("down")
+
+        with mock.patch.object(rt, "_fetch_recent_klines_uncached", bad), mock.patch.object(rt, "KLINE_SECOND_ROUND_PAUSE_SEC", 0.05):
+            with self.assertRaises(RuntimeError):
+                rt.fetch_recent_klines(_Client(), "WLDUSDT", "15", 600)
