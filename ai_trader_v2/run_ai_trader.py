@@ -181,11 +181,25 @@ _kline_cache: Dict[Tuple[int, str, str, int], Tuple[int, pd.DataFrame]] = {}
 _kline_cache_lock = threading.Lock()
 
 
+KLINE_SECOND_ROUND_PAUSE_SEC = 3.0
+
+
+def _fetch_with_second_round(client: BybitClient, symbol: str, interval: str, limit: int) -> pd.DataFrame:
+    """One full retry round; if all attempts fail (typically a rate-limit burst at the hour boundary),
+    pause every thread for a few seconds and try one more round before giving up on the symbol."""
+    try:
+        return _fetch_recent_klines_uncached(client, symbol, interval, limit)
+    except Exception as exc:
+        logger.warning("Kline fetch %s %s failed after first round (%s); second round after pause", symbol, interval, exc)
+        _pace_backoff(KLINE_SECOND_ROUND_PAUSE_SEC)
+        return _fetch_recent_klines_uncached(client, symbol, interval, limit)
+
+
 def fetch_recent_klines(client: BybitClient, symbol: str, interval: str, limit: int = 600) -> pd.DataFrame:
     """Latest `limit` klines; 1h/4h are reused inside the same bucket (see cache notes above)."""
     bucket_ms = _KLINE_BUCKET_MS.get(str(interval))
     if bucket_ms is None or os.getenv("KLINE_CACHE_DISABLE", "").strip() in ("1", "true", "yes"):
-        return _fetch_recent_klines_uncached(client, symbol, interval, limit)
+        return _fetch_with_second_round(client, symbol, interval, limit)
     key = (id(client), str(symbol), str(interval), int(limit))
     t_req = int(time.time() * 1000)
     bucket = t_req // bucket_ms
@@ -193,7 +207,7 @@ def fetch_recent_klines(client: BybitClient, symbol: str, interval: str, limit: 
         hit = _kline_cache.get(key)
     if hit is not None and hit[0] == bucket:
         return hit[1].copy()
-    df = _fetch_recent_klines_uncached(client, symbol, interval, limit)
+    df = _fetch_with_second_round(client, symbol, interval, limit)
     t_done = int(time.time() * 1000)
     if (not df.empty) and (t_done // bucket_ms == bucket) and (t_req % bucket_ms >= KLINE_CACHE_SETTLE_MS):
         with _kline_cache_lock:
