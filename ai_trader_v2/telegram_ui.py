@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import queue
 import threading
 import time
 from datetime import datetime, timezone
@@ -32,6 +33,13 @@ from ai_trader_v2.vika_engine import CoinEvaluation, KEY_SHORT_NAMES
 from ai_trader_v2_long.long_engine import LONG_KEY_SHORT_NAMES, LongCoinEvaluation
 
 logger = logging.getLogger("vika.telegram")
+
+# Outgoing notification delivery: Telegram allows ~1 message/sec per chat, so bursts (e.g. four trailing-stop
+# updates on one 15m bar close) used to be dropped with HTTP 429 and never retried.
+TG_MIN_SEND_INTERVAL_SEC = float(os.getenv("TG_MIN_SEND_INTERVAL_SEC", "1.1") or 1.1)
+TG_SEND_ATTEMPTS = 4
+TG_RETRY_AFTER_CAP_SEC = 30.0
+TG_QUEUE_MAX = 500
 
 BTN_STATUS = "📊 Статус Vika Hybrid"
 BTN_POSITIONS = "📈 Позиции"
@@ -123,6 +131,9 @@ class VikaTelegramUI:
         self._stop_evt = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._offset = 0
+        self._out_q: "queue.Queue[str]" = queue.Queue(maxsize=TG_QUEUE_MAX)
+        self._out_thread: Optional[threading.Thread] = None
+        self._out_thread_lock = threading.Lock()
 
     def is_authorized(self, chat: Dict[str, Any], user: Dict[str, Any]) -> bool:
         cid = str(chat.get("id", ""))
@@ -172,25 +183,82 @@ class VikaTelegramUI:
             "disable_web_page_preview": True,
             "reply_markup": reply_markup if reply_markup is not None else self.main_keyboard,
         }
-        try:
-            with self._send_lock:
-                r = self._send_session.post(f"{self.api_base}/sendMessage", json=payload, timeout=15)
-            data = r.json()
-            if not data.get("ok"):
-                logger.warning("Telegram sendMessage failed (chat=%s): %s", target_chat, data)
-                if parse_mode == "HTML" and r.status_code == 400:
-                    # Fallback to plain text if any dynamic string had unexpected HTML characters
-                    plain_payload = dict(payload)
-                    plain_payload.pop("parse_mode", None)
+        for attempt in range(TG_SEND_ATTEMPTS):
+            last_attempt = attempt >= TG_SEND_ATTEMPTS - 1
+            try:
+                with self._send_lock:
+                    r = self._send_session.post(f"{self.api_base}/sendMessage", json=payload, timeout=15)
+                data = r.json()
+            except Exception as exc:
+                if not last_attempt:
+                    logger.warning(
+                        "Telegram sendMessage exception (chat=%s, attempt %d/%d): %s - retrying",
+                        target_chat, attempt + 1, TG_SEND_ATTEMPTS, exc,
+                    )
+                    time.sleep(min(1.0 * (attempt + 1), 3.0))
+                    continue
+                logger.warning("Telegram sendMessage exception (chat=%s): %s", target_chat, exc)
+                return False
+            if data.get("ok"):
+                return True
+            if r.status_code == 429 and not last_attempt:
+                try:
+                    retry_after = float((data.get("parameters") or {}).get("retry_after", 1.0))
+                except (TypeError, ValueError):
+                    retry_after = 1.0
+                wait = min(max(retry_after, 0.5) + 0.2, TG_RETRY_AFTER_CAP_SEC)
+                logger.warning(
+                    "Telegram sendMessage 429 (chat=%s, attempt %d/%d): retry after %.1fs",
+                    target_chat, attempt + 1, TG_SEND_ATTEMPTS, wait,
+                )
+                time.sleep(wait)
+                continue
+            logger.warning("Telegram sendMessage failed (chat=%s): %s", target_chat, data)
+            if parse_mode == "HTML" and r.status_code == 400:
+                # Fallback to plain text if any dynamic string had unexpected HTML characters
+                plain_payload = dict(payload)
+                plain_payload.pop("parse_mode", None)
+                try:
                     with self._send_lock:
                         r2 = self._send_session.post(f"{self.api_base}/sendMessage", json=plain_payload, timeout=15)
                     if r2.json().get("ok"):
                         return True
-                return False
-            return True
-        except Exception as exc:
-            logger.warning("Telegram sendMessage exception (chat=%s): %s", target_chat, exc)
+                except Exception as exc:
+                    logger.warning("Telegram plain-text fallback exception (chat=%s): %s", target_chat, exc)
             return False
+        return False
+
+    def enqueue_message(self, text: str) -> None:
+        """Non-blocking notification path used by the trading threads (ordered, paced, retried by a worker)."""
+        if not self.enabled:
+            self.send_message(text)  # logs "[TG DISABLED]" and returns
+            return
+        self._ensure_out_worker()
+        try:
+            self._out_q.put_nowait(text)
+        except queue.Full:
+            logger.warning("Telegram outgoing queue full (%d) - dropping notification", TG_QUEUE_MAX)
+
+    def _ensure_out_worker(self) -> None:
+        with self._out_thread_lock:
+            if self._out_thread is not None and self._out_thread.is_alive():
+                return
+            self._out_thread = threading.Thread(target=self._out_loop, name="l2-tg-out", daemon=True)
+            self._out_thread.start()
+
+    def _out_loop(self) -> None:
+        while True:
+            try:
+                text = self._out_q.get(timeout=1.0)
+            except queue.Empty:
+                if self._stop_evt.is_set():
+                    return
+                continue
+            try:
+                self.send_message(text)
+            except Exception as exc:  # never let the worker die
+                logger.warning("Telegram outgoing worker error: %s", exc)
+            time.sleep(TG_MIN_SEND_INTERVAL_SEC)
 
     def _answer_callback(self, callback_id: str, text: str = "") -> None:
         if not self.enabled:
@@ -836,6 +904,10 @@ class VikaTelegramUI:
         self._thread.start()
 
     def stop(self) -> None:
+        # Give already queued notifications a short chance to go out before shutdown.
+        deadline = time.monotonic() + 8.0
+        while not self._out_q.empty() and time.monotonic() < deadline:
+            time.sleep(0.2)
         self._stop_evt.set()
 
     def _poll_loop(self) -> None:
