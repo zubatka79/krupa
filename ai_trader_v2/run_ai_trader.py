@@ -378,7 +378,7 @@ class VikaRunner:
 
     def _notify(self, text: str) -> None:
         if self.tg is not None:
-            self.tg.send_message(text)
+            self.tg.enqueue_message(text)
 
     def get_latest_evals(self) -> Dict[str, CoinEvaluation]:
         with self._evals_lock:
