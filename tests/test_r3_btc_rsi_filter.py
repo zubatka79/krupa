@@ -92,3 +92,8 @@ def test_variant_b_short_keys():
         got = {c["symbol"]: c["key"] for c in cfg[section]}
         for sym, key in want.items():
             assert got[sym] == key, (section, sym, got[sym])
+
+
+def test_daily_loss_limit_is_3pct():
+    for p in (ROOT / "ai_trader_v2" / "config_ai_trader.json", ROOT / "ai_trader_v2_long" / "config_long_trader.json"):
+        assert json.loads(p.read_text())["daily_loss_limit_pct"] == 3.0
