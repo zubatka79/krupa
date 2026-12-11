@@ -46,6 +46,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from ai_trader_v2.btc_rsi_filter import R3Config, btc_rsi_last_closed, r3_blocks
 from ai_trader_v2.diagnostics import BotDiagnostics
 from ai_trader_v2.executor import VikaExecutor
 from ai_trader_v2.journal import VikaJournal, resolve_mode_db_path
@@ -305,6 +306,9 @@ class VikaRunner:
         self.q4_enabled: bool = bool(self.q4_cfg.get("enabled", False))
         self.q4_long_enabled: bool = bool(self.q4_cfg.get("long_enabled", True))
         self.q4_short_enabled: bool = bool(self.q4_cfg.get("short_enabled", True))
+        # R3: skip entries against BTC short-term momentum (RSI over closed 15m BTC candles)
+        self.r3_cfg: R3Config = R3Config.from_cfg(cfg.get("r3_btc_rsi_filter"))
+        self.last_r3_rsi: Optional[float] = None
 
         cal_rel = str(cfg.get("macro_calendar_path", "config/macro_events_utc.json"))
         self.macro_cal_path = Path(cal_rel) if Path(cal_rel).is_absolute() else (ROOT / cal_rel)
@@ -493,6 +497,19 @@ class VikaRunner:
             df_btc_15m = fetch_recent_klines(self.client, "BTCUSDT", "15", limit=100)
         except Exception as exc:
             logger.warning("BTCUSDT 15m kline fetch failed (%s) — falling back to strict V5 thresholds.", exc)
+
+        self.last_r3_rsi = None
+        if self.r3_cfg.enabled:
+            try:
+                df_btc_r3 = fetch_recent_klines(self.client, "BTCUSDT", "15", limit=self.r3_cfg.bars)
+                self.last_r3_rsi = btc_rsi_last_closed(df_btc_r3, now_ms, self.r3_cfg)
+            except Exception as exc:
+                logger.warning("R3: BTCUSDT 15m fetch failed (%s) — R3 does NOT block entries this cycle.", exc)
+            if self.last_r3_rsi is None:
+                logger.warning("R3: BTC RSI unavailable (missing/short data) — R3 does NOT block entries this cycle.")
+            else:
+                logger.info("R3: BTC RSI%d(15m) = %.2f (LONG blocked <= %.2f, SHORT blocked >= %.2f)",
+                            self.r3_cfg.period, self.last_r3_rsi, self.r3_cfg.threshold, 100.0 - self.r3_cfg.threshold)
 
         btc_regime = evaluate_btc_l2_regime(
             df_btc_4h,
@@ -930,6 +947,11 @@ class VikaRunner:
                     executor_skips: Dict[Tuple[str, str], str] = {}
                     opened_pairs: List[Tuple[str, str]] = []
                     for ev in candidates:
+                        if r3_blocks(str(ev.final_signal or ""), self.last_r3_rsi, self.r3_cfg):
+                            executor_skips[(str(ev.symbol), str(ev.final_signal or ""))] = "R3_BTC_RSI"
+                            logger.info("Skip %s %s (%s): R3 BTC RSI%d=%.2f against the trade",
+                                        ev.symbol, ev.final_signal, ev.key, self.r3_cfg.period, self.last_r3_rsi)
+                            continue
                         try:
                             pid = self.executor.open_signal(ev, btc_regime=btc_regime)
                             sig_side = str(ev.final_signal or "")

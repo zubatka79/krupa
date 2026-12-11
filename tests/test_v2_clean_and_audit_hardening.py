@@ -562,10 +562,14 @@ def test_bug6_paused_banner_low_margin_alert_daily_stop_8pct_and_db_mode_guard()
         ds0 = ex_d.check_daily_stop()
         assert ds0["halted"] is False
 
-        mock_d.equity = 915.0  # -8.5% <= -8.0%
-        mock_d.wallet_balance = 915.0
+        # 2026-12-11: live daily stop 8% -> 3% (B+R3+3%). -2.5% must NOT halt, -3.5% must halt.
+        mock_d.equity = 975.0
+        mock_d.wallet_balance = 975.0
+        assert ex_d.check_daily_stop()["halted"] is False
+        mock_d.equity = 965.0  # -3.5% <= -3.0%
+        mock_d.wallet_balance = 965.0
         assert ex_d.open_signal(ev) is None
-        assert any("ДНЕВНОЙ СТОП -8.0% UTC АКТИВИРОВАН" in m for m in sent)
+        assert any("ДНЕВНОЙ СТОП -3.0% UTC АКТИВИРОВАН" in m for m in sent)
 
 
 def test_variant5_adx15_rvol_100pct_slot_and_warsaw_dst_news_filter() -> None:

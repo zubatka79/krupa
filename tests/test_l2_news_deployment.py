@@ -171,7 +171,7 @@ def test_1_configs_and_macro_calendar() -> None:
         assert c["probation_sl_count"] == 2
         assert c["probation_window_days"] == 21
         assert c["probation_pause_days"] == 14
-        assert c["daily_loss_limit_pct"] == 8.0
+        assert c["daily_loss_limit_pct"] == 3.0  # 2026-12-11: 8 -> 3 (B+R3+3%)
         assert c["macro_timezone"] == "Europe/Warsaw"
         assert c["q4_idle_fill"]["short_enabled"] is True
         assert c["filters"]["disabled_keys"] == ["K3_MACD_STOCH", "T13_MACD_HIST_TURN"]
@@ -203,9 +203,12 @@ def test_1_configs_and_macro_calendar() -> None:
     assert l_map["TRXUSDT"] == "K3_MACD_STOCH_L"
     assert l_map["LTCUSDT"] == "N2_BB_SQZ_REJECT_L" and l_map["PENGUUSDT"] == "N2_BB_SQZ_REJECT_L"
     assert s_map["HBARUSDT"] == "N2_BB_SQZ_REJECT_S"
-    for sym in ("XRPUSDT", "SUIUSDT", "ETHUSDT", "APTUSDT"):
+    for sym in ("XRPUSDT", "SUIUSDT", "APTUSDT", "OPUSDT"):
         assert s_map[sym] == "N1_EMA20_RECLAIM_S", f"{sym} expected N1_EMA20_RECLAIM_S"
     assert s_map["AAVEUSDT"] == "K8_SUPERTREND_BO"  # 2026-12-11: N1 -> K8 (backtest: AAVE +$11.0k/yr vs -$1.0k)
+    # 2026-12-11 variant B: ETH N1->K8, 1000PEPE K6->K8, DOT K1->N2, OP K3(disabled)->N1
+    assert s_map["ETHUSDT"] == "K8_SUPERTREND_BO" and s_map["1000PEPEUSDT"] == "K8_SUPERTREND_BO"
+    assert s_map["DOTUSDT"] == "N2_BB_SQZ_REJECT_S"
 
     # Validate Europe/Warsaw calendar payload & exact half-open [T-60m, T+45m) boundaries on FOMC 2026-12-09 20:00 CET (19:00Z)
     assert cal["timezone"] == "Europe/Warsaw"
