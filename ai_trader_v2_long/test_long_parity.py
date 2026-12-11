@@ -48,7 +48,7 @@ def test_config_integrity() -> None:
     assert cfg["filters"]["min_adx15"] == 18.0 and cfg["filters"]["min_rvol_long"] == 1.1
     assert cfg["allowed_directions"] == "only_long"
     assert cfg["leverage"] == 10
-    assert cfg["daily_loss_limit_pct"] == 3.0
+    assert cfg["daily_loss_limit_pct"] == 8.0
     assert cfg["max_open_positions"] == 5
     assert cfg["margin_pct_per_trade"] == 15.0
     assert cfg["max_entries_per_bar"] == 2

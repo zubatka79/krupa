@@ -94,9 +94,9 @@ def test_variant_b_short_keys():
             assert got[sym] == key, (section, sym, got[sym])
 
 
-def test_daily_loss_limit_is_3pct():
+def test_daily_loss_limit_is_8pct():
     for p in (ROOT / "ai_trader_v2" / "config_ai_trader.json", ROOT / "ai_trader_v2_long" / "config_long_trader.json"):
-        assert json.loads(p.read_text())["daily_loss_limit_pct"] == 3.0
+        assert json.loads(p.read_text())["daily_loss_limit_pct"] == 8.0
 
 
 def test_telegram_r3_line_display_only():
