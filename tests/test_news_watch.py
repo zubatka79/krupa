@@ -1,4 +1,5 @@
-"""News watch: sources, rating, owner-approved freezes, Telegram flow, fail-open. Network and model are mocked."""
+"""News watch: RSS + Bybit sources, coin matching, rating, auto-freeze, Telegram flow, fail-open (network/model mocked)."""
+import email.utils
 import json
 import tempfile
 import time
@@ -11,135 +12,170 @@ from ai_trader_v2.journal import VikaJournal
 NOW = int(time.time() * 1000)
 
 
+def _rfc(minutes_ago):
+    return email.utils.formatdate((NOW - minutes_ago * 60000) / 1000, usegmt=True)
+
+
+def _rss(items):
+    body = "".join(
+        f"<item><title>{t}</title><link>https://n/{i}</link><guid>g{i}</guid><pubDate>{_rfc(m)}</pubDate></item>"
+        for i, (t, m) in enumerate(items)
+    )
+    return f'<?xml version="1.0"?><rss version="2.0"><channel><title>x</title>{body}</channel></rss>'.encode()
+
+
 class _Resp:
-    def __init__(self, payload, status=200):
-        self._p, self.status_code, self.text = payload, status, json.dumps(payload)
+    def __init__(self, payload=None, status=200, content=b""):
+        self._p, self.status_code, self.content = payload, status, content
+        self.text = content.decode() if content else json.dumps(payload)
 
     def json(self):
         return self._p
 
 
 class _Sess:
-    """Routes GET/POST by URL; records calls."""
-
-    def __init__(self, cp_posts=None, bybit=None, ratings=None, cp_status=200, an_status=200):
-        self.cp_posts, self.bybit, self.ratings = cp_posts or [], bybit or [], ratings or []
-        self.cp_status, self.an_status = cp_status, an_status
+    def __init__(self, rss=None, bybit=None, ratings=None, rss_status=200, an_status=200):
+        self.rss = rss or []
+        self.bybit, self.ratings = bybit or [], ratings or []
+        self.rss_status, self.an_status = rss_status, an_status
         self.posts, self.gets = [], []
 
     def get(self, url, params=None, timeout=None, headers=None):
-        self.gets.append((url, params))
-        if "cryptopanic" in url:
-            return _Resp({"results": self.cp_posts}, self.cp_status)
-        return _Resp({"result": {"list": self.bybit}})
+        self.gets.append(url)
+        if "bybit" in url:
+            return _Resp({"result": {"list": self.bybit}})
+        if "cointelegraph" in url:  # one outlet carries the test items, others are empty
+            return _Resp(status=self.rss_status, content=_rss(self.rss))
+        return _Resp(status=self.rss_status, content=_rss([]))
 
     def post(self, url, headers=None, json=None, timeout=None):
         self.posts.append(json)
-        txt = __import__("json").dumps(self.ratings)
-        return _Resp({"content": [{"type": "text", "text": txt}]}, self.an_status)
+        return _Resp({"content": [{"type": "text", "text": __import__("json").dumps(self.ratings)}]}, self.an_status)
 
 
-def _cp(pid, title, code, minutes_ago=10):
-    ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime((NOW - minutes_ago * 60000) / 1000))
-    return {"id": pid, "title": title, "published_at": ts, "currencies": [{"code": code}],
-            "source": {"title": "TheBlock"}, "url": f"https://x/{pid}"}
-
-
-def _watch(tmp, sess, monkeypatch, warm=True, cp_key="KEY1234567890"):
+def _watch(tmp, sess, monkeypatch, warm=True):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     j = VikaJournal(Path(tmp) / "n.db")
-    if cp_key:
-        j.set_kv(NW.KV_CP_KEY, cp_key)
     if warm:
         j.set_kv(NW.KV_WARM, "1")
     sent = []
     w = NW.NewsWatch(NW.NewsConfig(), j, lambda t, kb: sent.append((t, kb)),
-                     long_syms=["ENAUSDT", "ETHUSDT"], short_syms=["ETHUSDT", "1000PEPEUSDT"], session=sess)
+                     long_syms=["ENAUSDT", "ETHUSDT"], short_syms=["ETHUSDT", "1000PEPEUSDT", "OPUSDT"], session=sess)
     return w, j, sent
 
 
-def test_symbol_codes():
+def test_symbol_codes_and_matching():
     assert NW.symbol_code("1000PEPEUSDT") == "PEPE" and NW.symbol_code("PUMPFUNUSDT") == "PUMP"
-    assert NW.symbol_code("ENAUSDT") == "ENA"
+    m = NW.coin_matchers(["ENA", "ETH", "OP", "PEPE", "BNB"])
+    assert NW.match_codes("Tether makes strategic investment in Ethena", m) == ["ENA"]
+    assert NW.match_codes("Ethereum ETF inflows hit record", m) == ["ETH"]
+    assert NW.match_codes("ETH breaks $4k", m) == ["ETH"]
+    assert NW.match_codes("Binance lists new token", m) == []  # 'Binance' alone is not BNB
+    assert NW.match_codes("Top 5 ops tools; PEPECOIN clone", m) == []  # no partial words
+    assert NW.match_codes("$PEPE whales accumulate", m) == ["PEPE"]  # cashtags count
+    assert NW.match_codes("Delisting of 1000PEPEUSDT and OPUSDT", m) == ["OP", "PEPE"]
+    assert "OP" in NW.match_codes("Optimism announces OP Mainnet upgrade", m)
 
 
-def test_strong_bullish_news_proposes_no_short_freeze(monkeypatch):
-    sess = _Sess(cp_posts=[_cp(1, "Tether makes strategic investment in Ethereum foundation", "ETH")],
+def test_strong_bullish_news_freezes_shorts_for_2h_and_asks(monkeypatch):
+    sess = _Sess(rss=[("Tether makes strategic investment in Ethereum Foundation", 10)],
                  ratings=[{"i": 0, "coin": "ETH", "direction": "bullish", "strength": "strong", "summary_ru": "Крупная инвестиция"}])
     with tempfile.TemporaryDirectory() as tmp:
         w, j, sent = _watch(tmp, sess, monkeypatch)
         assert w.poll_once(NOW) == 1
         text, kb = sent[0]
-        assert "ETH" in text and "ШОРТОВ" in text
+        assert "ETH" in text and "ШОРТОВ" in text and "Уже заморожено на 2ч" in text and "Cointelegraph" in text
         cbs = [b["callback_data"] for b in kb["inline_keyboard"][0]]
         assert cbs == ["nf:ETHUSDT:SHORT:24", "nf:ETHUSDT:SHORT:72", "nf_un:ETHUSDT:SHORT"]
-        # immediate 2h auto-freeze until the owner decides; expires by itself
-        assert NW.is_frozen(j, "ETHUSDT", "SHORT", NOW) and "Уже заморожено на 2ч" in text
+        assert NW.is_frozen(j, "ETHUSDT", "SHORT", NOW)
         assert not NW.is_frozen(j, "ETHUSDT", "SHORT", NOW + 2 * 3_600_000 + 1)
-        # same news is not rated / proposed twice
-        assert w.poll_once(NOW) == 0 and len(sess.posts) == 1
+        assert w.poll_once(NOW) == 0 and len(sess.posts) == 1  # same story is not rated twice
+        assert len(sess.gets) == 2 * (len(NW.DEFAULT_FEEDS) + 1)  # all outlets + Bybit each cycle
 
 
-def test_bullish_news_for_long_only_coin_is_ignored(monkeypatch):
-    sess = _Sess(cp_posts=[_cp(2, "Ethena partners with Tether", "ENA")],
+def test_long_only_coin_bullish_is_ignored(monkeypatch):
+    sess = _Sess(rss=[("Ethena partners with Tether", 5)],
                  ratings=[{"i": 0, "coin": "ENA", "direction": "bullish", "strength": "strong"}])
     with tempfile.TemporaryDirectory() as tmp:
         w, j, sent = _watch(tmp, sess, monkeypatch)
-        assert w.poll_once(NOW) == 0 and sent == []  # ENA is not traded short: nothing to protect
+        assert w.poll_once(NOW) == 0 and sent == []
 
 
-def test_weak_news_is_not_proposed(monkeypatch):
-    sess = _Sess(cp_posts=[_cp(3, "PEPE price prediction", "PEPE")],
+def test_weak_old_and_foreign_news(monkeypatch):
+    sess = _Sess(rss=[("PEPE price prediction", 5), ("Old Ethereum news", 600), ("Bitcoin hits ATH", 5)],
                  ratings=[{"i": 0, "coin": "PEPE", "direction": "bullish", "strength": "weak"}])
     with tempfile.TemporaryDirectory() as tmp:
         w, j, sent = _watch(tmp, sess, monkeypatch)
         assert w.poll_once(NOW) == 0 and sent == []
+        lines = sess.posts[0]["messages"][0]["content"]
+        assert "PEPE price prediction" in lines and "Old Ethereum" not in lines and "Bitcoin" not in lines
 
 
-def test_first_run_only_remembers_existing_news(monkeypatch):
-    sess = _Sess(cp_posts=[_cp(4, "Old big news", "ETH")],
-                 ratings=[{"i": 0, "coin": "ETH", "direction": "bullish", "strength": "strong"}])
+def test_first_run_only_remembers(monkeypatch):
+    sess = _Sess(rss=[("Ethereum hack drains bridge", 5)],
+                 ratings=[{"i": 0, "coin": "ETH", "direction": "bearish", "strength": "strong"}])
     with tempfile.TemporaryDirectory() as tmp:
         w, j, sent = _watch(tmp, sess, monkeypatch, warm=False)
         assert w.poll_once(NOW) == 0 and sess.posts == []
-        assert w.poll_once(NOW) == 0  # already seen
-
-
-def test_old_and_foreign_news_filtered(monkeypatch):
-    sess = _Sess(cp_posts=[_cp(5, "Old ETH news", "ETH", minutes_ago=600), _cp(6, "BTC news", "BTC")])
-    with tempfile.TemporaryDirectory() as tmp:
-        w, j, sent = _watch(tmp, sess, monkeypatch)
-        assert w.poll_once(NOW) == 0 and sess.posts == []
-
-
-def test_fail_open_on_source_and_model_errors(monkeypatch):
-    with tempfile.TemporaryDirectory() as tmp:
-        w, j, sent = _watch(tmp, _Sess(cp_status=500), monkeypatch)
         assert w.poll_once(NOW) == 0
-        sess = _Sess(cp_posts=[_cp(7, "ETH hack", "ETH")], an_status=500)
+
+
+def test_fail_open_and_retry_after_model_error(monkeypatch):
+    with tempfile.TemporaryDirectory() as tmp:
+        w, j, sent = _watch(tmp, _Sess(rss_status=500), monkeypatch)
+        assert w.poll_once(NOW) == 0 and w.sources_ok == 1  # only Bybit answered
+        sess = _Sess(rss=[("Ethereum exploit drains $200M", 3)], an_status=500)
         w.session = sess
-        assert w.poll_once(NOW) == 0 and sent == []
-        assert "ошибка оценки" in w.last_status
-        # not marked as seen: retried once the model works again
+        assert w.poll_once(NOW) == 0 and "ошибка оценки" in w.last_status
         sess.an_status, sess.ratings = 200, [{"i": 0, "coin": "ETH", "direction": "bearish", "strength": "strong"}]
         assert w.poll_once(NOW) == 1 and "ЛОНГОВ" in sent[0][0]
+        assert NW.is_frozen(j, "ETHUSDT", "LONG", NOW)
 
 
-def test_daily_call_cap(monkeypatch):
-    sess = _Sess(cp_posts=[_cp(8, "ETH news", "ETH")], ratings=[])
+def test_broken_xml_does_not_break_cycle(monkeypatch):
+    class Bad(_Sess):
+        def get(self, url, params=None, timeout=None, headers=None):
+            if "decrypt" in url:
+                return _Resp(content=b"<rss><channel><item><title>broken")
+            return super().get(url, params, timeout, headers)
+
+    sess = Bad(rss=[("Aave governance approves fee switch", 4)], ratings=[])
+    with tempfile.TemporaryDirectory() as tmp:
+        w, j, sent = _watch(tmp, sess, monkeypatch)
+        w.code_to_syms.setdefault("AAVE", ["AAVEUSDT"])
+        w.matchers = NW.coin_matchers(sorted(w.code_to_syms))
+        assert w.poll_once(NOW) == 0 and len(sess.posts) == 1
+
+
+def test_daily_call_cap_and_no_model_key(monkeypatch):
+    sess = _Sess(rss=[("Ethereum news", 5)])
     with tempfile.TemporaryDirectory() as tmp:
         w, j, sent = _watch(tmp, sess, monkeypatch)
         w.cfg = NW.NewsConfig(max_llm_calls_per_day=0)
         assert w.poll_once(NOW) == 0 and sess.posts == [] and "лимит" in w.last_status
-
-
-def test_no_cryptopanic_key_uses_bybit_announcements_only(monkeypatch):
-    sess = _Sess(bybit=[{"title": "Delisting of 1000PEPEUSDT perpetual", "description": "", "publishTime": NOW, "url": "u"}],
-                 ratings=[{"i": 0, "coin": "PEPE", "direction": "bearish", "strength": "strong"}])
     with tempfile.TemporaryDirectory() as tmp:
-        w, j, sent = _watch(tmp, sess, monkeypatch, cp_key="")
-        assert w.poll_once(NOW) == 0  # PEPE is short-only here: bearish news has no LONG to protect
-        assert all("cryptopanic" not in u for u, _ in sess.gets)
+        w, j, sent = _watch(tmp, _Sess(rss=[("Ethereum news 2", 5)]), monkeypatch)
+        monkeypatch.delenv("ANTHROPIC_API_KEY")
+        assert w.poll_once(NOW) == 0 and "ANTHROPIC_API_KEY" in w.last_status
+
+
+def test_bybit_delisting_matches_by_ticker(monkeypatch):
+    sess = _Sess(bybit=[{"title": "Delisting of OPUSDT perpetual contract", "description": "", "publishTime": NOW, "url": "u"}],
+                 ratings=[{"i": 0, "coin": "OP", "direction": "bearish", "strength": "strong"}])
+    with tempfile.TemporaryDirectory() as tmp:
+        w, j, sent = _watch(tmp, sess, monkeypatch)
+        assert w.poll_once(NOW) == 0  # OP is short-only: bearish news has no LONG to protect
+        assert "OPUSDT" in sess.posts[0]["messages"][0]["content"]
+
+
+def test_no_auto_freeze_when_disabled(monkeypatch):
+    sess = _Sess(rss=[("Ethereum Foundation sells 100k ETH", 3)],
+                 ratings=[{"i": 0, "coin": "ETH", "direction": "bullish", "strength": "strong"}])
+    with tempfile.TemporaryDirectory() as tmp:
+        w, j, sent = _watch(tmp, sess, monkeypatch)
+        w.cfg = NW.NewsConfig(auto_freeze_hours=0)
+        assert w.poll_once(NOW) == 1 and not NW.is_frozen(j, "ETHUSDT", "SHORT", NOW)
+        assert [b["callback_data"] for b in sent[0][1]["inline_keyboard"][0]][-1] == "nf_no"
 
 
 def test_freeze_helpers():
@@ -147,66 +183,26 @@ def test_freeze_helpers():
         j = VikaJournal(Path(tmp) / "f.db")
         NW.set_freeze(j, "ETHUSDT", "SHORT", NOW + 3_600_000)
         assert NW.is_frozen(j, "ETHUSDT", "SHORT", NOW) and not NW.is_frozen(j, "ETHUSDT", "LONG", NOW)
-        assert not NW.is_frozen(j, "ETHUSDT", "SHORT", NOW + 3_700_000)  # expires by itself
+        assert not NW.is_frozen(j, "ETHUSDT", "SHORT", NOW + 3_700_000)
         assert NW.active_freezes(j, {"SHORT": ["ETHUSDT"], "LONG": ["ETHUSDT"]}, NOW) == [("ETHUSDT", "SHORT", NOW + 3_600_000)]
         NW.clear_freeze(j, "ETHUSDT", "SHORT")
         assert not NW.is_frozen(j, "ETHUSDT", "SHORT", NOW)
 
 
-def test_telegram_freeze_buttons_and_newskey(monkeypatch):
+def test_telegram_freeze_buttons(monkeypatch):
     from ai_trader_v2.telegram_ui import VikaTelegramUI
 
     with tempfile.TemporaryDirectory() as tmp:
-        w, j, _ = _watch(tmp, _Sess(cp_posts=[_cp(9, "x", "ETH")]), monkeypatch, cp_key="")
-        out, deleted = [], []
-        ui = SimpleNamespace(journal=j, news=w, send_message=lambda t, **k: out.append(t),
-                             _answer_callback=lambda *a, **k: None, delete_message=lambda c, m: deleted.append(m))
+        w, j, _ = _watch(tmp, _Sess(), monkeypatch)
+        out = []
+        ui = SimpleNamespace(journal=j, news=w, send_message=lambda t, **k: out.append(t), _answer_callback=lambda *a, **k: None)
         ui.edit_message_reply_markup_safe = lambda c, m, t: out.append(t)
         cq = {"id": "1"}
         VikaTelegramUI._handle_news_callback(ui, "nf:ETHUSDT:SHORT:72", cq, "1", 5)
         assert NW.is_frozen(j, "ETHUSDT", "SHORT") and "без шортов 72ч" in out[-1]
         VikaTelegramUI._handle_news_callback(ui, "nf_un:ETHUSDT:SHORT", cq, "1", 0)
         assert not NW.is_frozen(j, "ETHUSDT", "SHORT")
-        VikaTelegramUI._handle_news_callback(ui, "nf:BTCUSDT:SHORT:24", cq, "1", 5)  # not in pool: ignored
+        VikaTelegramUI._handle_news_callback(ui, "nf:BTCUSDT:SHORT:24", cq, "1", 5)
         assert not NW.is_frozen(j, "BTCUSDT", "SHORT")
-        # /newskey: message deleted, key tested and stored, never echoed in full
-        VikaTelegramUI._handle_newskey(ui, "/newskey ABCDEFGHIJKLMNOP123", "1", 77)
-        assert deleted == [77] and j.get_kv(NW.KV_CP_KEY) == "ABCDEFGHIJKLMNOP123"
-        assert "ABCDEFGHIJKLMNOP123" not in out[-1] and "сохранён" in out[-1]
-        VikaTelegramUI._handle_newskey(ui, "/newskey off", "1", 78)
-        assert j.get_kv(NW.KV_CP_KEY) == ""
-        VikaTelegramUI._handle_newskey(ui, "/newskey <script>", "1", 79)
-        assert "не ключ" in out[-1]
-        w.session = _Sess(cp_status=401)
-        VikaTelegramUI._handle_newskey(ui, "/newskey BADKEY12345678", "1", 80)
-        assert j.get_kv(NW.KV_CP_KEY) == "" and "не прошёл проверку" in out[-1]
-
-
-def test_no_auto_freeze_when_disabled(monkeypatch):
-    sess = _Sess(cp_posts=[_cp(11, "ETH exploit", "ETH")],
-                 ratings=[{"i": 0, "coin": "ETH", "direction": "bullish", "strength": "strong"}])
-    with tempfile.TemporaryDirectory() as tmp:
-        w, j, sent = _watch(tmp, sess, monkeypatch)
-        w.cfg = NW.NewsConfig(auto_freeze_hours=0)
-        assert w.poll_once(NOW) == 1
-        assert not NW.is_frozen(j, "ETHUSDT", "SHORT", NOW)
-        assert [b["callback_data"] for b in sent[0][1]["inline_keyboard"][0]][-1] == "nf_no"
-
-
-def test_anthropic_key_from_db_and_aikey(monkeypatch):
-    from ai_trader_v2.telegram_ui import VikaTelegramUI
-
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    with tempfile.TemporaryDirectory() as tmp:
-        j = VikaJournal(Path(tmp) / "a.db")
-        w = NW.NewsWatch(NW.NewsConfig(), j, lambda t, kb: None, ["ETHUSDT"], ["ETHUSDT"], session=_Sess())
-        assert w.anthropic_key() == ""
-        out, deleted = [], []
-        ui = SimpleNamespace(journal=j, news=w, send_message=lambda t, **k: out.append(t), delete_message=lambda c, m: deleted.append(m))
-        key = "sk-ant-api03-" + "A" * 40
-        VikaTelegramUI._handle_aikey(ui, "/aikey " + key, "1", 9)
-        assert deleted == [9] and w.anthropic_key() == key and key not in out[-1]
-        VikaTelegramUI._handle_aikey(ui, "/aikey hello", "1", 10)
-        assert "не ключ Anthropic" in out[-1] and w.anthropic_key() == key
-        VikaTelegramUI._handle_aikey(ui, "/aikey off", "1", 11)
-        assert w.anthropic_key() == ""
+        lines = VikaTelegramUI._news_lines(SimpleNamespace(news=w, _news_freezes=lambda: []))
+        assert lines == ["📰 Новости: вкл"]

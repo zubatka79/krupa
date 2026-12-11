@@ -1,17 +1,18 @@
-"""News watch: strong coin-specific news -> Telegram proposal -> owner-approved temporary entry freeze.
+"""News watch: strong coin-specific news -> temporary entry freeze + Telegram decision.
 
 Flow (never opens trades, never closes trades):
-  1. Fetch fresh headlines: CryptoPanic API (key from Telegram /newskey or env CRYPTOPANIC_API_KEY)
-     and Bybit public announcements (no key).
+  1. Fetch fresh headlines from free RSS feeds of major crypto outlets (no keys) and Bybit public
+     announcements (no key).
   2. Keep only headlines about our pool coins that were not seen before.
   3. A cheap Claude model rates each headline: direction (bullish/bearish/neutral) and strength.
   4. For STRONG news the owner gets a Telegram message with buttons:
        bullish -> "do not SHORT <coin> 24h / 72h", bearish -> "do not LONG <coin> 24h / 72h", or "No".
-  5. Only after the owner presses a freeze button is the (coin, side) frozen until expiry.
-Fail-open everywhere: no key / network error / model error -> nothing is frozen, trading continues.
+  5. The risky side is frozen for auto_freeze_hours at once; the owner extends it or removes it.
+Fail-open everywhere: network error / model error / missing ANTHROPIC_API_KEY -> nothing new is frozen.
 """
 from __future__ import annotations
 
+import email.utils
 import json
 import logging
 import os
@@ -21,12 +22,12 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+import xml.etree.ElementTree as ET
+
 import requests
 
 logger = logging.getLogger("vika.news")
 
-KV_CP_KEY = "cryptopanic_api_key"
-KV_AN_KEY = "anthropic_api_key"
 KV_SEEN = "news_seen_ids"
 KV_WARM = "news_warm_started"
 FREEZE_PREFIX = "news_freeze_"
@@ -35,10 +36,27 @@ ALERT_PREFIX = "news_alerted_"
 # Bybit symbol -> ticker used by news sources
 SYMBOL_CODE_OVERRIDES = {"1000PEPEUSDT": "PEPE", "PUMPFUNUSDT": "PUMP"}
 
-CP_URLS = (
-    "https://cryptopanic.com/api/developer/v2/posts/",
-    "https://cryptopanic.com/api/v1/posts/",
+DEFAULT_FEEDS = (
+    ("Cointelegraph", "https://cointelegraph.com/rss"),
+    ("CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
+    ("The Block", "https://www.theblock.co/rss.xml"),
+    ("Decrypt", "https://decrypt.co/feed"),
+    ("CryptoSlate", "https://cryptoslate.com/feed/"),
+    ("BeInCrypto", "https://beincrypto.com/feed/"),
 )
+MAX_FEED_BYTES = 2_000_000
+
+# Headline keywords per ticker. Tickers are matched case-sensitively (as written in headlines);
+# project names case-insensitively. Generic words are avoided (no "Binance" for BNB, etc.).
+COIN_NAMES: Dict[str, Tuple[str, ...]] = {
+    "ENA": ("Ethena", "USDe"), "ETH": ("Ethereum", "Ether"), "PEPE": ("Pepe",), "DOT": ("Polkadot",),
+    "OP": ("Optimism", "OP Mainnet"), "HBAR": ("Hedera",), "XLM": ("Stellar",), "XRP": ("Ripple",),
+    "SOL": ("Solana",), "ADA": ("Cardano",), "PENGU": ("Pudgy Penguins",), "SUI": ("Sui",),
+    "WLD": ("Worldcoin", "World Network"), "DOGE": ("Dogecoin",), "APT": ("Aptos",), "BNB": ("BNB Chain",),
+    "AAVE": ("Aave",), "LTC": ("Litecoin",), "FIL": ("Filecoin",), "ARB": ("Arbitrum",), "XMR": ("Monero",),
+    "MNT": ("Mantle",), "TRX": ("Tron",), "PUMP": ("Pump.fun", "Pumpfun"), "TAO": ("Bittensor",),
+    "NEAR": ("NEAR Protocol",), "UNI": ("Uniswap",), "LINK": ("Chainlink",), "AVAX": ("Avalanche",),
+}
 BYBIT_ANN_URL = "https://api.bybit.com/v5/announcements/index"
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 
@@ -54,6 +72,7 @@ class NewsConfig:
     realert_hours: float = 6.0
     freeze_hours: Tuple[int, ...] = (24, 72)
     use_bybit_announcements: bool = True
+    feeds: Tuple[Tuple[str, str], ...] = DEFAULT_FEEDS
     poll_minutes: float = 5.0
     auto_freeze_hours: float = 2.0  # immediate temporary freeze until the owner decides (0 = off)
 
@@ -72,6 +91,7 @@ class NewsConfig:
             realert_hours=float(c.get("realert_hours", d.realert_hours)),
             freeze_hours=tuple(int(x) for x in fh),
             use_bybit_announcements=bool(c.get("use_bybit_announcements", d.use_bybit_announcements)),
+            feeds=tuple((str(f[0]), str(f[1])) for f in (c.get("feeds") or d.feeds)),
             poll_minutes=float(c.get("poll_minutes", d.poll_minutes)),
             auto_freeze_hours=float(c.get("auto_freeze_hours", d.auto_freeze_hours)),
         )
@@ -126,50 +146,71 @@ def _parse_iso_ms(s: Any) -> int:
         return 0
 
 
-def fetch_cryptopanic(api_key: str, codes: Sequence[str], session: Any = None, timeout: float = 12.0) -> List[Dict[str, Any]]:
-    """Return [{id, title, ts_ms, codes:[..], source, url}] from CryptoPanic (tries v2 developer API, then v1)."""
+def coin_matchers(codes: Sequence[str]) -> Dict[str, List[re.Pattern]]:
+    out: Dict[str, List[re.Pattern]] = {}
+    for c in codes:
+        pats = [
+            re.compile(rf"(?<![A-Za-z0-9]){re.escape(c)}(?![A-Za-z0-9])"),  # ETH, $ETH
+            re.compile(rf"(?<![A-Za-z0-9])(?:1000)?{re.escape(c)}USDT?(?![A-Za-z0-9])"),  # OPUSDT, 1000PEPEUSDT
+        ]
+        pats += [re.compile(rf"(?<![A-Za-z0-9]){re.escape(n)}(?![A-Za-z0-9])", re.I) for n in COIN_NAMES.get(c, ())]
+        out[c] = pats
+    return out
+
+
+def match_codes(text: str, matchers: Dict[str, List[re.Pattern]]) -> List[str]:
+    return [c for c, pats in matchers.items() if any(p.search(text) for p in pats)]
+
+
+def _feed_ts(txt: str) -> int:
+    t = (txt or "").strip()
+    if not t:
+        return 0
+    try:
+        return int(email.utils.parsedate_to_datetime(t).timestamp() * 1000)  # RSS pubDate
+    except Exception:
+        return _parse_iso_ms(t)  # Atom updated/published
+
+
+def fetch_rss(name: str, url: str, matchers: Dict[str, List[re.Pattern]], session: Any = None, timeout: float = 12.0) -> List[Dict[str, Any]]:
+    """Parse an RSS 2.0 / Atom feed; keep items whose title mentions our coins."""
     sess = session or requests
-    params = {"auth_token": api_key, "currencies": ",".join(codes), "public": "true", "kind": "news"}
-    last_err: Optional[str] = None
-    for url in CP_URLS:
-        try:
-            r = sess.get(url, params=params, timeout=timeout)
-            if getattr(r, "status_code", 200) != 200:
-                last_err = f"HTTP {r.status_code} on {url}"
-                continue
-            data = r.json()
-            rows = data.get("results") or []
-            out = []
-            for p in rows:
-                cur = p.get("currencies") or p.get("instruments") or []
-                cds = [str(c.get("code", "")).upper() for c in cur if isinstance(c, dict) and c.get("code")]
-                src = p.get("source") or {}
-                out.append({
-                    "id": f"cp:{p.get('id') or p.get('slug') or p.get('title')}",
-                    "title": str(p.get("title") or "").strip(),
-                    "ts_ms": _parse_iso_ms(p.get("published_at") or p.get("created_at")),
-                    "codes": cds,
-                    "source": str(src.get("title") or src.get("domain") or "CryptoPanic"),
-                    "url": str(p.get("url") or p.get("original_url") or ""),
-                })
-            return out
-        except Exception as exc:
-            last_err = f"{type(exc).__name__}: {exc}"
-    raise RuntimeError(f"CryptoPanic unavailable: {last_err}")
+    r = sess.get(url, timeout=timeout, headers={"User-Agent": "Mozilla/5.0 (VikaHybrid news watch)"})
+    if getattr(r, "status_code", 200) != 200:
+        raise RuntimeError(f"HTTP {r.status_code}")
+    raw = r.content if isinstance(getattr(r, "content", None), (bytes, bytearray)) else str(r.text).encode()
+    root = ET.fromstring(raw[:MAX_FEED_BYTES])
+    out: List[Dict[str, Any]] = []
+    atom = "{http://www.w3.org/2005/Atom}"
+    items = root.findall(".//item") or root.findall(f".//{atom}entry")
+    for it in items[:60]:
+        title = (it.findtext("title") or it.findtext(f"{atom}title") or "").strip()
+        if not title:
+            continue
+        link = (it.findtext("link") or "").strip()
+        if not link:
+            le = it.find(f"{atom}link")
+            link = le.get("href", "") if le is not None else ""
+        ts = _feed_ts(it.findtext("pubDate") or it.findtext(f"{atom}published") or it.findtext(f"{atom}updated") or "")
+        cds = match_codes(title, matchers)
+        if not cds:
+            continue
+        guid = (it.findtext("guid") or link or title).strip()
+        out.append({"id": f"rss:{name}:{guid}", "title": title, "ts_ms": ts, "codes": cds, "source": name, "url": link})
+    return out
 
 
-def fetch_bybit_announcements(codes: Sequence[str], session: Any = None, timeout: float = 12.0) -> List[Dict[str, Any]]:
-    """Bybit public announcements (listings/delistings/contract changes) mentioning our tickers."""
+def fetch_bybit_announcements(matchers: Dict[str, List[re.Pattern]], session: Any = None, timeout: float = 12.0) -> List[Dict[str, Any]]:
+    """Bybit public announcements (listings/delistings/contract changes) mentioning our coins."""
     sess = session or requests
     r = sess.get(BYBIT_ANN_URL, params={"locale": "en-US", "limit": 30}, timeout=timeout)
     data = r.json()
     rows = ((data.get("result") or {}).get("list")) or []
-    pats = {c: re.compile(rf"(?<![A-Z0-9]){re.escape(c)}(?![A-Z0-9])") for c in codes}
     out = []
     for a in rows:
         title = str(a.get("title") or "").strip()
-        text = f"{title} {a.get('description') or ''}".upper()
-        cds = [c for c, rx in pats.items() if rx.search(text)]
+        text = f"{title} {a.get('description') or ''}"
+        cds = match_codes(text, matchers)
         if not cds:
             continue
         ts = int(a.get("publishTime") or a.get("dateTimestamp") or 0)
@@ -249,46 +290,14 @@ class NewsWatch:
         for s in all_syms:
             self.code_to_syms.setdefault(symbol_code(s), []).append(s)
         self.codes = sorted(self.code_to_syms)
+        self.matchers = coin_matchers(self.codes)
         self.last_status = "ещё не запускался"
+        self.sources_ok = 0
 
-    # keys
-    def cryptopanic_key(self) -> str:
-        try:
-            k = str(self.journal.get_kv(KV_CP_KEY, "") or "").strip()
-        except Exception:
-            k = ""
-        return k or os.getenv("CRYPTOPANIC_API_KEY", "").strip()
-
-    def anthropic_key(self) -> str:
-        try:
-            k = str(self.journal.get_kv(KV_AN_KEY, "") or "").strip()
-        except Exception:
-            k = ""
-        k = k or os.getenv("ANTHROPIC_API_KEY", "").strip()
+    @staticmethod
+    def anthropic_key() -> str:
+        k = os.getenv("ANTHROPIC_API_KEY", "").strip()
         return "" if (not k or "your_anthropic" in k.lower()) else k
-
-    def test_anthropic_key(self, key: str) -> Tuple[bool, str]:
-        """Free check: list models (no tokens are billed)."""
-        try:
-            sess = self.session or requests
-            r = sess.get(
-                "https://api.anthropic.com/v1/models",
-                params={"limit": 1},
-                headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
-                timeout=15,
-            )
-            if getattr(r, "status_code", 200) != 200:
-                return False, f"HTTP {r.status_code}"
-            return True, "ключ принят"
-        except Exception as exc:
-            return False, str(exc)[:200]
-
-    def test_cryptopanic_key(self, key: str) -> Tuple[bool, str]:
-        try:
-            rows = fetch_cryptopanic(key, self.codes[:5], session=self.session)
-            return True, f"ответ получен ({len(rows)} новостей)"
-        except Exception as exc:
-            return False, str(exc)[:200]
 
     # seen ids
     def _load_seen(self) -> List[str]:
@@ -315,25 +324,29 @@ class NewsWatch:
         if not self.cfg.enabled:
             self.last_status = "выключено в конфиге"
             return 0
-        cp_key = self.cryptopanic_key()
         items: List[Dict[str, Any]] = []
         errs: List[str] = []
-        if cp_key:
+        for name, url in self.cfg.feeds:
             try:
-                items += fetch_cryptopanic(cp_key, self.codes, session=self.session)
+                items += fetch_rss(name, url, self.matchers, session=self.session)
             except Exception as exc:
-                errs.append(f"CryptoPanic: {exc}")
+                errs.append(f"{name}: {str(exc)[:120]}")
         if self.cfg.use_bybit_announcements:
             try:
-                items += fetch_bybit_announcements(self.codes, session=self.session)
+                items += fetch_bybit_announcements(self.matchers, session=self.session)
             except Exception as exc:
-                errs.append(f"Bybit: {exc}")
+                errs.append(f"Bybit: {str(exc)[:120]}")
+        self.sources_ok = (len(self.cfg.feeds) + (1 if self.cfg.use_bybit_announcements else 0)) - len(errs)
         for e in errs:
             logger.warning("News source error (no trading impact): %s", e)
 
         lookback = now - int(self.cfg.lookback_hours * 3_600_000)
         seen = self._load_seen()
         seen_set = set(seen)
+        uniq: Dict[str, Dict[str, Any]] = {}
+        for it in items:
+            uniq.setdefault(it["id"], it)
+        items = list(uniq.values())
         fresh = [
             it for it in items
             if it["id"] not in seen_set and it["title"] and (it["ts_ms"] == 0 or it["ts_ms"] >= lookback)
@@ -343,15 +356,15 @@ class NewsWatch:
         if self.journal.get_kv(KV_WARM, "0") != "1":
             self._save_seen(seen + [it["id"] for it in fresh])
             self.journal.set_kv(KV_WARM, "1")
-            self.last_status = f"старт: запомнено {len(fresh)} текущих новостей" + ("" if cp_key else " (нет ключа CryptoPanic — только анонсы Bybit)")
+            self.last_status = f"старт: запомнено {len(fresh)} текущих новостей"
             return 0
         if not fresh:
-            self.last_status = "новых новостей по нашим монетам нет" + ("" if cp_key else " (нет ключа CryptoPanic)")
+            self.last_status = "новых новостей по нашим монетам нет"
             return 0
         an_key = self.anthropic_key()
         if not an_key:
             self._save_seen(seen)
-            self.last_status = "нет ключа Anthropic — новости не оцениваются (/aikey)"
+            self.last_status = "нет ANTHROPIC_API_KEY — новости не оцениваются"
             return 0
         sent = 0
         batch = fresh[: self.cfg.max_headlines_per_call]  # the rest stays unseen and is rated next cycle

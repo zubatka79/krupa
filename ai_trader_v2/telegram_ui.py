@@ -18,7 +18,6 @@ import logging
 import os
 import queue
 import threading
-import re
 import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -265,20 +264,6 @@ class VikaTelegramUI:
                 logger.warning("Telegram outgoing worker error: %s", exc)
             time.sleep(TG_MIN_SEND_INTERVAL_SEC)
 
-    def delete_message(self, chat_id: str, message_id: int) -> bool:
-        if not self.enabled or not message_id:
-            return False
-        try:
-            with self._send_lock:
-                r = self._send_session.post(
-                    f"{self.api_base}/deleteMessage",
-                    json={"chat_id": str(chat_id), "message_id": int(message_id)},
-                    timeout=10,
-                )
-            return bool(r.json().get("ok"))
-        except Exception:
-            return False
-
     def _answer_callback(self, callback_id: str, text: str = "") -> None:
         if not self.enabled:
             return
@@ -336,6 +321,7 @@ class VikaTelegramUI:
             "inline_keyboard": [
                 [{"text": f"💼 Депозит: {dep_mode}%", "callback_data": "toggle_deposit_pct"}],
                 [{"text": f"⚡ Шторм слот: {storm_slot_mode}%", "callback_data": "toggle_storm_slot_pct"}],
+                [{"text": "⚙️ Настройки", "callback_data": "show_settings"}],
                 *(
                     [[{"text": "📅 Снять только дневной стоп", "callback_data": "reset_daily_prompt"}]]
                     if self.journal.is_daily_halted() else []
@@ -417,65 +403,6 @@ class VikaTelegramUI:
             pass
         self.send_message(appended, chat_id=cid)
 
-    def _handle_newskey(self, text: str, cid: str, msg_id: int) -> None:
-        from ai_trader_v2 import news_watch as NW
-        self.delete_message(cid, msg_id)  # never keep the key in the chat
-        n = getattr(self, "news", None)
-        parts = text.split(maxsplit=1)
-        arg = parts[1].strip() if len(parts) > 1 else ""
-        if not arg:
-            self.send_message(
-                "🔑 Команда: <code>/newskey ВАШ_КЛЮЧ</code> — сохранить ключ CryptoPanic, "
-                "<code>/newskey off</code> — удалить. Сообщение с ключом бот сразу удаляет.",
-                chat_id=cid,
-            )
-            return
-        if arg.lower() == "off":
-            self.journal.set_kv(NW.KV_CP_KEY, "")
-            self.send_message("🔑 Ключ CryptoPanic удалён. Остаются только анонсы Bybit.", chat_id=cid)
-            return
-        if not re.fullmatch(r"[A-Za-z0-9_\-]{10,128}", arg):
-            self.send_message("⚠️ Похоже, это не ключ CryptoPanic (ожидаются только буквы и цифры). Ничего не сохранено.", chat_id=cid)
-            return
-        ok, info = (n.test_cryptopanic_key(arg) if n is not None else (False, "модуль новостей не запущен"))
-        if not ok:
-            safe = str(info).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-            self.send_message(f"⚠️ Ключ не прошёл проверку, не сохранён: <code>{safe}</code>", chat_id=cid)
-            return
-        self.journal.set_kv(NW.KV_CP_KEY, arg)
-        masked = arg[:3] + "…" + arg[-3:]
-        self.send_message(f"🔑 Ключ CryptoPanic <code>{masked}</code> сохранён и проверен ({info}). Новости подключены.", chat_id=cid)
-
-    def _handle_aikey(self, text: str, cid: str, msg_id: int) -> None:
-        from ai_trader_v2 import news_watch as NW
-        self.delete_message(cid, msg_id)  # never keep the key in the chat
-        n = getattr(self, "news", None)
-        parts = text.split(maxsplit=1)
-        arg = parts[1].strip() if len(parts) > 1 else ""
-        if not arg:
-            have = bool(n.anthropic_key()) if n is not None else False
-            self.send_message(
-                "🔑 Команда: <code>/aikey ВАШ_КЛЮЧ</code> — ключ Anthropic для оценки новостей, "
-                "<code>/aikey off</code> — удалить сохранённый. Сообщение с ключом бот сразу удаляет.\n"
-                f"Сейчас ключ для новостей: <b>{'есть' if have else 'нет'}</b>.",
-                chat_id=cid,
-            )
-            return
-        if arg.lower() == "off":
-            self.journal.set_kv(NW.KV_AN_KEY, "")
-            self.send_message("🔑 Сохранённый ключ Anthropic удалён (если на сервере есть ключ в .env — используется он).", chat_id=cid)
-            return
-        if not re.fullmatch(r"sk-ant-[A-Za-z0-9_\-]{20,200}", arg):
-            self.send_message("⚠️ Похоже, это не ключ Anthropic (он начинается с <code>sk-ant-</code>). Ничего не сохранено.", chat_id=cid)
-            return
-        ok, info = (n.test_anthropic_key(arg) if n is not None else (False, "модуль новостей не запущен"))
-        if not ok:
-            safe = str(info).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-            self.send_message(f"⚠️ Ключ не прошёл проверку, не сохранён: <code>{safe}</code>", chat_id=cid)
-            return
-        self.journal.set_kv(NW.KV_AN_KEY, arg)
-        self.send_message(f"🔑 Ключ Anthropic <code>{arg[:10]}…{arg[-3:]}</code> сохранён и проверен. Новости будут оцениваться.", chat_id=cid)
-
     def _daily_limit_label(self) -> str:
         lim = float(self.executor.daily_loss_limit_pct)
         return f"-{lim:g}%" if lim > 0 else "выкл"
@@ -521,7 +448,36 @@ class VikaTelegramUI:
     # ------------------------------------------------------------------
     # L2_news View Formatters
     # ------------------------------------------------------------------
+    def _btc_line(self, btc: Any) -> str:
+        """One line: regime + storm with the daily ATR % vs threshold."""
+        if btc is None:
+            return "BTC: ⏳ режим ещё считается"
+        if btc.allow_short:
+            mode = "🔴 только шорты"
+        elif btc.allow_long:
+            mode = "🟢 только лонги"
+        else:
+            mode = "⚪ спим (лонги и шорты закрыты)"
+        thr = float(self.cfg.get("storm_atr1d_threshold_pct", 4.0) or 4.0)
+        if btc.in_storm:
+            storm = f"⚡ шторм (ATR <code>{btc.atr1d_pct:.2f}%</code> &gt; {thr:g}%)"
+        else:
+            storm = f"🌤 без шторма (ATR <code>{btc.atr1d_pct:.2f}%</code>, шторм при &gt; {thr:g}%)"
+        return f"BTC: <b>{mode}</b> | {storm}"
+
+    def _pauses_line(self, now_ms: int) -> List[str]:
+        parts: List[str] = []
+        for side in ("LONG", "SHORT"):
+            until = int(self.journal.get_ac_pause_until_ms(side) or 0)
+            if until > now_ms:
+                parts.append(f"AC {'лонг' if side == 'LONG' else 'шорт'} до {fmt_warsaw_ts_ms(until, '%H:%M')}")
+        probs = self.journal.get_all_active_probations(now_ms)
+        if probs:
+            parts.append("карантин: " + ", ".join(s.replace("USDT", "") for s, _ in probs))
+        return [f"🧊 Паузы: {'; '.join(parts) if parts else 'нет'}"]
+
     def format_status(self) -> str:
+        """Compact live status: only what changes. Static settings live in format_settings()."""
         try:
             ds = self.executor.check_daily_stop()
         except Exception as exc:
@@ -539,49 +495,60 @@ class VikaTelegramUI:
         paused = self.journal.is_paused()
         btc = self.get_btc_regime()
         macro_st = self.get_macro_status()
-
         daily_halted = (self.executor.daily_loss_limit_pct > 0) and bool(ds.get("halted"))
         run_state = "⏸ ПАУЗА" if paused else (f"🚨 СТОП -{self.executor.daily_loss_limit_pct:.0f}% UTC" if daily_halted else "▶️ В РАБОТЕ")
-        btc_line = btc.mode_label if btc else "⏳ BTC 4H+1D сканируется..."
+        limit_lbl = f"-{self.executor.daily_loss_limit_pct:.0f}%" if self.executor.daily_loss_limit_pct > 0 else "выкл"
         macro_line = macro_st.short_label if macro_st else "⚪ календарь не подключён"
 
-        ac_l = _fmt_until(self.journal.get_ac_pause_until_ms("LONG"), now_ms)
-        ac_s = _fmt_until(self.journal.get_ac_pause_until_ms("SHORT"), now_ms)
-        probs = self.journal.get_all_active_probations(now_ms)
-        prob_txt = ", ".join(s.replace("USDT", "") for s, _ in probs) if probs else "нет"
+        lines = [f"📊 <b>Vika Hybrid | Bybit {self.executor.mode.upper()} | {run_state}</b>"]
+        if not self.executor.margin_mode_verified:
+            safe_err = str(self.executor.margin_mode_error).replace("<", "&lt;").replace(">", "&gt;")
+            lines.append(f"🚨 <b>ОШИБКА ИЗОЛИРОВАННОЙ МАРЖИ — ВХОДЫ ЗАБЛОКИРОВАНЫ:</b> <code>{safe_err}</code>")
+        news = self._news_lines()
+        news_head = news[0] if news else ""
+        lines.extend([
+            self._btc_line(btc),
+            *( [r3s] if (r3s := self._r3_line()) else [] ),
+            f"💰 <b>${ds['current_equity']:,.2f}</b> (плав. <code>{snap['unr_open']:+,.2f}$</code>) | "
+            f"день <b>{ds['daily_pnl_usd']:+,.2f}$</b> / стоп <code>{limit_lbl}</code>",
+            f"🏆 <b>{stats['pnl_usd']:+,.2f}$</b> | {stats['trades']} сделок | WR {stats['wr']:.1f}% | стопов {stats['sl']}",
+            *( [ql] if (ql := self._quality_line()) else [] ),
+            f"🧩 Позиции: шорт <b>{snap['open_short']}/{self.executor.max_same_dir}</b> | лонг <b>{snap['open_long']}/{self.executor.max_same_dir}</b> | "
+            f"всего <b>{snap['open_total']}/{self.executor.max_open}</b>",
+            " | ".join(x for x in (news_head, self._pauses_line(now_ms)[0]) if x),
+            *news[1:],
+            f"🗓 Макро: {macro_line}",
+        ])
+        if self.executor.stale_warnings:
+            lines.append("\n⚠️ <b>Внешние позиции/ордера на бирже:</b>")
+            for w in self.executor.stale_warnings[:4]:
+                lines.append(f"  • <code>{w}</code>")
+        return "\n".join(lines)
 
+    def format_settings(self) -> str:
+        """Static trading settings (moved out of the live status)."""
+        snap = self.executor.get_margin_reserve_snapshot()
         dep_mode = self.journal.get_deposit_pct_mode()
-        dca_mode = self.journal.get_dca_auto_mode()
-        slot_mode = self.journal.get_slot_entry_mode()
         storm_slot_mode = self.journal.get_storm_slot_pct_mode()
         eff_storm_mult = self.executor.get_effective_storm_size_mult()
-        norm_lbl, storm_lbl = self._split_labels()
         limit_lbl = f"-{self.executor.daily_loss_limit_pct:.0f}%" if self.executor.daily_loss_limit_pct > 0 else "выкл"
         storm_mult_note = f" ×{eff_storm_mult:g}" if snap["in_storm"] else ""
         cap_tag = f"${snap['effective_cap_usd']:,.0f}" + (f" ⚡ШТОРМ{storm_mult_note}" if snap["in_storm"] else "")
-        res_icon = "🔴" if snap["reserve_pct"] >= 78.0 else ("🟡" if snap["reserve_pct"] >= 60.0 else "🟢")
-
         norm_slot_pct = self.executor.margin_pct * 100.0
         storm_slot_pct = norm_slot_pct * eff_storm_mult
         fcfg = self.cfg.get("filters", {}) or {}
         min_adx15 = float(fcfg.get("min_adx15", 0.0) or 0.0)
         min_rvol_l = float(fcfg.get("min_rvol_long", 0.0) or 0.0)
-        sl_n = self.executor.dca_sl_pct * 100.0
-        tp_n = self.executor.dca_tp_pct * 100.0
-        sl_s = self.executor.storm_sl_pct * 100.0
-        tp_s = self.executor.storm_tp_pct * 100.0
-        be_tr = self.executor.be_trigger_pct * 100.0
-        be_lk = self.executor.be_lock_pct * 100.0
-        tr_tr = self.executor.trail_trigger_pct * 100.0
-        tr_ds = self.executor.trail_distance_pct * 100.0
+        sl_n, tp_n = self.executor.dca_sl_pct * 100.0, self.executor.dca_tp_pct * 100.0
+        sl_s, tp_s = self.executor.storm_sl_pct * 100.0, self.executor.storm_tp_pct * 100.0
+        be_tr, be_lk = self.executor.be_trigger_pct * 100.0, self.executor.be_lock_pct * 100.0
+        tr_tr, tr_ds = self.executor.trail_trigger_pct * 100.0, self.executor.trail_distance_pct * 100.0
         trail_txt = f" | Trail(15m): <code>+{tr_tr:g}% / -{tr_ds:g}%</code>" if (tr_tr > 0 and tr_ds > 0) else ""
         taper_txt = "/".join(f"{x:g}" for x in self.executor.same_dir_taper)
         adapt_txt = (
             f" | BTC15-против: <code>×{self.executor.btc15_contra_mult:g}</code> | Taper: <code>{taper_txt}</code>"
-            if self.executor.btc15_adaptive_enabled
-            else ""
+            if self.executor.btc15_adaptive_enabled else ""
         )
-
         q4_dir_note = ""
         if self.executor.q4_idle_enabled:
             if self.executor.q4_short_enabled and not self.executor.q4_long_enabled:
@@ -590,47 +557,20 @@ class VikaTelegramUI:
                 q4_dir_note = "только LONG, "
         q4_state = (
             f"🟢 вкл ({q4_dir_note}добор при ≤{self.executor.q4_max_open_for_entry} слотах)"
-            if self.executor.q4_idle_enabled
-            else "⚪ выкл"
+            if self.executor.q4_idle_enabled else "⚪ выкл"
         )
-        lines = [
-            f"📊 <b>СТАТУС Vika Hybrid (H2.3) | Bybit {self.executor.mode.upper()}</b>",
-            f"Состояние: <b>{run_state}</b> | Плечо: <code>{self.executor.leverage}x {self.executor.margin_mode}</code>",
-        ]
-        if not self.executor.margin_mode_verified:
-            safe_err = str(self.executor.margin_mode_error).replace("<", "&lt;").replace(">", "&gt;")
-            lines.append(f"🚨 <b>ОШИБКА ИЗОЛИРОВАННОЙ МАРЖИ — ВХОДЫ ЗАБЛОКИРОВАНЫ:</b> <code>{safe_err}</code>")
-        lines.extend([
-            f"Режим BTC: {btc_line}",
-            *( [r3s] if (r3s := self._r3_line()) else [] ),
-            f"Макрокалендарь (Europe/Warsaw, [-60m..+45m)): {macro_line}",
-            "",
-            f"💰 Баланс: <b>${ds['current_equity']:,.2f}</b> (uPnL: <code>{snap['unr_open']:+,.2f}$</code>)",
-            f"📅 День (UTC): <b>{ds['daily_pnl_usd']:+,.2f}$ ({ds['daily_pnl_pct']:+.2f}%)</b> | Лимит: <code>{limit_lbl}</code>",
-            f"🏆 Итого: <b>{stats['pnl_usd']:+,.2f}$</b> | Сделок: <code>{stats['trades']}</code> (WR <code>{stats['wr']:.1f}%</code> | HardSL <code>{stats['sl']}</code> | BE <code>{stats['be']}</code>)",
-            *( [ql] if (ql := self._quality_line()) else [] ),
-            *self._news_lines(),
-            "",
-        ])
-        lines.extend([
+        return "\n".join([
+            f"⚙️ <b>НАСТРОЙКИ Vika Hybrid (H2.3)</b>",
+            f"Плечо: <code>{self.executor.leverage}x {self.executor.margin_mode}</code> | Дневной стоп: <code>{limit_lbl}</code>",
             f"🎯 Вход: <b>100% одним ордером</b> | Депозит: <b>{dep_mode}%</b>",
             f"📐 Слот ({self.executor.max_same_dir}×{norm_slot_pct:g}%): <code>{norm_slot_pct:g}%</code> обычный / <code>{storm_slot_pct:g}%</code> шторм (⚡Шторм слот: <b>{storm_slot_mode}%</b>){adapt_txt}",
-            f"🧩 Позиции: 🟢L <b>{snap['open_long']}/{self.executor.max_same_dir}</b> | 🔴S <b>{snap['open_short']}/{self.executor.max_same_dir}</b> | Всего <b>{snap['open_total']}/{self.executor.max_open}</b>",
             f"🛡 SL/TP: <code>-{sl_n:g}% / +{tp_n:g}%</code> (шторм <code>-{sl_s:g}% / +{tp_s:g}%</code>) | BE: <code>+{be_tr:g}% → +{be_lk:.2f}%</code>{trail_txt}",
             f"🔎 Фильтры H2.3: <code>ADX15 ≥ {min_adx15:g}</code> | <code>LONG RVOL ≥ {min_rvol_l:g}</code> (при BTC15▲/▼: 14 / 0.95)",
             f"🎯 Добор Q4 (Swing Trap): {q4_state}",
-            f"💼 Кап слота: <code>{cap_tag}</code> | {res_icon} Резерв Bybit: <b>{snap['reserve_pct']:.1f}% / {snap['limit_pct']:.0f}%</b> (<code>${snap['reserved_usd']:,.1f}</code>)",
-            "",
-            f"🧊 Паузы (только Hard SL):",
-            f"  • AC {self.executor.ac_pause_hours}ч LONG: {ac_l}",
-            f"  • AC {self.executor.ac_pause_hours}ч SHORT: {ac_s}",
-            f"  • SL-кулдаун монеты: <code>{self.executor.coin_sl_cooldown_hours}ч</code> | Probation ({self.executor.probation_pause_days}д): <code>{prob_txt}</code>",
+            f"💼 Кап слота: <code>{cap_tag}</code> | Резерв Bybit: <b>{snap['reserve_pct']:.1f}% / {snap['limit_pct']:.0f}%</b> (<code>${snap['reserved_usd']:,.1f}</code>)",
+            f"🧊 Паузы после Hard SL: AC {self.executor.ac_pause_hours}ч | SL-кулдаун монеты <code>{self.executor.coin_sl_cooldown_hours}ч</code> | Probation ({self.executor.probation_pause_days}д)",
+            "🗓 Макрокалендарь: Europe/Warsaw, пауза входов [-60м..+45м) вокруг FOMC/CPI/NFP",
         ])
-        if self.executor.stale_warnings:
-            lines.append("\n⚠️ <b>Внешние позиции/ордера на бирже:</b>")
-            for w in self.executor.stale_warnings[:4]:
-                lines.append(f"  • <code>{w}</code>")
-        return "\n".join(lines)
 
     def format_open_positions(self) -> str:
         active = self.journal.get_active_positions()
@@ -921,10 +861,8 @@ class VikaTelegramUI:
             return []
         if not n.cfg.enabled:
             return ["📰 Новости: <b>выкл</b>"]
-        has_key = bool(n.cryptopanic_key())
-        src = "CryptoPanic + анонсы Bybit" if has_key else "только анонсы Bybit (нет ключа: /newskey)"
-        ai = "модель: ✅" if n.anthropic_key() else "модель: ⛔ нет ключа (/aikey)"
-        lines = [f"📰 Новости: <b>вкл</b> | {src} | {ai}"]
+        warn = "" if n.anthropic_key() else " | ⚠️ нет ключа модели"
+        lines = [f"📰 Новости: вкл{warn}"]
         for sym, side, until in self._news_freezes():
             lines.append(
                 f"  🧊 {sym.replace('USDT', '')} без {'шортов' if side == 'SHORT' else 'лонгов'} до "
@@ -952,17 +890,14 @@ class VikaTelegramUI:
         except Exception:
             return None
         if not enabled:
-            return "R3 (BTC RSI56): <b>выкл</b>"
+            return "🎯 R3: <b>выкл</b>"
         if rsi is None:
-            return "R3 (BTC RSI56): <b>вкл</b> | ⏳ ждёт данных BTC (пока ничего не блокирует)"
+            return "🎯 R3: ⏳ ждёт данных BTC (пока ничего не блокирует)"
         long_ok = rsi > thr
         short_ok = (100.0 - rsi) > thr
         l_txt = "✅" if long_ok else "⛔"
         s_txt = "✅" if short_ok else "⛔"
-        return (
-            f"R3 (BTC RSI56): <b>вкл</b> | RSI <code>{rsi:.1f}</code> → R3 пропускает: "
-            f"LONG {l_txt} / SHORT {s_txt} <i>(LONG при &gt;{thr:.0f}, SHORT при &lt;{100.0 - thr:.0f})</i>"
-        )
+        return f"🎯 R3: RSI BTC <code>{rsi:.1f}</code> → лонг {l_txt} / шорт {s_txt} <i>(лонг при &gt;{thr:.0f}, шорт при &lt;{100.0 - thr:.0f})</i>"
 
     def format_bot_errors(self) -> str:
         now_ms = int(time.time() * 1000)
@@ -1194,6 +1129,9 @@ class VikaTelegramUI:
                     reply_markup=self._reset_locks_confirm_keyboard(),
                     chat_id=cid,
                 )
+            elif cdata == "show_settings":
+                self._answer_callback(cq["id"])
+                self.send_message(self.format_settings(), chat_id=cid)
             elif cdata.startswith("nf:") or cdata == "nf_no" or cdata.startswith("nf_un:"):
                 self._handle_news_callback(cdata, cq, cid, msg_id)
             elif cdata == "reset_daily_prompt":
@@ -1307,12 +1245,6 @@ class VikaTelegramUI:
         cmd = text.split()[0].split("@")[0].lower()
         low = text.lower()
 
-        if cmd == "/newskey":
-            self._handle_newskey(text, cid, int(msg.get("message_id") or 0))
-            return
-        if cmd == "/aikey":
-            self._handle_aikey(text, cid, int(msg.get("message_id") or 0))
-            return
 
         if text == BTN_STATUS or cmd in ("/start", "/status", "/menu") or "статус" in low:
             self.send_message(self.format_status(), reply_markup=self._status_inline_keyboard(), chat_id=cid)

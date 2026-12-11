@@ -575,7 +575,7 @@ class TestB0N7AndQ4(unittest.TestCase):
 
             # Verify Telegram UI & notifications show "Q4 (Swing Trap)" and clean HTML
             tg = VikaTelegramUI(cfg, ex, journal, get_latest_evals=lambda: {})
-            status_txt = tg.format_status()
+            status_txt = tg.format_status() + "\n" + tg.format_settings()  # static settings moved to ⚙️ Настройки
             pos_txt = tg.format_open_positions()
             welcome_txt = tg.format_startup_welcome({"DOTUSDT": "OK (15x Isolated)"})
             self.assertIn("Q4 (Swing Trap)", sent[-3])  # Q4 entry notification
@@ -656,7 +656,7 @@ class TestB0N7AndQ4(unittest.TestCase):
             self.assertTrue(any("Q4 (Swing Trap)" in m for m in sent_off))
 
             tg_off = VikaTelegramUI(cfg_off, ex_off, journal, get_latest_evals=lambda: {})
-            self.assertIn("Добор Q4 (Swing Trap): ⚪ выкл", tg_off.format_status())
+            self.assertIn("Добор Q4 (Swing Trap): ⚪ выкл", tg_off.format_settings())
             self.assertIn("Q4 (Swing Trap)", tg_off.format_history())
 
 
