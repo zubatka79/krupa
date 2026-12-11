@@ -105,7 +105,7 @@ def test_status_keyboard_shows_daily_only_button_when_halted():
         journal = SimpleNamespace(
             get_deposit_pct_mode=lambda: 100, get_storm_slot_pct_mode=lambda: 50, is_daily_halted=lambda: halted
         )
-        k = VikaTelegramUI._status_inline_keyboard(SimpleNamespace(journal=journal))
+        k = VikaTelegramUI._status_inline_keyboard(SimpleNamespace(journal=journal, _news_freezes=lambda: []))
         return [b["callback_data"] for row in k["inline_keyboard"] for b in row]
 
     assert "reset_daily_prompt" in kb(True)

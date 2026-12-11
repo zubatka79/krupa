@@ -49,6 +49,7 @@ if str(ROOT) not in sys.path:
 from ai_trader_v2.btc_rsi_filter import R3Config, btc_rsi_last_closed, r3_blocks
 from ai_trader_v2.diagnostics import BotDiagnostics
 from ai_trader_v2 import quality_monitor as QM
+from ai_trader_v2 import news_watch as NW
 from ai_trader_v2.executor import VikaExecutor
 from ai_trader_v2.journal import VikaJournal, resolve_mode_db_path
 from ai_trader_v2.l2_market_data import BtcL2Regime, evaluate_btc_l2_regime, fetch_retail_ls_snapshot
@@ -382,6 +383,47 @@ class VikaRunner:
             diagnostics=self.diagnostics,
             get_r3_status=lambda: (self.r3_cfg.enabled, self.last_r3_rsi, self.r3_cfg.threshold),
         )
+        # News watch: owner-approved temporary entry freezes after strong coin news (never opens/closes trades)
+        self.news_cfg: NW.NewsConfig = NW.NewsConfig.from_cfg(cfg.get("news_watch"))
+        self.news = NW.NewsWatch(
+            self.news_cfg,
+            self.journal,
+            send_fn=self._send_news_proposal,
+            long_syms=[c["symbol"] for c in self.long_coins],
+            short_syms=[c["symbol"] for c in self.short_coins],
+        )
+        self.tg.news = self.news
+        self._news_lock = threading.Lock()
+        self._news_running = False
+        self._news_last_mono: Optional[float] = None
+
+    def _send_news_proposal(self, text: str, kb: Optional[Dict[str, Any]]) -> None:
+        if self.tg is not None:
+            self.tg.send_message(text, reply_markup=kb)
+
+    def _news_worker(self) -> None:
+        try:
+            self.news.poll_once()
+            logger.info("News watch: %s", self.news.last_status)
+        except Exception as exc:
+            logger.warning("News watch failed (no trading impact): %s", exc)
+        finally:
+            with self._news_lock:
+                self._news_running = False
+
+    def _maybe_poll_news(self) -> None:
+        """Run one news cycle in a background thread (never delays entries)."""
+        if not self.news_cfg.enabled:
+            return
+        now_mono = time.monotonic()
+        with self._news_lock:
+            if self._news_running:
+                return
+            if self._news_last_mono is not None and now_mono - self._news_last_mono < self.news_cfg.poll_minutes * 60.0:
+                return
+            self._news_running = True
+            self._news_last_mono = now_mono
+        threading.Thread(target=self._news_worker, name="news-watch", daemon=True).start()
 
     def _notify(self, text: str) -> None:
         if self.tg is not None:
@@ -927,6 +969,7 @@ class VikaRunner:
                 except Exception as exc:
                     logger.error("Sync loop exception: %s", exc)
                 last_sync_ts = time.monotonic()
+                self._maybe_poll_news()
 
             cur_bucket = now_ms // M15_MS
             ms_into_bar = now_ms % M15_MS
@@ -970,6 +1013,11 @@ class VikaRunner:
                     executor_skips: Dict[Tuple[str, str], str] = {}
                     opened_pairs: List[Tuple[str, str]] = []
                     for ev in candidates:
+                        ev_side = str(ev.final_signal or "")
+                        if NW.is_frozen(self.journal, str(ev.symbol), ev_side):
+                            executor_skips[(str(ev.symbol), ev_side)] = "NEWS_FREEZE"
+                            logger.info("Skip %s %s (%s): news freeze approved by owner", ev.symbol, ev_side, ev.key)
+                            continue
                         if r3_blocks(str(ev.final_signal or ""), self.last_r3_rsi, self.r3_cfg):
                             executor_skips[(str(ev.symbol), str(ev.final_signal or ""))] = "R3_BTC_RSI"
                             logger.info("Skip %s %s (%s): R3 BTC RSI%d=%.2f against the trade",

@@ -18,6 +18,7 @@ import logging
 import os
 import queue
 import threading
+import re
 import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -77,6 +78,7 @@ class VikaTelegramUI:
         self.cfg = cfg
         # (enabled, last BTC RSI56 or None, threshold) — display only
         self.get_r3_status = get_r3_status
+        self.news: Any = None  # NewsWatch, attached by the runner
         self.executor = executor
         self.journal = journal
         self.get_latest_evals = get_latest_evals
@@ -263,6 +265,20 @@ class VikaTelegramUI:
                 logger.warning("Telegram outgoing worker error: %s", exc)
             time.sleep(TG_MIN_SEND_INTERVAL_SEC)
 
+    def delete_message(self, chat_id: str, message_id: int) -> bool:
+        if not self.enabled or not message_id:
+            return False
+        try:
+            with self._send_lock:
+                r = self._send_session.post(
+                    f"{self.api_base}/deleteMessage",
+                    json={"chat_id": str(chat_id), "message_id": int(message_id)},
+                    timeout=10,
+                )
+            return bool(r.json().get("ok"))
+        except Exception:
+            return False
+
     def _answer_callback(self, callback_id: str, text: str = "") -> None:
         if not self.enabled:
             return
@@ -324,6 +340,10 @@ class VikaTelegramUI:
                     [[{"text": "📅 Снять только дневной стоп", "callback_data": "reset_daily_prompt"}]]
                     if self.journal.is_daily_halted() else []
                 ),
+                *[
+                    [{"text": f"🔥 Разморозить {sym.replace('USDT', '')} {side}", "callback_data": f"nf_un:{sym}:{side}"}]
+                    for sym, side, _u in self._news_freezes()
+                ],
                 [{"text": "🔓 Сброс блокировок", "callback_data": "reset_locks_prompt"}],
                 [{"text": "🧹 Сброс статистики", "callback_data": "reset_stats_prompt"}],
             ]
@@ -346,6 +366,115 @@ class VikaTelegramUI:
                 ]
             ]
         }
+
+    def _handle_news_callback(self, cdata: str, cq: Dict[str, Any], cid: str, msg_id: int) -> None:
+        from ai_trader_v2 import news_watch as NW
+        n = getattr(self, "news", None)
+        if cdata == "nf_no":
+            self._answer_callback(cq["id"], "Ок, не замораживаем")
+            if msg_id > 0:
+                self.edit_message_reply_markup_safe(cid, msg_id, "❌ <i>Решение: не замораживать.</i>")
+            return
+        parts = cdata.split(":")
+        valid_syms = set(n.long_syms) | set(n.short_syms) if n is not None else set()
+        if len(parts) < 3 or parts[1] not in valid_syms or parts[2] not in ("LONG", "SHORT"):
+            self._answer_callback(cq["id"], "Неизвестная монета")
+            return
+        sym, side = parts[1], parts[2]
+        coin = sym.replace("USDT", "")
+        side_ru = "шортов" if side == "SHORT" else "лонгов"
+        if parts[0] == "nf_un":
+            NW.clear_freeze(self.journal, sym, side)
+            self._answer_callback(cq["id"], f"🔥 {coin}: заморозка снята")
+            self.send_message(f"🔥 <b>{coin}</b>: заморозка {side_ru} снята досрочно.", chat_id=cid)
+            return
+        try:
+            hours = max(1, min(168, int(parts[3])))
+        except Exception:
+            hours = 24
+        until = int(time.time() * 1000) + hours * 3_600_000
+        NW.set_freeze(self.journal, sym, side, until)
+        self._answer_callback(cq["id"], f"🧊 {coin}: без {side_ru} {hours}ч")
+        note = (
+            f"🧊 <b>Решение: {coin} без {side_ru} {hours}ч</b> (до <code>{fmt_warsaw_ts_ms(until, '%d.%m %H:%M')}</code>).\n"
+            "Открытые сделки не трогаются. Снять досрочно — кнопкой в «Статусе»."
+        )
+        if msg_id > 0:
+            self.edit_message_reply_markup_safe(cid, msg_id, note)
+        else:
+            self.send_message(note, chat_id=cid)
+
+    def edit_message_reply_markup_safe(self, cid: str, msg_id: int, appended: str) -> None:
+        """Remove the buttons from a proposal and append the decision (keeps the original news text)."""
+        try:
+            with self._send_lock:
+                self._send_session.post(
+                    f"{self.api_base}/editMessageReplyMarkup",
+                    json={"chat_id": str(cid), "message_id": int(msg_id), "reply_markup": {"inline_keyboard": []}},
+                    timeout=10,
+                )
+        except Exception:
+            pass
+        self.send_message(appended, chat_id=cid)
+
+    def _handle_newskey(self, text: str, cid: str, msg_id: int) -> None:
+        from ai_trader_v2 import news_watch as NW
+        self.delete_message(cid, msg_id)  # never keep the key in the chat
+        n = getattr(self, "news", None)
+        parts = text.split(maxsplit=1)
+        arg = parts[1].strip() if len(parts) > 1 else ""
+        if not arg:
+            self.send_message(
+                "🔑 Команда: <code>/newskey ВАШ_КЛЮЧ</code> — сохранить ключ CryptoPanic, "
+                "<code>/newskey off</code> — удалить. Сообщение с ключом бот сразу удаляет.",
+                chat_id=cid,
+            )
+            return
+        if arg.lower() == "off":
+            self.journal.set_kv(NW.KV_CP_KEY, "")
+            self.send_message("🔑 Ключ CryptoPanic удалён. Остаются только анонсы Bybit.", chat_id=cid)
+            return
+        if not re.fullmatch(r"[A-Za-z0-9_\-]{10,128}", arg):
+            self.send_message("⚠️ Похоже, это не ключ CryptoPanic (ожидаются только буквы и цифры). Ничего не сохранено.", chat_id=cid)
+            return
+        ok, info = (n.test_cryptopanic_key(arg) if n is not None else (False, "модуль новостей не запущен"))
+        if not ok:
+            safe = str(info).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            self.send_message(f"⚠️ Ключ не прошёл проверку, не сохранён: <code>{safe}</code>", chat_id=cid)
+            return
+        self.journal.set_kv(NW.KV_CP_KEY, arg)
+        masked = arg[:3] + "…" + arg[-3:]
+        self.send_message(f"🔑 Ключ CryptoPanic <code>{masked}</code> сохранён и проверен ({info}). Новости подключены.", chat_id=cid)
+
+    def _handle_aikey(self, text: str, cid: str, msg_id: int) -> None:
+        from ai_trader_v2 import news_watch as NW
+        self.delete_message(cid, msg_id)  # never keep the key in the chat
+        n = getattr(self, "news", None)
+        parts = text.split(maxsplit=1)
+        arg = parts[1].strip() if len(parts) > 1 else ""
+        if not arg:
+            have = bool(n.anthropic_key()) if n is not None else False
+            self.send_message(
+                "🔑 Команда: <code>/aikey ВАШ_КЛЮЧ</code> — ключ Anthropic для оценки новостей, "
+                "<code>/aikey off</code> — удалить сохранённый. Сообщение с ключом бот сразу удаляет.\n"
+                f"Сейчас ключ для новостей: <b>{'есть' if have else 'нет'}</b>.",
+                chat_id=cid,
+            )
+            return
+        if arg.lower() == "off":
+            self.journal.set_kv(NW.KV_AN_KEY, "")
+            self.send_message("🔑 Сохранённый ключ Anthropic удалён (если на сервере есть ключ в .env — используется он).", chat_id=cid)
+            return
+        if not re.fullmatch(r"sk-ant-[A-Za-z0-9_\-]{20,200}", arg):
+            self.send_message("⚠️ Похоже, это не ключ Anthropic (он начинается с <code>sk-ant-</code>). Ничего не сохранено.", chat_id=cid)
+            return
+        ok, info = (n.test_anthropic_key(arg) if n is not None else (False, "модуль новостей не запущен"))
+        if not ok:
+            safe = str(info).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            self.send_message(f"⚠️ Ключ не прошёл проверку, не сохранён: <code>{safe}</code>", chat_id=cid)
+            return
+        self.journal.set_kv(NW.KV_AN_KEY, arg)
+        self.send_message(f"🔑 Ключ Anthropic <code>{arg[:10]}…{arg[-3:]}</code> сохранён и проверен. Новости будут оцениваться.", chat_id=cid)
 
     def _daily_limit_label(self) -> str:
         lim = float(self.executor.daily_loss_limit_pct)
@@ -480,6 +609,7 @@ class VikaTelegramUI:
             f"📅 День (UTC): <b>{ds['daily_pnl_usd']:+,.2f}$ ({ds['daily_pnl_pct']:+.2f}%)</b> | Лимит: <code>{limit_lbl}</code>",
             f"🏆 Итого: <b>{stats['pnl_usd']:+,.2f}$</b> | Сделок: <code>{stats['trades']}</code> (WR <code>{stats['wr']:.1f}%</code> | HardSL <code>{stats['sl']}</code> | BE <code>{stats['be']}</code>)",
             *( [ql] if (ql := self._quality_line()) else [] ),
+            *self._news_lines(),
             "",
         ])
         lines.extend([
@@ -775,6 +905,33 @@ class VikaTelegramUI:
             lines.append("  • Отклонений по фильтрам за 24ч не зафиксировано")
         return "\n".join(lines)
 
+    def _news_freezes(self) -> List[Tuple[str, str, int]]:
+        try:
+            from ai_trader_v2 import news_watch as NW
+            n = getattr(self, "news", None)
+            if n is None:
+                return []
+            return NW.active_freezes(self.journal, {"LONG": n.long_syms, "SHORT": n.short_syms})
+        except Exception:
+            return []
+
+    def _news_lines(self) -> List[str]:
+        n = getattr(self, "news", None)
+        if n is None:
+            return []
+        if not n.cfg.enabled:
+            return ["📰 Новости: <b>выкл</b>"]
+        has_key = bool(n.cryptopanic_key())
+        src = "CryptoPanic + анонсы Bybit" if has_key else "только анонсы Bybit (нет ключа: /newskey)"
+        ai = "модель: ✅" if n.anthropic_key() else "модель: ⛔ нет ключа (/aikey)"
+        lines = [f"📰 Новости: <b>вкл</b> | {src} | {ai}"]
+        for sym, side, until in self._news_freezes():
+            lines.append(
+                f"  🧊 {sym.replace('USDT', '')} без {'шортов' if side == 'SHORT' else 'лонгов'} до "
+                f"<code>{fmt_warsaw_ts_ms(until, '%d.%m %H:%M')}</code>"
+            )
+        return lines
+
     def _quality_line(self) -> Optional[str]:
         """Rolling live WR / hard-stop rate vs backtest (display only)."""
         try:
@@ -1037,6 +1194,8 @@ class VikaTelegramUI:
                     reply_markup=self._reset_locks_confirm_keyboard(),
                     chat_id=cid,
                 )
+            elif cdata.startswith("nf:") or cdata == "nf_no" or cdata.startswith("nf_un:"):
+                self._handle_news_callback(cdata, cq, cid, msg_id)
             elif cdata == "reset_daily_prompt":
                 self._answer_callback(cq["id"])
                 self.send_message(
@@ -1147,6 +1306,13 @@ class VikaTelegramUI:
             return
         cmd = text.split()[0].split("@")[0].lower()
         low = text.lower()
+
+        if cmd == "/newskey":
+            self._handle_newskey(text, cid, int(msg.get("message_id") or 0))
+            return
+        if cmd == "/aikey":
+            self._handle_aikey(text, cid, int(msg.get("message_id") or 0))
+            return
 
         if text == BTN_STATUS or cmd in ("/start", "/status", "/menu") or "статус" in low:
             self.send_message(self.format_status(), reply_markup=self._status_inline_keyboard(), chat_id=cid)
