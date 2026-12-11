@@ -18,7 +18,6 @@ import logging
 import os
 import queue
 import threading
-import re
 import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -265,20 +264,6 @@ class VikaTelegramUI:
                 logger.warning("Telegram outgoing worker error: %s", exc)
             time.sleep(TG_MIN_SEND_INTERVAL_SEC)
 
-    def delete_message(self, chat_id: str, message_id: int) -> bool:
-        if not self.enabled or not message_id:
-            return False
-        try:
-            with self._send_lock:
-                r = self._send_session.post(
-                    f"{self.api_base}/deleteMessage",
-                    json={"chat_id": str(chat_id), "message_id": int(message_id)},
-                    timeout=10,
-                )
-            return bool(r.json().get("ok"))
-        except Exception:
-            return False
-
     def _answer_callback(self, callback_id: str, text: str = "") -> None:
         if not self.enabled:
             return
@@ -416,65 +401,6 @@ class VikaTelegramUI:
         except Exception:
             pass
         self.send_message(appended, chat_id=cid)
-
-    def _handle_newskey(self, text: str, cid: str, msg_id: int) -> None:
-        from ai_trader_v2 import news_watch as NW
-        self.delete_message(cid, msg_id)  # never keep the key in the chat
-        n = getattr(self, "news", None)
-        parts = text.split(maxsplit=1)
-        arg = parts[1].strip() if len(parts) > 1 else ""
-        if not arg:
-            self.send_message(
-                "🔑 Команда: <code>/newskey ВАШ_КЛЮЧ</code> — сохранить ключ CryptoPanic, "
-                "<code>/newskey off</code> — удалить. Сообщение с ключом бот сразу удаляет.",
-                chat_id=cid,
-            )
-            return
-        if arg.lower() == "off":
-            self.journal.set_kv(NW.KV_CP_KEY, "")
-            self.send_message("🔑 Ключ CryptoPanic удалён. Остаются только анонсы Bybit.", chat_id=cid)
-            return
-        if not re.fullmatch(r"[A-Za-z0-9_\-]{10,128}", arg):
-            self.send_message("⚠️ Похоже, это не ключ CryptoPanic (ожидаются только буквы и цифры). Ничего не сохранено.", chat_id=cid)
-            return
-        ok, info = (n.test_cryptopanic_key(arg) if n is not None else (False, "модуль новостей не запущен"))
-        if not ok:
-            safe = str(info).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-            self.send_message(f"⚠️ Ключ не прошёл проверку, не сохранён: <code>{safe}</code>", chat_id=cid)
-            return
-        self.journal.set_kv(NW.KV_CP_KEY, arg)
-        masked = arg[:3] + "…" + arg[-3:]
-        self.send_message(f"🔑 Ключ CryptoPanic <code>{masked}</code> сохранён и проверен ({info}). Новости подключены.", chat_id=cid)
-
-    def _handle_aikey(self, text: str, cid: str, msg_id: int) -> None:
-        from ai_trader_v2 import news_watch as NW
-        self.delete_message(cid, msg_id)  # never keep the key in the chat
-        n = getattr(self, "news", None)
-        parts = text.split(maxsplit=1)
-        arg = parts[1].strip() if len(parts) > 1 else ""
-        if not arg:
-            have = bool(n.anthropic_key()) if n is not None else False
-            self.send_message(
-                "🔑 Команда: <code>/aikey ВАШ_КЛЮЧ</code> — ключ Anthropic для оценки новостей, "
-                "<code>/aikey off</code> — удалить сохранённый. Сообщение с ключом бот сразу удаляет.\n"
-                f"Сейчас ключ для новостей: <b>{'есть' if have else 'нет'}</b>.",
-                chat_id=cid,
-            )
-            return
-        if arg.lower() == "off":
-            self.journal.set_kv(NW.KV_AN_KEY, "")
-            self.send_message("🔑 Сохранённый ключ Anthropic удалён (если на сервере есть ключ в .env — используется он).", chat_id=cid)
-            return
-        if not re.fullmatch(r"sk-ant-[A-Za-z0-9_\-]{20,200}", arg):
-            self.send_message("⚠️ Похоже, это не ключ Anthropic (он начинается с <code>sk-ant-</code>). Ничего не сохранено.", chat_id=cid)
-            return
-        ok, info = (n.test_anthropic_key(arg) if n is not None else (False, "модуль новостей не запущен"))
-        if not ok:
-            safe = str(info).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-            self.send_message(f"⚠️ Ключ не прошёл проверку, не сохранён: <code>{safe}</code>", chat_id=cid)
-            return
-        self.journal.set_kv(NW.KV_AN_KEY, arg)
-        self.send_message(f"🔑 Ключ Anthropic <code>{arg[:10]}…{arg[-3:]}</code> сохранён и проверен. Новости будут оцениваться.", chat_id=cid)
 
     def _daily_limit_label(self) -> str:
         lim = float(self.executor.daily_loss_limit_pct)
@@ -921,10 +847,9 @@ class VikaTelegramUI:
             return []
         if not n.cfg.enabled:
             return ["📰 Новости: <b>выкл</b>"]
-        has_key = bool(n.cryptopanic_key())
-        src = "CryptoPanic + анонсы Bybit" if has_key else "только анонсы Bybit (нет ключа: /newskey)"
-        ai = "модель: ✅" if n.anthropic_key() else "модель: ⛔ нет ключа (/aikey)"
-        lines = [f"📰 Новости: <b>вкл</b> | {src} | {ai}"]
+        n_src = len(n.cfg.feeds) + (1 if n.cfg.use_bybit_announcements else 0)
+        warn = "" if n.anthropic_key() else " | ⚠️ нет ключа модели"
+        lines = [f"📰 Новости: <b>вкл</b> ({n_src} источников){warn}"]
         for sym, side, until in self._news_freezes():
             lines.append(
                 f"  🧊 {sym.replace('USDT', '')} без {'шортов' if side == 'SHORT' else 'лонгов'} до "
@@ -1307,12 +1232,6 @@ class VikaTelegramUI:
         cmd = text.split()[0].split("@")[0].lower()
         low = text.lower()
 
-        if cmd == "/newskey":
-            self._handle_newskey(text, cid, int(msg.get("message_id") or 0))
-            return
-        if cmd == "/aikey":
-            self._handle_aikey(text, cid, int(msg.get("message_id") or 0))
-            return
 
         if text == BTN_STATUS or cmd in ("/start", "/status", "/menu") or "статус" in low:
             self.send_message(self.format_status(), reply_markup=self._status_inline_keyboard(), chat_id=cid)
