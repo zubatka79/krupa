@@ -446,6 +446,36 @@ class VikaTelegramUI:
         masked = arg[:3] + "…" + arg[-3:]
         self.send_message(f"🔑 Ключ CryptoPanic <code>{masked}</code> сохранён и проверен ({info}). Новости подключены.", chat_id=cid)
 
+    def _handle_aikey(self, text: str, cid: str, msg_id: int) -> None:
+        from ai_trader_v2 import news_watch as NW
+        self.delete_message(cid, msg_id)  # never keep the key in the chat
+        n = getattr(self, "news", None)
+        parts = text.split(maxsplit=1)
+        arg = parts[1].strip() if len(parts) > 1 else ""
+        if not arg:
+            have = bool(n.anthropic_key()) if n is not None else False
+            self.send_message(
+                "🔑 Команда: <code>/aikey ВАШ_КЛЮЧ</code> — ключ Anthropic для оценки новостей, "
+                "<code>/aikey off</code> — удалить сохранённый. Сообщение с ключом бот сразу удаляет.\n"
+                f"Сейчас ключ для новостей: <b>{'есть' if have else 'нет'}</b>.",
+                chat_id=cid,
+            )
+            return
+        if arg.lower() == "off":
+            self.journal.set_kv(NW.KV_AN_KEY, "")
+            self.send_message("🔑 Сохранённый ключ Anthropic удалён (если на сервере есть ключ в .env — используется он).", chat_id=cid)
+            return
+        if not re.fullmatch(r"sk-ant-[A-Za-z0-9_\-]{20,200}", arg):
+            self.send_message("⚠️ Похоже, это не ключ Anthropic (он начинается с <code>sk-ant-</code>). Ничего не сохранено.", chat_id=cid)
+            return
+        ok, info = (n.test_anthropic_key(arg) if n is not None else (False, "модуль новостей не запущен"))
+        if not ok:
+            safe = str(info).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            self.send_message(f"⚠️ Ключ не прошёл проверку, не сохранён: <code>{safe}</code>", chat_id=cid)
+            return
+        self.journal.set_kv(NW.KV_AN_KEY, arg)
+        self.send_message(f"🔑 Ключ Anthropic <code>{arg[:10]}…{arg[-3:]}</code> сохранён и проверен. Новости будут оцениваться.", chat_id=cid)
+
     def _daily_limit_label(self) -> str:
         lim = float(self.executor.daily_loss_limit_pct)
         return f"-{lim:g}%" if lim > 0 else "выкл"
@@ -893,7 +923,8 @@ class VikaTelegramUI:
             return ["📰 Новости: <b>выкл</b>"]
         has_key = bool(n.cryptopanic_key())
         src = "CryptoPanic + анонсы Bybit" if has_key else "только анонсы Bybit (нет ключа: /newskey)"
-        lines = [f"📰 Новости: <b>вкл</b> | {src}"]
+        ai = "модель: ✅" if n.anthropic_key() else "модель: ⛔ нет ключа (/aikey)"
+        lines = [f"📰 Новости: <b>вкл</b> | {src} | {ai}"]
         for sym, side, until in self._news_freezes():
             lines.append(
                 f"  🧊 {sym.replace('USDT', '')} без {'шортов' if side == 'SHORT' else 'лонгов'} до "
@@ -1278,6 +1309,9 @@ class VikaTelegramUI:
 
         if cmd == "/newskey":
             self._handle_newskey(text, cid, int(msg.get("message_id") or 0))
+            return
+        if cmd == "/aikey":
+            self._handle_aikey(text, cid, int(msg.get("message_id") or 0))
             return
 
         if text == BTN_STATUS or cmd in ("/start", "/status", "/menu") or "статус" in low:

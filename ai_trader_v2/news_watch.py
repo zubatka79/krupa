@@ -26,6 +26,7 @@ import requests
 logger = logging.getLogger("vika.news")
 
 KV_CP_KEY = "cryptopanic_api_key"
+KV_AN_KEY = "anthropic_api_key"
 KV_SEEN = "news_seen_ids"
 KV_WARM = "news_warm_started"
 FREEZE_PREFIX = "news_freeze_"
@@ -53,6 +54,8 @@ class NewsConfig:
     realert_hours: float = 6.0
     freeze_hours: Tuple[int, ...] = (24, 72)
     use_bybit_announcements: bool = True
+    poll_minutes: float = 5.0
+    auto_freeze_hours: float = 2.0  # immediate temporary freeze until the owner decides (0 = off)
 
     @staticmethod
     def from_cfg(cfg: Optional[Dict[str, Any]]) -> "NewsConfig":
@@ -69,6 +72,8 @@ class NewsConfig:
             realert_hours=float(c.get("realert_hours", d.realert_hours)),
             freeze_hours=tuple(int(x) for x in fh),
             use_bybit_announcements=bool(c.get("use_bybit_announcements", d.use_bybit_announcements)),
+            poll_minutes=float(c.get("poll_minutes", d.poll_minutes)),
+            auto_freeze_hours=float(c.get("auto_freeze_hours", d.auto_freeze_hours)),
         )
 
 
@@ -254,10 +259,29 @@ class NewsWatch:
             k = ""
         return k or os.getenv("CRYPTOPANIC_API_KEY", "").strip()
 
-    @staticmethod
-    def anthropic_key() -> str:
-        k = os.getenv("ANTHROPIC_API_KEY", "").strip()
+    def anthropic_key(self) -> str:
+        try:
+            k = str(self.journal.get_kv(KV_AN_KEY, "") or "").strip()
+        except Exception:
+            k = ""
+        k = k or os.getenv("ANTHROPIC_API_KEY", "").strip()
         return "" if (not k or "your_anthropic" in k.lower()) else k
+
+    def test_anthropic_key(self, key: str) -> Tuple[bool, str]:
+        """Free check: list models (no tokens are billed)."""
+        try:
+            sess = self.session or requests
+            r = sess.get(
+                "https://api.anthropic.com/v1/models",
+                params={"limit": 1},
+                headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
+                timeout=15,
+            )
+            if getattr(r, "status_code", 200) != 200:
+                return False, f"HTTP {r.status_code}"
+            return True, "ключ принят"
+        except Exception as exc:
+            return False, str(exc)[:200]
 
     def test_cryptopanic_key(self, key: str) -> Tuple[bool, str]:
         try:
@@ -327,7 +351,7 @@ class NewsWatch:
         an_key = self.anthropic_key()
         if not an_key:
             self._save_seen(seen)
-            self.last_status = "нет ANTHROPIC_API_KEY — новости не оцениваются"
+            self.last_status = "нет ключа Anthropic — новости не оцениваются (/aikey)"
             return 0
         sent = 0
         batch = fresh[: self.cfg.max_headlines_per_call]  # the rest stays unseen and is rated next cycle
@@ -364,12 +388,18 @@ class NewsWatch:
                 if int(self.journal.get_kv(ak, "0") or "0") > now:
                     continue
                 self.journal.set_kv(ak, str(now + int(self.cfg.realert_hours * 3_600_000)))
-                self.send_fn(*self.format_proposal(sym, side, direction, it, str(r.get("summary_ru") or "")))
+                auto_until = 0
+                if self.cfg.auto_freeze_hours > 0:
+                    auto_until = now + int(self.cfg.auto_freeze_hours * 3_600_000)
+                    set_freeze(self.journal, sym, side, auto_until)
+                self.send_fn(*self.format_proposal(sym, side, direction, it, str(r.get("summary_ru") or ""), auto_until))
                 sent += 1
         self.last_status = f"оценено {len(batch)} новостей, предложений: {sent}"
         return sent
 
-    def format_proposal(self, sym: str, side: str, direction: str, it: Dict[str, Any], summary: str) -> Tuple[str, Dict[str, Any]]:
+    def format_proposal(
+        self, sym: str, side: str, direction: str, it: Dict[str, Any], summary: str, auto_until: int = 0
+    ) -> Tuple[str, Dict[str, Any]]:
         coin = symbol_code(sym)
         esc = lambda s: str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         arrow = "🟢 позитивная → риск для ШОРТОВ" if direction == "bullish" else "🔴 негативная → риск для ЛОНГОВ"
@@ -380,10 +410,21 @@ class NewsWatch:
             f"{esc(it['title'])}\n"
             + (f"<i>{esc(summary)}</i>\n" if summary else "")
             + f"Оценка: {arrow}{link}\n\n"
-            f"Не {no_side} <b>{esc(coin)}</b>? Бот только пропустит новые входы в эту сторону; открытые сделки не трогаются."
         )
-        kb = {"inline_keyboard": [
-            [{"text": f"🧊 Не {no_side} {h}ч", "callback_data": f"nf:{sym}:{side}:{h}"} for h in self.cfg.freeze_hours]
-            + [{"text": "❌ Нет", "callback_data": "nf_no"}]
-        ]}
+        if auto_until:
+            hrs = self.cfg.auto_freeze_hours
+            text += (
+                f"🧊 <b>Уже заморожено на {hrs:g}ч</b>: бот не будет {no_side} {esc(coin)}, пока ты не решишь.\n"
+                "Продлить или снять? Если не ответишь — заморозка снимется сама. Открытые сделки не трогаются."
+            )
+            kb = {"inline_keyboard": [
+                [{"text": f"🧊 Продлить {h}ч", "callback_data": f"nf:{sym}:{side}:{h}"} for h in self.cfg.freeze_hours]
+                + [{"text": "🔥 Снять", "callback_data": f"nf_un:{sym}:{side}"}]
+            ]}
+        else:
+            text += f"Не {no_side} <b>{esc(coin)}</b>? Бот только пропустит новые входы в эту сторону; открытые сделки не трогаются."
+            kb = {"inline_keyboard": [
+                [{"text": f"🧊 Не {no_side} {h}ч", "callback_data": f"nf:{sym}:{side}:{h}"} for h in self.cfg.freeze_hours]
+                + [{"text": "❌ Нет", "callback_data": "nf_no"}]
+            ]}
         return text, kb

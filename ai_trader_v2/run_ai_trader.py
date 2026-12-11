@@ -395,6 +395,7 @@ class VikaRunner:
         self.tg.news = self.news
         self._news_lock = threading.Lock()
         self._news_running = False
+        self._news_last_mono: Optional[float] = None
 
     def _send_news_proposal(self, text: str, kb: Optional[Dict[str, Any]]) -> None:
         if self.tg is not None:
@@ -414,10 +415,14 @@ class VikaRunner:
         """Run one news cycle in a background thread (never delays entries)."""
         if not self.news_cfg.enabled:
             return
+        now_mono = time.monotonic()
         with self._news_lock:
             if self._news_running:
                 return
+            if self._news_last_mono is not None and now_mono - self._news_last_mono < self.news_cfg.poll_minutes * 60.0:
+                return
             self._news_running = True
+            self._news_last_mono = now_mono
         threading.Thread(target=self._news_worker, name="news-watch", daemon=True).start()
 
     def _notify(self, text: str) -> None:
@@ -964,6 +969,7 @@ class VikaRunner:
                 except Exception as exc:
                     logger.error("Sync loop exception: %s", exc)
                 last_sync_ts = time.monotonic()
+                self._maybe_poll_news()
 
             cur_bucket = now_ms // M15_MS
             ms_into_bar = now_ms % M15_MS
@@ -1048,7 +1054,6 @@ class VikaRunner:
                         now_ms=int(time.time() * 1000),
                     )
                     self._check_quality_monitor(int(time.time() * 1000))
-                    self._maybe_poll_news()
                 except Exception as exc:
                     self._scan_retry_counts[cur_bucket] = attempt_no
                     logger.error("15m Vika Hybrid scan error (attempt %d/3): %s", attempt_no, exc)

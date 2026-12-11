@@ -27,7 +27,7 @@ class _Sess:
         self.cp_status, self.an_status = cp_status, an_status
         self.posts, self.gets = [], []
 
-    def get(self, url, params=None, timeout=None):
+    def get(self, url, params=None, timeout=None, headers=None):
         self.gets.append((url, params))
         if "cryptopanic" in url:
             return _Resp({"results": self.cp_posts}, self.cp_status)
@@ -72,8 +72,10 @@ def test_strong_bullish_news_proposes_no_short_freeze(monkeypatch):
         text, kb = sent[0]
         assert "ETH" in text and "ШОРТОВ" in text
         cbs = [b["callback_data"] for b in kb["inline_keyboard"][0]]
-        assert cbs == ["nf:ETHUSDT:SHORT:24", "nf:ETHUSDT:SHORT:72", "nf_no"]
-        assert not NW.is_frozen(j, "ETHUSDT", "SHORT", NOW)  # nothing frozen without owner's click
+        assert cbs == ["nf:ETHUSDT:SHORT:24", "nf:ETHUSDT:SHORT:72", "nf_un:ETHUSDT:SHORT"]
+        # immediate 2h auto-freeze until the owner decides; expires by itself
+        assert NW.is_frozen(j, "ETHUSDT", "SHORT", NOW) and "Уже заморожено на 2ч" in text
+        assert not NW.is_frozen(j, "ETHUSDT", "SHORT", NOW + 2 * 3_600_000 + 1)
         # same news is not rated / proposed twice
         assert w.poll_once(NOW) == 0 and len(sess.posts) == 1
 
@@ -178,3 +180,33 @@ def test_telegram_freeze_buttons_and_newskey(monkeypatch):
         w.session = _Sess(cp_status=401)
         VikaTelegramUI._handle_newskey(ui, "/newskey BADKEY12345678", "1", 80)
         assert j.get_kv(NW.KV_CP_KEY) == "" and "не прошёл проверку" in out[-1]
+
+
+def test_no_auto_freeze_when_disabled(monkeypatch):
+    sess = _Sess(cp_posts=[_cp(11, "ETH exploit", "ETH")],
+                 ratings=[{"i": 0, "coin": "ETH", "direction": "bullish", "strength": "strong"}])
+    with tempfile.TemporaryDirectory() as tmp:
+        w, j, sent = _watch(tmp, sess, monkeypatch)
+        w.cfg = NW.NewsConfig(auto_freeze_hours=0)
+        assert w.poll_once(NOW) == 1
+        assert not NW.is_frozen(j, "ETHUSDT", "SHORT", NOW)
+        assert [b["callback_data"] for b in sent[0][1]["inline_keyboard"][0]][-1] == "nf_no"
+
+
+def test_anthropic_key_from_db_and_aikey(monkeypatch):
+    from ai_trader_v2.telegram_ui import VikaTelegramUI
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    with tempfile.TemporaryDirectory() as tmp:
+        j = VikaJournal(Path(tmp) / "a.db")
+        w = NW.NewsWatch(NW.NewsConfig(), j, lambda t, kb: None, ["ETHUSDT"], ["ETHUSDT"], session=_Sess())
+        assert w.anthropic_key() == ""
+        out, deleted = [], []
+        ui = SimpleNamespace(journal=j, news=w, send_message=lambda t, **k: out.append(t), delete_message=lambda c, m: deleted.append(m))
+        key = "sk-ant-api03-" + "A" * 40
+        VikaTelegramUI._handle_aikey(ui, "/aikey " + key, "1", 9)
+        assert deleted == [9] and w.anthropic_key() == key and key not in out[-1]
+        VikaTelegramUI._handle_aikey(ui, "/aikey hello", "1", 10)
+        assert "не ключ Anthropic" in out[-1] and w.anthropic_key() == key
+        VikaTelegramUI._handle_aikey(ui, "/aikey off", "1", 11)
+        assert w.anthropic_key() == ""
