@@ -578,7 +578,7 @@ class TestB0N7AndQ4(unittest.TestCase):
             status_txt = tg.format_status() + "\n" + tg.format_settings()  # static settings moved to ⚙️ Настройки
             pos_txt = tg.format_open_positions()
             welcome_txt = tg.format_startup_welcome({"DOTUSDT": "OK (15x Isolated)"})
-            self.assertIn("Q4 (Swing Trap)", sent[-3])  # Q4 entry notification
+            self.assertIn("ВХОД |", sent[-3])  # short entry notification (key is not shown any more)
             self.assertIn("Добор Q4 (Swing Trap): 🟢 вкл", status_txt)
             self.assertIn("Q4 (Swing Trap)", pos_txt)
             self.assertIn("Добор]", pos_txt)
@@ -653,7 +653,7 @@ class TestB0N7AndQ4(unittest.TestCase):
             mock.positions.pop("HBARUSDT")
             mock.closed_pnl_by_sym["HBARUSDT"] = [{"updatedTime": str(int(time.time() * 1000)), "closedPnl": "35.0", "avgExitPrice": "98.5"}]
             ex_off.sync_with_exchange()
-            self.assertTrue(any("Q4 (Swing Trap)" in m for m in sent_off))
+            self.assertTrue(any("ВЫХОД | HBAR" in m for m in sent_off))
 
             tg_off = VikaTelegramUI(cfg_off, ex_off, journal, get_latest_evals=lambda: {})
             self.assertIn("Добор Q4 (Swing Trap): ⚪ выкл", tg_off.format_settings())
