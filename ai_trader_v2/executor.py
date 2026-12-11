@@ -1422,8 +1422,7 @@ class VikaExecutor:
             msg = (
                 f"🚀 <b>ВХОД | {sym.replace('USDT', '')} {badge}</b>{storm_tag}{mode_tag}\n"
                 f"Вход: <code>{entry_price}</code>\n"
-                f"TP: <code>{tp_price}</code> ({'+' if side == 'LONG' else '−'}{tp_pct*100:.1f}%) | "
-                f"SL: <code>{sl_price}</code> ({'−' if side == 'LONG' else '+'}{sl_pct*100:.1f}%)\n"
+                f"TP <code>{tp_price}</code> — SL <code>{sl_price}</code>\n"
                 f"Маржа: <code>${reserved_total:,.1f}</code> ({m_pct:.1f}% баланса) | резерв счёта {snap_after['reserve_pct']:.1f}%"
             )
             logger.info(
