@@ -770,7 +770,7 @@ def test_variant5_telegram_ui_storm_slot_toggle_and_2step_lock_reset() -> None:
             }
         })
         assert journal.get_storm_slot_pct_mode() == 100
-        assert "слот ×1" in edited_msgs[-1][0]  # storm line in the compact status shows the new size
+        assert "Vika Hybrid" in edited_msgs[-1][0]  # status re-rendered after the toggle
 
         # Simulate restart: new journal & executor reading same SQLite DB
         journal2 = VikaJournal(db_path)

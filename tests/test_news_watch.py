@@ -205,4 +205,4 @@ def test_telegram_freeze_buttons(monkeypatch):
         VikaTelegramUI._handle_news_callback(ui, "nf:BTCUSDT:SHORT:24", cq, "1", 5)
         assert not NW.is_frozen(j, "BTCUSDT", "SHORT")
         lines = VikaTelegramUI._news_lines(SimpleNamespace(news=w, _news_freezes=lambda: []))
-        assert lines == ["📰 Новости: <b>вкл</b> (7 источников)"]
+        assert lines == ["📰 Новости: вкл"]

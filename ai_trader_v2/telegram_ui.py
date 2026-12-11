@@ -448,39 +448,22 @@ class VikaTelegramUI:
     # ------------------------------------------------------------------
     # L2_news View Formatters
     # ------------------------------------------------------------------
-    def _btc_block(self, btc: Any, now_ms: int) -> List[str]:
-        """Regime, storm/ATR, next re-evaluation times and distance to the switch levels."""
+    def _btc_line(self, btc: Any) -> str:
+        """One line: regime + storm with the daily ATR % vs threshold."""
         if btc is None:
-            return ["⏳ Режим BTC: ещё считается (первый скан)"]
-        h4_ms, day_ms = 4 * 3_600_000, 86_400_000
+            return "BTC: ⏳ режим ещё считается"
         if btc.allow_short:
-            mode = "🔴 Режим: <b>только ШОРТЫ</b>"
+            mode = "🔴 только шорты"
         elif btc.allow_long:
-            mode = "🟢 Режим: <b>только ЛОНГИ</b>"
+            mode = "🟢 только лонги"
         else:
-            mode = "⚪ Режим: <b>СПИМ</b> (лонги и шорты закрыты)"
-        dir4 = "вверх" if btc.v1_long else ("вниз" if btc.v1_short else "флэт")
-        dir1 = "выше" if btc.d1_dir == 1 else "ниже"
-        b15 = " | 15м ▲" if btc.btc_15m_up is True else (" | 15м ▼" if btc.btc_15m_up is False else "")
+            mode = "⚪ спим (лонги и шорты закрыты)"
         thr = float(self.cfg.get("storm_atr1d_threshold_pct", 4.0) or 4.0)
         if btc.in_storm:
-            mult = self.executor.get_effective_storm_size_mult()
-            storm = (
-                f"⚡ <b>ШТОРМ</b>: ATR дня <code>{btc.atr1d_pct:.2f}%</code> (порог {thr:g}%) → слот ×{mult:g}, "
-                f"SL −{self.executor.storm_sl_pct * 100:g}% / TP +{self.executor.storm_tp_pct * 100:g}%"
-            )
+            storm = f"⚡ шторм (ATR <code>{btc.atr1d_pct:.2f}%</code> &gt; {thr:g}%)"
         else:
-            storm = f"🌤 Без шторма: ATR дня <code>{btc.atr1d_pct:.2f}%</code> (шторм при &gt; {thr:g}%)"
-        nxt4 = ((now_ms // h4_ms) + 1) * h4_ms
-        nxtd = ((now_ms // day_ms) + 1) * day_ms
-        d4 = (btc.close_4h / btc.ema50_4h - 1.0) * 100.0 if btc.ema50_4h else 0.0
-        d1 = (btc.close_1d / btc.ema20_1d - 1.0) * 100.0 if btc.ema20_1d else 0.0
-        return [
-            f"{mode}  <i>(4H {dir4}, 1D {dir1} EMA20{b15})</i>",
-            storm,
-            f"🕐 Пересчёт: 4H в <code>{fmt_warsaw_ts_ms(nxt4, '%H:%M')}</code>, день (1D и ATR) в <code>{fmt_warsaw_ts_ms(nxtd, '%H:%M')}</code>",
-            f"📏 BTC от EMA50 4H: <code>{d4:+.1f}%</code> | от EMA20 1D: <code>{d1:+.1f}%</code> <i>(смена знака = смена режима)</i>",
-        ]
+            storm = f"🌤 без шторма (ATR <code>{btc.atr1d_pct:.2f}%</code>, шторм при &gt; {thr:g}%)"
+        return f"BTC: <b>{mode}</b> | {storm}"
 
     def _pauses_line(self, now_ms: int) -> List[str]:
         parts: List[str] = []
@@ -516,25 +499,25 @@ class VikaTelegramUI:
         run_state = "⏸ ПАУЗА" if paused else (f"🚨 СТОП -{self.executor.daily_loss_limit_pct:.0f}% UTC" if daily_halted else "▶️ В РАБОТЕ")
         limit_lbl = f"-{self.executor.daily_loss_limit_pct:.0f}%" if self.executor.daily_loss_limit_pct > 0 else "выкл"
         macro_line = macro_st.short_label if macro_st else "⚪ календарь не подключён"
-        res_icon = "🔴" if snap["reserve_pct"] >= 78.0 else ("🟡" if snap["reserve_pct"] >= 60.0 else "🟢")
 
         lines = [f"📊 <b>Vika Hybrid | Bybit {self.executor.mode.upper()} | {run_state}</b>"]
         if not self.executor.margin_mode_verified:
             safe_err = str(self.executor.margin_mode_error).replace("<", "&lt;").replace(">", "&gt;")
             lines.append(f"🚨 <b>ОШИБКА ИЗОЛИРОВАННОЙ МАРЖИ — ВХОДЫ ЗАБЛОКИРОВАНЫ:</b> <code>{safe_err}</code>")
-        lines.extend(self._btc_block(btc, now_ms))
+        news = self._news_lines()
+        news_head = news[0] if news else ""
         lines.extend([
+            self._btc_line(btc),
             *( [r3s] if (r3s := self._r3_line()) else [] ),
-            f"🗓 Макро (Europe/Warsaw): {macro_line}",
-            "",
-            f"💰 Баланс: <b>${ds['current_equity']:,.2f}</b> (плав. <code>{snap['unr_open']:+,.2f}$</code>)",
-            f"📅 День (UTC): <b>{ds['daily_pnl_usd']:+,.2f}$ ({ds['daily_pnl_pct']:+.2f}%)</b> | стоп <code>{limit_lbl}</code>",
-            f"🏆 Итого: <b>{stats['pnl_usd']:+,.2f}$</b> | {stats['trades']} сделок | WR {stats['wr']:.1f}% | стопов {stats['sl']} | BE {stats['be']}",
+            f"💰 <b>${ds['current_equity']:,.2f}</b> (плав. <code>{snap['unr_open']:+,.2f}$</code>) | "
+            f"день <b>{ds['daily_pnl_usd']:+,.2f}$</b> / стоп <code>{limit_lbl}</code>",
+            f"🏆 <b>{stats['pnl_usd']:+,.2f}$</b> | {stats['trades']} сделок | WR {stats['wr']:.1f}% | стопов {stats['sl']}",
             *( [ql] if (ql := self._quality_line()) else [] ),
             f"🧩 Позиции: шорт <b>{snap['open_short']}/{self.executor.max_same_dir}</b> | лонг <b>{snap['open_long']}/{self.executor.max_same_dir}</b> | "
-            f"всего <b>{snap['open_total']}/{self.executor.max_open}</b> | {res_icon} резерв {snap['reserve_pct']:.1f}%",
-            *self._news_lines(),
-            *self._pauses_line(now_ms),
+            f"всего <b>{snap['open_total']}/{self.executor.max_open}</b>",
+            " | ".join(x for x in (news_head, self._pauses_line(now_ms)[0]) if x),
+            *news[1:],
+            f"🗓 Макро: {macro_line}",
         ])
         if self.executor.stale_warnings:
             lines.append("\n⚠️ <b>Внешние позиции/ордера на бирже:</b>")
@@ -586,6 +569,7 @@ class VikaTelegramUI:
             f"🎯 Добор Q4 (Swing Trap): {q4_state}",
             f"💼 Кап слота: <code>{cap_tag}</code> | Резерв Bybit: <b>{snap['reserve_pct']:.1f}% / {snap['limit_pct']:.0f}%</b> (<code>${snap['reserved_usd']:,.1f}</code>)",
             f"🧊 Паузы после Hard SL: AC {self.executor.ac_pause_hours}ч | SL-кулдаун монеты <code>{self.executor.coin_sl_cooldown_hours}ч</code> | Probation ({self.executor.probation_pause_days}д)",
+            "🗓 Макрокалендарь: Europe/Warsaw, пауза входов [-60м..+45м) вокруг FOMC/CPI/NFP",
         ])
 
     def format_open_positions(self) -> str:
@@ -877,9 +861,8 @@ class VikaTelegramUI:
             return []
         if not n.cfg.enabled:
             return ["📰 Новости: <b>выкл</b>"]
-        n_src = len(n.cfg.feeds) + (1 if n.cfg.use_bybit_announcements else 0)
         warn = "" if n.anthropic_key() else " | ⚠️ нет ключа модели"
-        lines = [f"📰 Новости: <b>вкл</b> ({n_src} источников){warn}"]
+        lines = [f"📰 Новости: вкл{warn}"]
         for sym, side, until in self._news_freezes():
             lines.append(
                 f"  🧊 {sym.replace('USDT', '')} без {'шортов' if side == 'SHORT' else 'лонгов'} до "
