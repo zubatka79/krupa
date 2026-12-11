@@ -153,7 +153,7 @@ class TestLeverageGate(unittest.TestCase):
             self.assertEqual(client.place_calls, [])
 
             state["fail"] = False
-            ex._setup_retry_ts["DOTUSDT"] = 0.0
+            ex._setup_retry_ts.pop("DOTUSDT", None)  # "never tried": independent of host uptime (monotonic clock)
             pid = ex.open_signal(_short_ev("DOTUSDT", "K1_EMA_TREND_PB", bar_ts=1_795_000_900_000))
             self.assertIsNotNone(pid)
             self.assertNotIn("DOTUSDT", ex.setup_failed)

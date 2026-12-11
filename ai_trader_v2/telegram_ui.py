@@ -320,6 +320,10 @@ class VikaTelegramUI:
             "inline_keyboard": [
                 [{"text": f"💼 Депозит: {dep_mode}%", "callback_data": "toggle_deposit_pct"}],
                 [{"text": f"⚡ Шторм слот: {storm_slot_mode}%", "callback_data": "toggle_storm_slot_pct"}],
+                *(
+                    [[{"text": "📅 Снять только дневной стоп", "callback_data": "reset_daily_prompt"}]]
+                    if self.journal.is_daily_halted() else []
+                ),
                 [{"text": "🔓 Сброс блокировок", "callback_data": "reset_locks_prompt"}],
                 [{"text": "🧹 Сброс статистики", "callback_data": "reset_stats_prompt"}],
             ]
@@ -342,6 +346,10 @@ class VikaTelegramUI:
                 ]
             ]
         }
+
+    def _daily_limit_label(self) -> str:
+        lim = float(self.executor.daily_loss_limit_pct)
+        return f"-{lim:g}%" if lim > 0 else "выкл"
 
     def _format_reset_locks_report(self, res: Dict[str, Any]) -> str:
         cleared: List[str] = []
@@ -471,6 +479,7 @@ class VikaTelegramUI:
             f"💰 Баланс: <b>${ds['current_equity']:,.2f}</b> (uPnL: <code>{snap['unr_open']:+,.2f}$</code>)",
             f"📅 День (UTC): <b>{ds['daily_pnl_usd']:+,.2f}$ ({ds['daily_pnl_pct']:+.2f}%)</b> | Лимит: <code>{limit_lbl}</code>",
             f"🏆 Итого: <b>{stats['pnl_usd']:+,.2f}$</b> | Сделок: <code>{stats['trades']}</code> (WR <code>{stats['wr']:.1f}%</code> | HardSL <code>{stats['sl']}</code> | BE <code>{stats['be']}</code>)",
+            *( [ql] if (ql := self._quality_line()) else [] ),
             "",
         ])
         lines.extend([
@@ -766,6 +775,17 @@ class VikaTelegramUI:
             lines.append("  • Отклонений по фильтрам за 24ч не зафиксировано")
         return "\n".join(lines)
 
+    def _quality_line(self) -> Optional[str]:
+        """Rolling live WR / hard-stop rate vs backtest (display only)."""
+        try:
+            from ai_trader_v2 import quality_monitor as QM
+            qc = QM.QualityConfig.from_cfg(self.cfg.get("quality_monitor"))
+            if not qc.enabled:
+                return None
+            return QM.format_line(self.journal.get_rolling_quality(qc.window), qc)
+        except Exception:
+            return None
+
     def _r3_line(self) -> Optional[str]:
         """One-line R3 status for Telegram (display only, never affects trading)."""
         if self.get_r3_status is None:
@@ -1009,13 +1029,40 @@ class VikaTelegramUI:
                 self._answer_callback(cq["id"])
                 self.send_message(
                     "⚠️ <b>ПОДТВЕРЖДЕНИЕ: СБРОС БЛОКИРОВОК ВХОДОВ</b>\n\n"
-                    f"Будут сброшены: дневной стоп (-8% UTC), паузы AC {self.executor.ac_pause_hours}ч, карантин Coin Probation, "
+                    f"Будут сброшены: дневной стоп ({self._daily_limit_label()} UTC), паузы AC {self.executor.ac_pause_hours}ч, карантин Coin Probation, "
                     "все кулдауны и счётчик AntiSalvo.\n"
+                    "<i>Нужно снять только дневной стоп? Используйте кнопку «📅 Снять только дневной стоп» — паузы после стопов останутся.</i>\n"
                     "<b>Открытые позиции и их SL/TP на бирже затронуты НЕ будут.</b>\n\n"
                     "Подтвердить сброс?",
                     reply_markup=self._reset_locks_confirm_keyboard(),
                     chat_id=cid,
                 )
+            elif cdata == "reset_daily_prompt":
+                self._answer_callback(cq["id"])
+                self.send_message(
+                    "⚠️ <b>СНЯТЬ ТОЛЬКО ДНЕВНОЙ СТОП</b>\n\n"
+                    f"Дневной стоп ({self._daily_limit_label()} UTC) будет снят, отсчёт дня начнётся заново от текущего баланса.\n"
+                    f"Паузы AC {self.executor.ac_pause_hours}ч, карантин Coin Probation и кулдауны <b>останутся</b>.\n"
+                    "<b>Открытые позиции и их SL/TP не затрагиваются.</b>\n\n"
+                    "Подтвердить?",
+                    reply_markup={"inline_keyboard": [[
+                        {"text": "✅ Да, снять дневной стоп", "callback_data": "reset_daily_confirm"},
+                        {"text": "❌ Отмена", "callback_data": "reset_locks_cancel"},
+                    ]]},
+                    chat_id=cid,
+                )
+            elif cdata == "reset_daily_confirm":
+                was = self.executor.reset_daily_stop_only()
+                self._answer_callback(cq["id"], "📅 Дневной стоп снят" if was else "Дневной стоп не был активен")
+                txt = (
+                    "📅 <b>Дневной стоп снят.</b> Отсчёт дня начат заново от текущего баланса. Паузы после стопов не тронуты."
+                    if was else "ℹ️ Дневной стоп сейчас не активен — ничего не изменено."
+                )
+                if msg_id > 0:
+                    self.edit_message_text(cid, msg_id, txt, reply_markup={"inline_keyboard": []})
+                else:
+                    self.send_message(txt, chat_id=cid)
+                self.send_message(self.format_status(), reply_markup=self._status_inline_keyboard(), chat_id=cid)
             elif cdata == "reset_locks_confirm":
                 res = self.executor.reset_all_entry_locks()
                 self._answer_callback(cq["id"], "🔓 Блокировки сброшены")

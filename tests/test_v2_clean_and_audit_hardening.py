@@ -615,8 +615,8 @@ def test_variant5_adx15_rvol_100pct_slot_and_warsaw_dst_news_filter() -> None:
         assert pid is not None
         pos = journal.get_position_by_id(pid)
         assert pos is not None
-        assert abs(float(pos["margin_usd"]) - 400.0) < 2.0
-        assert abs(float(pos["reserved_margin_usd"]) - 400.0) < 2.0
+        assert abs(float(pos["margin_usd"]) - 300.0) < 2.0  # $2000 * 15%
+        assert abs(float(pos["reserved_margin_usd"]) - 300.0) < 2.0
         assert pos["dca_status"] == "NONE" and pos["dca_order_id"] == ""
         mkt_orders = [c for c in mock.place_calls if c.get("orderType") == "Market"]
         dca_orders = [c for c in mock.place_calls if c.get("orderType") == "Limit" and not c.get("reduceOnly")]
@@ -737,15 +737,15 @@ def test_variant5_telegram_ui_storm_slot_toggle_and_2step_lock_reset() -> None:
             assert "100% одним ордером" in txt
             assert "ADX15 ≥ 18" in txt and "LONG RVOL ≥ 1.1" in txt
             assert "Europe/Warsaw" in txt
-            assert "20%" in txt and "11%" in txt
+            assert "15%" in txt and "8.25%" in txt  # slot 15% / storm 15% x 0.55
             assert "Trail(15m)" in txt
 
         kb = tg._status_inline_keyboard()
         cb_ids = [btn["callback_data"] for row in kb["inline_keyboard"] for btn in row]
-        assert cb_ids == ["toggle_deposit_pct", "toggle_storm_slot_pct", "reset_locks_prompt"]
+        assert cb_ids[:3] == ["toggle_deposit_pct", "toggle_storm_slot_pct", "reset_locks_prompt"]
         assert tg._positions_inline_keyboard() is None
 
-        # 2. Storm Slot 50% (default 0.55x) -> $220 margin; toggle to 100% -> 1.0x = $400 margin + survives restart
+        # 2. Storm Slot 50% (default 0.55x) -> $165 margin; toggle to 100% -> 1.0x = $300 margin + survives restart
         assert journal.get_storm_slot_pct_mode() == 50
         ev_dot = CoinEvaluation(
             symbol="DOTUSDT", key="K1_EMA_TREND_PB", bar_ts=1_795_000_000_000, close_price=100.0, rvol=1.6,
@@ -756,7 +756,7 @@ def test_variant5_telegram_ui_storm_slot_toggle_and_2step_lock_reset() -> None:
         pid_50 = ex.open_signal(ev_dot)
         assert pid_50 is not None
         pos_50 = journal.get_position_by_id(pid_50)
-        assert abs(float(pos_50["margin_usd"]) - 220.0) < 1.0
+        assert abs(float(pos_50["margin_usd"]) - 165.0) < 1.0
         assert abs(float(pos_50["sl_price"]) - 105.0) < 0.05  # Storm -5% SL preserved
         assert abs(float(pos_50["tp_price"]) - 95.5) < 0.05   # Storm +4.5% TP (H2.3)
 
@@ -770,7 +770,7 @@ def test_variant5_telegram_ui_storm_slot_toggle_and_2step_lock_reset() -> None:
             }
         })
         assert journal.get_storm_slot_pct_mode() == 100
-        assert "20%</code> шторм" in edited_msgs[-1][0]
+        assert "15%</code> шторм" in edited_msgs[-1][0]
 
         # Simulate restart: new journal & executor reading same SQLite DB
         journal2 = VikaJournal(db_path)
@@ -787,7 +787,7 @@ def test_variant5_telegram_ui_storm_slot_toggle_and_2step_lock_reset() -> None:
         pid_100 = ex2.open_signal(ev_sol)
         assert pid_100 is not None
         pos_100 = journal2.get_position_by_id(pid_100)
-        assert abs(float(pos_100["margin_usd"]) - 400.0) < 1.0
+        assert abs(float(pos_100["margin_usd"]) - 300.0) < 1.0
         assert abs(float(pos_100["sl_price"]) - 105.0) < 0.05
         assert abs(float(pos_100["tp_price"]) - 95.5) < 0.05
 
@@ -859,17 +859,20 @@ def test_bybit_10006_rate_limit_retry_backoff() -> None:
     rate_err = {"retCode": 10006, "retMsg": "Too many visits. Exceeded the API Rate Limit."}
     ok_kline = {"retCode": 0, "result": {"list": [["1760000000000", "100", "101", "99", "100.5", "10", "1000"]]}}
 
-    # 1. fetch_recent_klines succeeds on 4th attempt (after 3 retries with 0.5, 1.0, 1.5s)
+    # 1. fetch_recent_klines succeeds on 4th attempt; retCode 10006 back-off is exponential 0.6/1.2/2.4s (+ jitter, patched to 0)
     fake_sess = MagicMock()
     fake_sess.get.side_effect = [_mk_resp(rate_err), _mk_resp(rate_err), _mk_resp(rate_err), _mk_resp(ok_kline)]
     sleeps: List[float] = []
     cli = BybitClient(mode="paper")
     with patch("ai_trader_v2.run_ai_trader._get_thread_session", return_value=fake_sess), patch(
         "ai_trader_v2.run_ai_trader.time.sleep", side_effect=sleeps.append
-    ):
+    ), patch("ai_trader_v2.run_ai_trader.random.uniform", return_value=0.0):
         df = fetch_recent_klines(cli, "DOTUSDT", "15", limit=10)
     assert len(df) == 1 and float(df["close"].iloc[0]) == 100.5
-    assert sleeps == [0.5, 1.0, 1.5]
+    # time.sleep is mocked, so the shared pacing back-off also "sleeps" the same delay once more: keep unique steps
+    retry_sleeps = [round(x, 3) for x in sleeps if round(x, 3) in (0.6, 1.2, 2.4)]
+    assert [x for i, x in enumerate(retry_sleeps) if i == 0 or x != retry_sleeps[i - 1]] == [0.6, 1.2, 2.4]
+    assert fake_sess.get.call_count == 4
 
     # 2. BybitClient._public_get succeeds on 4th attempt (after 3 retries with 0.5, 1.0, 1.5s)
     fake_pub = MagicMock()
@@ -932,8 +935,8 @@ def test_telegram_scan_report_and_bot_errors_buttons() -> None:
                 symbol="LTCUSDT", key="K6_VWAP_RECLAIM", bar_ts=now_ms, close_price=80.0, rvol=1.5,
                 adx15=22.0, bbw15=2.0, atr15_pct=0.4, funding_rate=0.0, funding_bps=0.0,
                 div4h_bear_strong=False, div4h_bull_strong=False, n2_blocked=False, slope4h_pct=-0.4,
-                retail_ls_z=-1.45, retail_ls_available=True, raw_signal="SHORT", final_signal=None,
-                block_reason="RETAIL_LS_z=-1.45",
+                retail_ls_z=-1.65, retail_ls_available=True, raw_signal="SHORT", final_signal=None,
+                block_reason="RETAIL_LS_z=-1.65",
             ),
         }
         l_evals = {
@@ -969,7 +972,7 @@ def test_telegram_scan_report_and_bot_errors_buttons() -> None:
         assert "Топ-5 ближайших к сделке" in scan_msg
         assert "DOT" in scan_msg and "макропауза" in scan_msg
         assert "SOL" in scan_msg and "ADX15 14.2 &lt; 18" in scan_msg
-        assert "LTC" in scan_msg and "Retail L/S z=-1.45 &lt; -1.0" in scan_msg
+        assert "LTC" in scan_msg and "Retail L/S z=-1.65 &lt; -1.5" in scan_msg
         assert "HBAR" in scan_msg and "RVOL 0.85 &lt; 1.1" in scan_msg
         assert "Сводка за 24ч" in scan_msg
 
@@ -1139,11 +1142,11 @@ def test_h23_variant_a_trailing_taper_btc15_and_sl_cooldown() -> None:
             )
 
         t0 = 1_795_000_000_000
-        # 2. GentleTaper [1.0, 1.0, 0.85, ...]: 1st SHORT=$400, 2nd SHORT=$400, 3rd SHORT=$340 (0.85x), contra LONG=$160 (0.40x)!
+        # 2. GentleTaper [1.0, 1.0, 0.85, ...]: 1st SHORT=$300, 2nd SHORT=$300, 3rd SHORT=$255 (0.85x), contra LONG=$120 (0.40x)!
         p1 = ex.open_signal(_ev("DOTUSDT", "K1_EMA_TREND_PB", "SHORT", t0, aligned=True))
         p2 = ex.open_signal(_ev("SOLUSDT", "K6_VWAP_RECLAIM", "SHORT", t0, aligned=True))
         p3 = ex.open_signal(_ev("ADAUSDT", "K8_SUPERTREND_BO", "SHORT", t0 + M15_MS, aligned=True))
-        # Allow LONG on L2 (d1_dir=+1) while BTC 15m is DOWN (contra -> 0.40x = $160)
+        # Allow LONG on L2 (d1_dir=+1) while BTC 15m is DOWN (contra -> 0.40x = $120)
         ex.last_btc_regime = BtcL2Regime(
             bar_ts_4h=1_795_000_000_000, close_4h=60000.0, ema20_4h=59000.0, ema50_4h=58000.0,
             v1_long=True, v1_short=True, day_ts_1d=1_795_000_000_000, close_1d=60000.0, ema20_1d=59000.0,
@@ -1156,10 +1159,10 @@ def test_h23_variant_a_trailing_taper_btc15_and_sl_cooldown() -> None:
             d1_dir=-1, atr1d_pct=3.0, in_storm=False, btc_1h_up=False, btc_15m_up=False,
         )
         assert all(x is not None for x in (p1, p2, p3, p4))
-        assert abs(float(journal.get_position_by_id(p1)["margin_usd"]) - 400.0) < 2.0
-        assert abs(float(journal.get_position_by_id(p2)["margin_usd"]) - 400.0) < 2.0
-        assert abs(float(journal.get_position_by_id(p3)["margin_usd"]) - 340.0) < 2.0
-        assert abs(float(journal.get_position_by_id(p4)["margin_usd"]) - 160.0) < 2.0
+        assert abs(float(journal.get_position_by_id(p1)["margin_usd"]) - 300.0) < 2.0
+        assert abs(float(journal.get_position_by_id(p2)["margin_usd"]) - 300.0) < 2.0
+        assert abs(float(journal.get_position_by_id(p3)["margin_usd"]) - 255.0) < 2.0
+        assert abs(float(journal.get_position_by_id(p4)["margin_usd"]) - 120.0) < 2.0
 
         # 3. Variant A closed-15m Trailing Stop (+1.5% / 0.55%) on DOTUSDT SHORT (entry=100.0)
         # Bar +1: close=98.90 (+1.10%) -> BE (+0.30% -> 99.70), trail_active still 0

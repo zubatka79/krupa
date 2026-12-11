@@ -321,10 +321,10 @@ def test_3_executor_dca_be_hard_sl_antisalvo_and_telegram() -> None:
 
         act = journal.get_active_positions()
         assert len(act) == 2
-        # Verify 2-Step DCA placed: $2000 * 20% = $400 full slot -> Leg 1 = 50% ($200), Leg 2 = 50% ($200), reserved = ~$400
+        # Verify 2-Step DCA placed: $2000 * 15% = $300 full slot -> Leg 1 = 50% ($150), Leg 2 = 50% ($150), reserved = ~$300
         assert act[0]["dca_status"] == "PENDING" and act[0]["dca_order_id"]
-        assert abs(float(act[0]["margin_usd"]) - 200.0) < 3.0
-        assert abs(float(act[0]["reserved_margin_usd"]) - 400.0) < 5.0
+        assert abs(float(act[0]["margin_usd"]) - 150.0) < 3.0
+        assert abs(float(act[0]["reserved_margin_usd"]) - 300.0) < 5.0
         assert abs(float(act[0]["be_lock_price"]) - 99.70) < 1e-3  # SHORT +0.30% profit lock
 
         # 2) Test BE +0.30% on DOTUSDT -> MUST move SL to 99.70, synchronously cancel DCA limit & free reserved margin!
@@ -392,14 +392,15 @@ def test_3_executor_dca_be_hard_sl_antisalvo_and_telegram() -> None:
 
         assert "Vika Hybrid" in welcome and "Vika Hybrid" in status
         assert "100% одним ордером" in welcome and "×0.55" in welcome
-        assert "10x ISOLATED" in status and "5×20%" in status and "Резерв Bybit" in status and "100% одним ордером" in status
+        assert "10x ISOLATED" in status and "5×15%" in status and "Резерв Bybit" in status and "100% одним ордером" in status
         assert "Лимит: <code>-8%</code>" in status
         assert "Probation (14д)" in status
         assert "FOMC" in macro_v and "CPI" in macro_v and "NFP" in macro_v and f"AC {ex.ac_pause_hours}ч" in macro_v
         assert "2 Hard SL / 21д → 14д" in macro_v
-        assert "All-Thick-18 (18L + 18S)" in portfolio
-        assert "SHORT (18 | допущено: 1)" in portfolio and "⚪ <b>LONG (18 | откл. BTC)" in portfolio
-        assert "⛔ <code>LTC" in portfolio and "🟢 <code>DOT" in portfolio and "⚪ <code>HBAR" in portfolio
+        assert "All-Thick-18 (19L + 17S)" in portfolio
+        # retail_ls_max_abs_z = 1.5: LTC short with z=-1.4 is now admitted (was blocked at 1.0)
+        assert "SHORT (17 | допущено: 2)" in portfolio and "⚪ <b>LONG (19 | откл. BTC)" in portfolio
+        assert "🟢 <code>LTC" in portfolio and "🟢 <code>DOT" in portfolio and "⚪ <code>HBAR" in portfolio
         assert "[HARD_SL]" in history and "[BE]" in history
 
         # Storm cap check
@@ -518,9 +519,9 @@ def test_5_m2_slot12_migration_and_storm_sizing() -> None:
         assert pid is not None
         pos = j_pre.get_position_by_id(pid)
         assert pos is not None
-        # $2000 * 20% * 0.55 = $220 full storm slot -> 40% Leg 1 ($88), 60% Leg 2 ($132), reserved = $220
-        assert abs(float(pos["margin_usd"]) - 88.0) < 2.0, f"Unexpected storm Leg-1 margin: {pos['margin_usd']}"
-        assert abs(float(pos["reserved_margin_usd"]) - 220.0) < 4.0, f"Unexpected storm reserved: {pos['reserved_margin_usd']}"
+        # $2000 * 15% * 0.55 = $165 full storm slot -> 40% Leg 1 ($66), 60% Leg 2 ($99), reserved = $165
+        assert abs(float(pos["margin_usd"]) - 66.0) < 2.0, f"Unexpected storm Leg-1 margin: {pos['margin_usd']}"
+        assert abs(float(pos["reserved_margin_usd"]) - 165.0) < 4.0, f"Unexpected storm reserved: {pos['reserved_margin_usd']}"
     print("[PASS] 5. Variant 5 100%-slot one-time DB migration (idempotent) & Storm 0.5x sizing verified")
 
 

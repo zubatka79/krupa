@@ -256,6 +256,14 @@ class VikaExecutor:
             logger.info("Manual entry locks reset executed: %s", res)
             return res
 
+    def reset_daily_stop_only(self) -> bool:
+        """Lift only today's daily stop (count restarts from current equity); all other pauses stay."""
+        with self._lock:
+            eq, _ = self.refresh_balance()
+            was = self.journal.reset_daily_stop_only(eq)
+            logger.info("Manual daily-stop-only reset: was_active=%s, new start equity=%.2f", was, eq)
+            return was
+
     def _safe_sl_pct(self, sym: str, raw_sl_pct: float) -> float:
         """Clamp SL distance inside Isolated Margin liquidation threshold with maintenance margin buffer."""
         if self.margin_mode != "ISOLATED":
@@ -1494,7 +1502,8 @@ class VikaExecutor:
                 err = close_exc
 
         now = time.monotonic()
-        if now - self._sl_alert_ts.get(sym, 0.0) >= SL_ALERT_EVERY_SEC:
+        last_alert = self._sl_alert_ts.get(sym)  # None = never alerted (monotonic clock is small right after a reboot)
+        if last_alert is None or now - last_alert >= SL_ALERT_EVERY_SEC:
             self._sl_alert_ts[sym] = now
             self.notify(
                 f"🚨 <b>{sym} {side} без стопа на Bybit</b>\n"

@@ -23,6 +23,7 @@
   "max_per_symbol": 1,
   "daily_loss_limit_pct": 8.0,
   "r3_btc_rsi_filter": {"enabled": true, "period": 56, "threshold": 48.98, "bars": 1000, "min_bars": 600},
+  "quality_monitor": {"enabled": true, "window": 50, "min_trades": 20, "bt_winrate": 88.5, "bt_sl_rate": 11.4, "alert_winrate": 82.0, "weekly_report": true},
   "cooldown_bars_long": 2,
   "cooldown_bars_short": 2,
   "cooldown_bars_after_close": 2,

@@ -365,6 +365,31 @@ class VikaJournal:
         with self._lock, self._connect() as conn:
             conn.execute("UPDATE daily_state SET halted = 0, halt_notified = 0 WHERE halted != 0 OR halt_notified != 0")
 
+    def is_daily_halted(self) -> bool:
+        """True if today's (UTC) daily stop is active."""
+        day = self.today_utc()
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT halted FROM daily_state WHERE day_utc = ?", (day,)).fetchone()
+            return bool(row is not None and int(row["halted"]) != 0)
+
+    def reset_daily_stop_only(self, current_equity: float) -> bool:
+        """Lift ONLY today's daily stop and restart the day's count from `current_equity`.
+        AC pauses, Probation, cooldowns and SL history are NOT touched. Returns True if a stop was active."""
+        day = self.today_utc()
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT halted, halt_notified FROM daily_state WHERE day_utc = ?", (day,)).fetchone()
+            was_active = bool(row is not None and (int(row["halted"]) != 0 or int(row["halt_notified"]) != 0))
+            if row is None:
+                return False
+            if was_active and float(current_equity) > 0:
+                conn.execute(
+                    "UPDATE daily_state SET start_equity = ?, halted = 0, halt_notified = 0 WHERE day_utc = ?",
+                    (float(current_equity), day),
+                )
+            elif was_active:
+                conn.execute("UPDATE daily_state SET halted = 0, halt_notified = 0 WHERE day_utc = ?", (day,))
+            return was_active
+
     def reset_all_entry_locks(
         self,
         *,
@@ -385,7 +410,7 @@ class VikaJournal:
         sl_hist_cleared = 0
 
         with self._lock, self._connect() as conn:
-            # 1. Daily stop (-8% UTC)
+            # 1. Daily stop (daily_loss_limit_pct, UTC day)
             row = conn.execute("SELECT halted, halt_notified FROM daily_state WHERE day_utc = ?", (day,)).fetchone()
             if row is not None and (int(row["halted"]) != 0 or int(row["halt_notified"]) != 0):
                 daily_stop_cleared = True
@@ -1024,6 +1049,23 @@ class VikaJournal:
                 (int(limit),),
             ).fetchall()
             return [dict(r) for r in rows]
+
+    def get_rolling_quality(self, window: int = 50) -> Dict[str, Any]:
+        """Last `window` closed trades (all history, SYNC_MISSING excluded): win rate and hard-stop rate in %."""
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT pnl_usd, exit_reason FROM positions WHERE status = 'CLOSED' "
+                "AND COALESCE(exit_reason, '') != 'SYNC_MISSING' ORDER BY closed_at DESC, id DESC LIMIT ?",
+                (int(window),),
+            ).fetchall()
+        n = len(rows)
+        wins = sum(1 for r in rows if float(r["pnl_usd"] or 0.0) > 0)
+        sl_n = sum(1 for r in rows if r["exit_reason"] in ("SL", "HARD_SL"))
+        return {
+            "trades": n,
+            "wr": round(wins / n * 100.0, 1) if n else 0.0,
+            "sl_rate": round(sl_n / n * 100.0, 1) if n else 0.0,
+        }
 
     STATS_BASELINE_KEY = "stats_baseline_ms"
 
