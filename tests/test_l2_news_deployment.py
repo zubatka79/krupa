@@ -377,7 +377,7 @@ def test_3_executor_dca_be_hard_sl_antisalvo_and_telegram() -> None:
         tg = VikaTelegramUI(cfg, ex, journal, get_latest_evals=lambda: evals_s, get_latest_long_evals=lambda: evals_l)
         lev_st = ex.ensure_margin_and_leverage()
         welcome = tg.format_startup_welcome(lev_st)
-        status = tg.format_status()
+        status = tg.format_status() + "\n" + tg.format_settings()  # static settings moved to ⚙️ Настройки
         positions = tg.format_open_positions()
         macro_v = tg.format_macro_and_pauses()
         portfolio = tg.format_portfolio()
@@ -393,7 +393,7 @@ def test_3_executor_dca_be_hard_sl_antisalvo_and_telegram() -> None:
         assert "Vika Hybrid" in welcome and "Vika Hybrid" in status
         assert "100% одним ордером" in welcome and "×0.55" in welcome
         assert "10x ISOLATED" in status and "5×15%" in status and "Резерв Bybit" in status and "100% одним ордером" in status
-        assert "Лимит: <code>-8%</code>" in status
+        assert "стоп <code>-8%</code>" in status and "Дневной стоп: <code>-8%</code>" in status
         assert "Probation (14д)" in status
         assert "FOMC" in macro_v and "CPI" in macro_v and "NFP" in macro_v and f"AC {ex.ac_pause_hours}ч" in macro_v
         assert "2 Hard SL / 21д → 14д" in macro_v
@@ -409,7 +409,7 @@ def test_3_executor_dca_be_hard_sl_antisalvo_and_telegram() -> None:
             v1_long=False, v1_short=True, day_ts_1d=1_794_960_000_000, close_1d=95000, ema20_1d=96000,
             d1_dir=-1, atr1d_pct=5.0, in_storm=True,
         )
-        storm_status = tg.format_status()
+        storm_status = tg.format_status() + "\n" + tg.format_settings()
         assert "$2,500 ⚡ШТОРМ ×0.55" in storm_status
 
         # Test interactive Telegram update router (buttons + panic inline confirm)

@@ -110,11 +110,11 @@ def test_telegram_r3_line_display_only():
     assert "выкл" in line((False, 60.0, 48.98))
     assert "ждёт данных" in line((True, None, 48.98))
     up = line((True, 56.3, 48.98))  # BTC rising: shorts blocked, longs allowed
-    assert "56.3" in up and "LONG ✅" in up and "SHORT ⛔" in up
+    assert "56.3" in up and "лонг ✅" in up and "шорт ⛔" in up
     dn = line((True, 44.0, 48.98))  # BTC falling: longs blocked, shorts allowed
-    assert "LONG ⛔" in dn and "SHORT ✅" in dn
+    assert "лонг ⛔" in dn and "шорт ✅" in dn
     mid = line((True, 50.0, 48.98))
-    assert "LONG ✅" in mid and "SHORT ✅" in mid
+    assert "лонг ✅" in mid and "шорт ✅" in mid
 
 
 def test_diagnostics_knows_r3_skip_reason():

@@ -727,7 +727,7 @@ def test_variant5_telegram_ui_storm_slot_toggle_and_2step_lock_reset() -> None:
         from ai_trader_v2.telegram_ui import BTN_POSITIONS
         assert BTN_POSITIONS == "📈 Позиции"
         welcome = tg.format_startup_welcome({"DOTUSDT": "OK (10x Isolated)"})
-        status_txt = tg.format_status()
+        status_txt = tg.format_status() + "\n" + tg.format_settings()  # static settings moved to ⚙️ Настройки
         pos_txt = tg.format_open_positions()
         for txt in (welcome, status_txt, pos_txt):
             assert "DCA" not in txt
@@ -742,7 +742,7 @@ def test_variant5_telegram_ui_storm_slot_toggle_and_2step_lock_reset() -> None:
 
         kb = tg._status_inline_keyboard()
         cb_ids = [btn["callback_data"] for row in kb["inline_keyboard"] for btn in row]
-        assert cb_ids[:3] == ["toggle_deposit_pct", "toggle_storm_slot_pct", "reset_locks_prompt"]
+        assert {"toggle_deposit_pct", "toggle_storm_slot_pct", "show_settings", "reset_locks_prompt"} <= set(cb_ids)
         assert tg._positions_inline_keyboard() is None
 
         # 2. Storm Slot 50% (default 0.55x) -> $165 margin; toggle to 100% -> 1.0x = $300 margin + survives restart
@@ -770,7 +770,7 @@ def test_variant5_telegram_ui_storm_slot_toggle_and_2step_lock_reset() -> None:
             }
         })
         assert journal.get_storm_slot_pct_mode() == 100
-        assert "15%</code> шторм" in edited_msgs[-1][0]
+        assert "слот ×1" in edited_msgs[-1][0]  # storm line in the compact status shows the new size
 
         # Simulate restart: new journal & executor reading same SQLite DB
         journal2 = VikaJournal(db_path)
