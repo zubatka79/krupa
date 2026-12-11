@@ -1,6 +1,6 @@
 """
 Parity & Safety Verification Suite for Vika Hybrid LONG (`ai_trader_v2_long/`):
-  1. Verifies config_long_trader.json integrity (demo default, 18 liquid coins, 10x / 15% / 8.0% V2 Clean bounds).
+  1. Verifies config_long_trader.json integrity (demo default, 19 liquid coins, 10x / 15% / 8.0% V2 Clean bounds).
   2. Verifies 100% signal parity between production `long_engine.py` and research `deep_ta_scan.py` when research data is present.
   3. Verifies BTC 4H UP switch blocks LONG when BTC is in a 4H downtrend.
   4. Verifies max_entries_per_bar = 2 and closed-bar BE (+1.00% -> +0.30% + synchronous Leg-2 DCA cancel) in paper SQLite execution!
@@ -52,7 +52,7 @@ def test_config_integrity() -> None:
     assert cfg["max_open_positions"] == 5
     assert cfg["margin_pct_per_trade"] == 15.0
     assert cfg["max_entries_per_bar"] == 2
-    assert len(cfg["coins"]) == 18
+    assert len(cfg["coins"]) == 19
     assert all(c["symbol"] != "BCHUSDT" for c in cfg["coins"])
     assert cfg["filters"]["btc_4h_up_switch"] is True
     assert cfg["filters"]["skip_utc_hours"] == [8, 9, 10, 11]
@@ -64,7 +64,7 @@ def test_config_integrity() -> None:
     assert [(c["symbol"], c["key"]) for c in cfg["coins"]] == [
         (c["symbol"], c["key"]) for c in cfg_main["long_coins"]
     ]
-    print("[PASS] 1. config_long_trader.json integrity, V2 Clean Variant 5 bounds & 18-coin key parity")
+    print("[PASS] 1. config_long_trader.json integrity, V2 Clean Variant 5 bounds & 19-coin key parity")
 
 
 def test_signal_parity_with_backtest() -> None:
