@@ -97,3 +97,28 @@ def test_variant_b_short_keys():
 def test_daily_loss_limit_is_3pct():
     for p in (ROOT / "ai_trader_v2" / "config_ai_trader.json", ROOT / "ai_trader_v2_long" / "config_long_trader.json"):
         assert json.loads(p.read_text())["daily_loss_limit_pct"] == 3.0
+
+
+def test_telegram_r3_line_display_only():
+    from types import SimpleNamespace
+    from ai_trader_v2.telegram_ui import VikaTelegramUI
+
+    def line(status):
+        return VikaTelegramUI._r3_line(SimpleNamespace(get_r3_status=(lambda: status)))
+
+    assert VikaTelegramUI._r3_line(SimpleNamespace(get_r3_status=None)) is None
+    assert "выкл" in line((False, 60.0, 48.98))
+    assert "ждёт данных" in line((True, None, 48.98))
+    up = line((True, 56.3, 48.98))  # BTC rising: shorts blocked, longs allowed
+    assert "56.3" in up and "LONG ✅" in up and "SHORT ⛔" in up
+    dn = line((True, 44.0, 48.98))  # BTC falling: longs blocked, shorts allowed
+    assert "LONG ⛔" in dn and "SHORT ✅" in dn
+    mid = line((True, 50.0, 48.98))
+    assert "LONG ✅" in mid and "SHORT ✅" in mid
+
+
+def test_diagnostics_knows_r3_skip_reason():
+    from ai_trader_v2.diagnostics import classify_and_humanize_reason
+
+    cat, detail = classify_and_humanize_reason("R3_BTC_RSI")
+    assert "R3" in cat and "R3" in detail

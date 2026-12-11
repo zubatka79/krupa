@@ -72,8 +72,11 @@ class VikaTelegramUI:
         get_btc_regime: Optional[Callable[[], Optional[BtcL2Regime]]] = None,
         get_macro_status: Optional[Callable[[], MacroCalendarStatus]] = None,
         diagnostics: Optional[BotDiagnostics] = None,
+        get_r3_status: Optional[Callable[[], Tuple[bool, Optional[float], float]]] = None,
     ) -> None:
         self.cfg = cfg
+        # (enabled, last BTC RSI56 or None, threshold) — display only
+        self.get_r3_status = get_r3_status
         self.executor = executor
         self.journal = journal
         self.get_latest_evals = get_latest_evals
@@ -462,6 +465,7 @@ class VikaTelegramUI:
             lines.append(f"🚨 <b>ОШИБКА ИЗОЛИРОВАННОЙ МАРЖИ — ВХОДЫ ЗАБЛОКИРОВАНЫ:</b> <code>{safe_err}</code>")
         lines.extend([
             f"Режим BTC: {btc_line}",
+            *( [r3s] if (r3s := self._r3_line()) else [] ),
             f"Макрокалендарь (Europe/Warsaw, [-60m..+45m)): {macro_line}",
             "",
             f"💰 Баланс: <b>${ds['current_equity']:,.2f}</b> (uPnL: <code>{snap['unr_open']:+,.2f}$</code>)",
@@ -727,6 +731,7 @@ class VikaTelegramUI:
             f"  • Режим BTC: <b>{btc_dir}</b>",
             f"  • Волатильность: {storm_txt}",
             f"  • Макрокалендарь (Europe/Warsaw): {macro_line}",
+            *( [f"  • {r3l}"] if (r3l := self._r3_line()) else [] ),
             f"  • Слоты: занято <b>{snap['open_total']}/{self.executor.max_open}</b> (свободно <b>{free_slots}</b> | 🟢L {snap['open_long']} / 🔴S {snap['open_short']})",
             f"  • Риск: <code>{self.executor.leverage}x</code> | слот <code>{eff_slot_pct:g}%</code> (шторм <code>{storm_slot_mode}%</code>, деп <code>{dep_mode}%</code>) | резерв <code>{snap['reserve_pct']:.1f}%/{snap['limit_pct']:.0f}%</code>",
             "",
@@ -760,6 +765,27 @@ class VikaTelegramUI:
         else:
             lines.append("  • Отклонений по фильтрам за 24ч не зафиксировано")
         return "\n".join(lines)
+
+    def _r3_line(self) -> Optional[str]:
+        """One-line R3 status for Telegram (display only, never affects trading)."""
+        if self.get_r3_status is None:
+            return None
+        try:
+            enabled, rsi, thr = self.get_r3_status()
+        except Exception:
+            return None
+        if not enabled:
+            return "R3 (BTC RSI56): <b>выкл</b>"
+        if rsi is None:
+            return "R3 (BTC RSI56): <b>вкл</b> | ⏳ ждёт данных BTC (пока ничего не блокирует)"
+        long_ok = rsi > thr
+        short_ok = (100.0 - rsi) > thr
+        l_txt = "✅" if long_ok else "⛔"
+        s_txt = "✅" if short_ok else "⛔"
+        return (
+            f"R3 (BTC RSI56): <b>вкл</b> | RSI <code>{rsi:.1f}</code> → R3 пропускает: "
+            f"LONG {l_txt} / SHORT {s_txt} <i>(LONG при &gt;{thr:.0f}, SHORT при &lt;{100.0 - thr:.0f})</i>"
+        )
 
     def format_bot_errors(self) -> str:
         now_ms = int(time.time() * 1000)
@@ -880,6 +906,7 @@ class VikaTelegramUI:
             f"Режим входа: <b>100% одним ордером</b> | AC {self.executor.ac_pause_hours}ч, SL-CD {self.executor.coin_sl_cooldown_hours}ч &amp; Probation: <code>только Hard SL</code>",
             f"Баланс: <b>${ds['current_equity']:,.2f}</b> | Резерв: <code>{snap['reserve_pct']:.1f}%</code>",
             f"BTC: {btc.mode_label if btc else '⏳ сканируется'}",
+            *( [r3b] if (r3b := self._r3_line()) else [] ),
             f"Макро (Europe/Warsaw): {macro_st.short_label if macro_st else '⚪ выкл'}",
         ])
         if self.executor.stale_warnings:
