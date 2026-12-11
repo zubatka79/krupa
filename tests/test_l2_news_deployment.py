@@ -171,7 +171,7 @@ def test_1_configs_and_macro_calendar() -> None:
         assert c["probation_sl_count"] == 2
         assert c["probation_window_days"] == 21
         assert c["probation_pause_days"] == 14
-        assert c["daily_loss_limit_pct"] == 3.0  # 2026-12-11: 8 -> 3 (B+R3+3%)
+        assert c["daily_loss_limit_pct"] == 8.0  # 2026-12-11: tried 3%, back to 8% (bot must breathe)
         assert c["macro_timezone"] == "Europe/Warsaw"
         assert c["q4_idle_fill"]["short_enabled"] is True
         assert c["filters"]["disabled_keys"] == ["K3_MACD_STOCH", "T13_MACD_HIST_TURN"]
