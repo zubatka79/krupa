@@ -125,14 +125,14 @@
     {"symbol": "UNIUSDT",      "key": "T9_LIQ_SWEEP_HAMMER"},
     {"symbol": "ETHUSDT",      "key": "T13_MACD_HIST_TURN"},
     {"symbol": "PENGUUSDT",    "key": "N2_BB_SQZ_REJECT_L"},
-    {"symbol": "XLMUSDT",      "key": "T3_RSI7_OVERSOLD"}
+    {"symbol": "XLMUSDT",      "key": "T3_RSI7_OVERSOLD"},
+    {"symbol": "ENAUSDT",      "key": "T14_DONCHIAN_BO"}
   ],
   "short_coins": [
     {"symbol": "DOTUSDT",      "key": "K1_EMA_TREND_PB"},
     {"symbol": "LTCUSDT",      "key": "K6_VWAP_RECLAIM"},
     {"symbol": "HBARUSDT",     "key": "N2_BB_SQZ_REJECT_S"},
     {"symbol": "XLMUSDT",      "key": "K7_SFP_LIQ_SWEEP"},
-    {"symbol": "ENAUSDT",      "key": "K8_SUPERTREND_BO"},
     {"symbol": "OPUSDT",       "key": "K3_MACD_STOCH"},
     {"symbol": "XRPUSDT",      "key": "N1_EMA20_RECLAIM_S"},
     {"symbol": "SOLUSDT",      "key": "K1_EMA_TREND_PB"},
@@ -152,7 +152,6 @@
     {"symbol": "LTCUSDT",      "key": "K6_VWAP_RECLAIM",    "tp_pct": 4.0, "sl_pct": 4.0, "be_trigger_pct": 1.0, "be_lock_pct": 0.30},
     {"symbol": "HBARUSDT",     "key": "N2_BB_SQZ_REJECT_S", "tp_pct": 4.0, "sl_pct": 4.0, "be_trigger_pct": 1.0, "be_lock_pct": 0.30},
     {"symbol": "XLMUSDT",      "key": "K7_SFP_LIQ_SWEEP",   "tp_pct": 4.0, "sl_pct": 4.0, "be_trigger_pct": 1.0, "be_lock_pct": 0.30},
-    {"symbol": "ENAUSDT",      "key": "K8_SUPERTREND_BO",   "tp_pct": 4.0, "sl_pct": 4.0, "be_trigger_pct": 1.0, "be_lock_pct": 0.30},
     {"symbol": "OPUSDT",       "key": "K3_MACD_STOCH",      "tp_pct": 4.0, "sl_pct": 4.0, "be_trigger_pct": 1.0, "be_lock_pct": 0.30},
     {"symbol": "XRPUSDT",      "key": "N1_EMA20_RECLAIM_S", "tp_pct": 4.0, "sl_pct": 4.0, "be_trigger_pct": 1.0, "be_lock_pct": 0.30},
     {"symbol": "SOLUSDT",      "key": "K1_EMA_TREND_PB",    "tp_pct": 4.0, "sl_pct": 4.0, "be_trigger_pct": 1.0, "be_lock_pct": 0.30},

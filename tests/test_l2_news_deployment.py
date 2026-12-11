@@ -194,8 +194,8 @@ def test_1_configs_and_macro_calendar() -> None:
     assert cfg_main["dca"]["storm_size_mult"] == 0.55
     assert cfg_main["q4_idle_fill"]["long_enabled"] is True
 
-    assert len(cfg_main["long_coins"]) == 18 and len(cfg_main["short_coins"]) == 18
-    assert len(cfg_long["coins"]) == 18
+    assert len(cfg_main["long_coins"]) == 19 and len(cfg_main["short_coins"]) == 17
+    assert len(cfg_long["coins"]) == 19
 
     # Verify Step23 V3 (12M) 9 exact key replacements
     l_map = {c["symbol"]: c["key"] for c in cfg_main["long_coins"]}

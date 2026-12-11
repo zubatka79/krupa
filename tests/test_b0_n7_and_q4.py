@@ -276,8 +276,8 @@ class TestB0N7AndQ4(unittest.TestCase):
                 finally:
                     runner.close()
         self.assertFalse(reg_out.btc_1h_up)
-        self.assertEqual(len(l_ev), 18)
-        self.assertEqual(len(s_ev), 18)
+        self.assertEqual(len(l_ev), 19)
+        self.assertEqual(len(s_ev), 17)
         self.assertTrue(all(e.final_signal != "LONG" for e in q4_cands))
 
     def test_03_q4_synthetic_zero_range_and_zero_lookahead(self) -> None:
