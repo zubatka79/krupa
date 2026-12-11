@@ -111,3 +111,21 @@ def test_status_keyboard_shows_daily_only_button_when_halted():
     assert "reset_daily_prompt" in kb(True)
     assert "reset_daily_prompt" not in kb(False)
     assert "reset_locks_prompt" in kb(True) and "reset_locks_prompt" in kb(False)
+
+
+def test_rolling_quality_counts_from_stats_reset_like_total():
+    with tempfile.TemporaryDirectory() as tmp:
+        db = Path(tmp) / "r.db"
+        j = VikaJournal(db)
+        conn = sqlite3.connect(db)
+        cols = ("symbol, side, key_name, status, entry_price, qty, margin_usd, leverage, tp_price, sl_price, "
+                "be_trigger_price, be_lock_price, entry_bar_ts, opened_at, closed_at, exit_reason, pnl_usd")
+        rows = [("DOTUSDT", "SHORT", "K", "CLOSED", 1, 1, 1, 10, 1, 1, 1, 1, 0, 0, 1000 + i, "HARD_SL", -5.0) for i in range(4)]
+        rows += [("DOTUSDT", "SHORT", "K", "CLOSED", 1, 1, 1, 10, 1, 1, 1, 1, 0, 0, 5000 + i, "TRAIL", 3.0) for i in range(11)]
+        conn.executemany(f"INSERT INTO positions ({cols}) VALUES ({','.join('?' * 17)})", rows)
+        conn.commit()
+        conn.close()
+        j.reset_stats_baseline(now_ms=2000)  # the 4 old losers are before the reset
+        q = j.get_rolling_quality(50)
+        assert q["trades"] == j.get_total_realized_stats()["trades"] == 11
+        assert q["wr"] == 100.0 and q["sl_rate"] == 0.0

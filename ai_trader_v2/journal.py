@@ -1051,12 +1051,15 @@ class VikaJournal:
             return [dict(r) for r in rows]
 
     def get_rolling_quality(self, window: int = 50) -> Dict[str, Any]:
-        """Last `window` closed trades (all history, SYNC_MISSING excluded): win rate and hard-stop rate in %."""
+        """Last `window` closed trades since the stats reset (same base as "Итого", SYNC_MISSING excluded):
+        win rate and hard-stop rate in %."""
+        base = self.get_stats_baseline_ms()
         with self._lock, self._connect() as conn:
             rows = conn.execute(
                 "SELECT pnl_usd, exit_reason FROM positions WHERE status = 'CLOSED' "
-                "AND COALESCE(exit_reason, '') != 'SYNC_MISSING' ORDER BY closed_at DESC, id DESC LIMIT ?",
-                (int(window),),
+                "AND COALESCE(exit_reason, '') != 'SYNC_MISSING' AND COALESCE(closed_at, 0) > ? "
+                "ORDER BY closed_at DESC, id DESC LIMIT ?",
+                (int(base), int(window)),
             ).fetchall()
         n = len(rows)
         wins = sum(1 for r in rows if float(r["pnl_usd"] or 0.0) > 0)
