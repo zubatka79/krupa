@@ -203,8 +203,9 @@ def test_1_configs_and_macro_calendar() -> None:
     assert l_map["TRXUSDT"] == "K3_MACD_STOCH_L"
     assert l_map["LTCUSDT"] == "N2_BB_SQZ_REJECT_L" and l_map["PENGUUSDT"] == "N2_BB_SQZ_REJECT_L"
     assert s_map["HBARUSDT"] == "N2_BB_SQZ_REJECT_S"
-    for sym in ("XRPUSDT", "SUIUSDT", "ETHUSDT", "APTUSDT", "AAVEUSDT"):
+    for sym in ("XRPUSDT", "SUIUSDT", "ETHUSDT", "APTUSDT"):
         assert s_map[sym] == "N1_EMA20_RECLAIM_S", f"{sym} expected N1_EMA20_RECLAIM_S"
+    assert s_map["AAVEUSDT"] == "K8_SUPERTREND_BO"  # 2026-12-11: N1 -> K8 (backtest: AAVE +$11.0k/yr vs -$1.0k)
 
     # Validate Europe/Warsaw calendar payload & exact half-open [T-60m, T+45m) boundaries on FOMC 2026-12-09 20:00 CET (19:00Z)
     assert cal["timezone"] == "Europe/Warsaw"
