@@ -150,13 +150,13 @@ def test_journal_executor_and_telegram() -> None:
         assert abs(active[0]["margin_usd"] - 150.0) < 2.0
         assert abs(active[0]["reserved_margin_usd"] - 300.0) < 3.0
         assert abs(active[0]["tp_price"] - 4.8000) < 1e-4  # SHORT -4.0% (H2.3)
-        assert len(sent_msgs) == 1 and "ВХОД Vika Hybrid" in sent_msgs[0]
+        assert len(sent_msgs) == 1 and "ВХОД |" in sent_msgs[0]
 
         # Closed-bar BE trigger (+1.0% -> <= 4.9500 moves SL to 4.9850 and cancels DCA)
         executor.check_breakeven_on_closed_bar("DOTUSDT", ev.bar_ts + M15_MS, 4.9400)
         active = journal.get_active_positions()
         assert active[0]["be_active"] == 1 and active[0]["dca_status"] == "CANCELLED_BE"
-        assert len(sent_msgs) == 2 and "ПЕРЕВОД В BE" in sent_msgs[1]
+        assert len(sent_msgs) == 2 and "БЕЗУБЫТОК" in sent_msgs[1]
 
         # Test max_same_key = 2 across bars: 2nd K1 opens, 3rd K1 is blocked, K6 opens freely
         ev_k1_2 = CoinEvaluation(

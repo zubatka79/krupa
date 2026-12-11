@@ -1416,23 +1416,14 @@ class VikaExecutor:
             snap_after = self.get_margin_reserve_snapshot()
             badge = "🟢 LONG" if side == "LONG" else "🔴 SHORT"
             mode_tag = " [PAPER]" if self.dry_run else (" [DEMO]" if self.mode == "demo" else "")
-            storm_tag = " ⚡ШТОРМ" if in_storm else ""
-            dca_line = (
-                f"2-я нога DCA ({int(round((1-leg1_frac)*100))}%): <code>Limit @ {dca_px}</code> (qty <code>{dca_qty}</code>)"
-                if dca_status == "PENDING"
-                else "2-я нога DCA: <code>выкл</code>"
-            )
-            ls_txt = f"{getattr(ev, 'retail_ls_z', 0.0):+.2f}" if getattr(ev, "retail_ls_available", False) else "n/a"
+            storm_tag = " ⚡" if in_storm else ""
+            wb_now = float(self.last_wallet_balance or 0.0)
+            m_pct = (reserved_total / wb_now * 100.0) if wb_now > 0 else 0.0
             msg = (
-                f"🚀 <b>ВХОД Vika Hybrid{mode_tag}{storm_tag} | {sym} {badge}</b>\n"
-                f"Ключ: {format_key_badge(str(ev.key), self.q4_max_open_for_entry)} | {side}: <b>{same_dir_cnt + 1}/{self.max_same_dir}</b> | Всего: <b>{len(active) + 1}/{self.max_open}</b>\n"
-                f"1-я нога ({int(round(leg1_frac*100))}% Market): <code>{entry_price}</code> (qty <code>{fill_qty}</code>)\n"
-                f"{dca_line}\n"
-                f"TP (Maker): <code>{tp_price}</code> (+{tp_pct*100:.1f}%) | SL (атом.): <code>{sl_price}</code> (-{sl_pct*100:.1f}%)\n"
-                f"BE: <code>+1.0% → +0.30%</code> (<code>{be_lock_px}</code>) + отмена DCA\n"
-                f"Резерв слота: <code>${reserved_total:,.1f}</code> ({eff_lev}x Isolated) | "
-                f"Резерв счёта: <b>{snap_after['reserve_pct']:.1f}% / {self.max_total_margin_pct*100:.0f}%</b>\n"
-                f"Фильтры: Retail L/S z=<code>{ls_txt}</code> | RVOL=<code>{getattr(ev, 'rvol', 0.0):.2f}</code> | FR=<code>{getattr(ev, 'funding_bps', 0.0):+.2f}bps</code>"
+                f"🚀 <b>ВХОД | {sym.replace('USDT', '')} {badge}</b>{storm_tag}{mode_tag}\n"
+                f"Вход: <code>{entry_price}</code>\n"
+                f"TP <code>{tp_price}</code> — SL <code>{sl_price}</code>\n"
+                f"Маржа: <code>${reserved_total:,.1f}</code> ({m_pct:.1f}% баланса) | резерв счёта {snap_after['reserve_pct']:.1f}%"
             )
             logger.info(
                 "Opened Vika Hybrid %s %s (%s) id=%s leg1=%s@%s dca=%s@%s sl=%s tp=%s res=$%.1f (%.1f%%)",
@@ -2100,32 +2091,21 @@ class VikaExecutor:
 
         pause_note = ""
         if is_hard_sl:
-            ac_dt = fmt_warsaw_ts_ms(ac_until, "%H:%M %Z")
-            pause_note = f"\n🧊 <b>AC {self.ac_pause_hours}ч ({side}):</b> пауза до <code>{ac_dt}</code>"
-            if self.coin_sl_cooldown_hours > 0:
-                pause_note += f" | SL-CD {sym}: <code>{self.coin_sl_cooldown_hours}ч</code>"
+            side_ru = "лонгов" if side == "LONG" else "шортов"
+            pause_note = f"\n🧊 пауза {side_ru} до <code>{fmt_warsaw_ts_ms(ac_until, '%H:%M')}</code>"
             if prob_hit:
-                pr_dt = fmt_warsaw_ts_ms(prob_until, "%d.%m %H:%M %Z")
-                pause_note += f"\n⛔ <b>Probation ({sym}):</b> {sl_cnt}/{self.probation_sl_count} Hard SL → карантин {self.probation_pause_days}д до <code>{pr_dt}</code>"
-            else:
-                pause_note += f" | Probation {sym}: <code>{sl_cnt}/{self.probation_sl_count}</code> Hard SL за {self.probation_window_days}д"
-        elif reason == "TRAIL":
-            pause_note = f"\n📈 <i>Выход по трейлинг-стопу: AC {self.ac_pause_hours}ч и Probation НЕ затронуты.</i>"
-        elif reason == "BE":
-            pause_note = f"\n🛡 <i>Выход по BE +0.30%: AC {self.ac_pause_hours}ч и Probation НЕ затронуты.</i>"
+                pause_note += f" | ⛔ {sym.replace('USDT', '')} карантин до <code>{fmt_warsaw_ts_ms(prob_until, '%d.%m %H:%M')}</code>"
         elif reason == "SYNC_MISSING":
-            pause_note = f"\n⚠️ <i>Позиция не найдена на бирже и в closedPnl (SYNC_MISSING): AC {self.ac_pause_hours}ч и Probation НЕ затронуты.</i>"
+            pause_note = "\n⚠️ <i>позиция не найдена на бирже — результат по последним данным</i>"
 
-        ds = self.check_daily_stop()
+        reason_ru = {"TP": "тейк", "HARD_SL": "стоп", "SL": "стоп", "BE": "безубыток", "TRAIL": "трейл",
+                     "SYNC_MISSING": "не найдена на бирже"}.get(str(reason), str(reason))
         icon = "❌" if is_hard_sl else ("⚠️" if reason == "SYNC_MISSING" else ("🛡" if reason in ("BE", "TRAIL") else "✅"))
         badge = "🟢 LONG" if side == "LONG" else "🔴 SHORT"
-        dca_lbl = " (2-я нога залита)" if pos.get("dca_status") in ("FILLED", "PARTIAL_FILLED") else ""
         msg = (
-            f"{icon} <b>ЗАКРЫТИЕ ({reason}) | {sym} {badge}{dca_lbl}</b>\n"
-            f"Ключ: {format_key_badge(str(pos['key_name']), self.q4_max_open_for_entry)}\n"
-            f"Вход: <code>{pos['entry_price']}</code> → Выход: <code>{exit_px}</code>\n"
-            f"Результат: <b>{pnl_usd:+,.2f} USDT ({pnl_pct:+.2f}% к марже)</b>\n"
-            f"Баланс: <code>${ds['current_equity']:,.2f}</code> | День: <code>{ds['daily_pnl_usd']:+,.2f} ({ds['daily_pnl_pct']:+.2f}%)</code>"
+            f"{icon} <b>ВЫХОД | {sym.replace('USDT', '')} {badge}</b> ({reason_ru})\n"
+            f"Вход: <code>{pos['entry_price']}</code> → выход: <code>{exit_px}</code>\n"
+            f"Итог: <b>{pnl_usd:+,.2f}$</b> ({pnl_pct:+.2f}% к марже)"
             f"{pause_note}"
         )
         logger.info("Closed %s %s (%s): pnl=%.2f USDT hard_sl=%s", sym, side, reason, pnl_usd, is_hard_sl)
@@ -2217,9 +2197,8 @@ class VikaExecutor:
                     sym, pos["side"], new_best, cand_sl, lock_pct,
                 )
                 self.notify(
-                    f"📈 <b>ТРЕЙЛИНГ-СТОП (15m) | {sym} {badge}</b>\n"
-                    f"Закрытие 15m: <code>{closed_price}</code> (пик <code>{new_best}</code>)\n"
-                    f"Новый серверный SL: <code>{cand_sl}</code> (<code>{lock_pct:+.2f}%</code> от входа <code>{ep}</code>)"
+                    f"📈 <b>ТРЕЙЛ | {sym.replace('USDT', '')} {badge}</b>\n"
+                    f"Стоп подтянут: <code>{cand_sl}</code> ({lock_pct:+.2f}% от входа)"
                 )
                 return True
         if abs(new_best - cur_best) >= tick * 0.5:
@@ -2406,10 +2385,8 @@ class VikaExecutor:
                     else ""
                 )
                 msg = (
-                    f"🛡 <b>ПЕРЕВОД В BE (+0.30%) | {sym} {badge}</b>\n"
-                    f"Закрытие 15m: <code>{closed_price}</code> (триггер <code>{trig}</code>)\n"
-                    f"Новый серверный SL: <code>{lock_px}</code> (средняя <code>{pos['entry_price']}</code>)"
-                    f"{dca_note}"
+                    f"🛡 <b>БЕЗУБЫТОК | {sym.replace('USDT', '')} {badge}</b>\n"
+                    f"Стоп перенесён: <code>{lock_px}</code> (+{self.be_lock_pct * 100:.2f}% от входа)"
                 )
                 logger.info("Moved %s %s SL to BE +0.30%% (%s), dca_cancelled=%s", sym, pos["side"], lock_px, dca_cancelled)
                 self.notify(msg)

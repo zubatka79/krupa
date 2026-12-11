@@ -335,7 +335,7 @@ def test_3_executor_dca_be_hard_sl_antisalvo_and_telegram() -> None:
         dot_row = [p for p in journal.get_active_positions() if p["symbol"] == "DOTUSDT"][0]
         assert dot_row["be_active"] == 1 and dot_row["dca_status"] == "CANCELLED_BE"
         assert abs(float(dot_row["reserved_margin_usd"]) - float(dot_row["margin_usd"])) < 0.01
-        assert any("Лимитка 2-й ноги DCA снята" in m for m in sent)
+        assert any("БЕЗУБЫТОК | DOT" in m and "ноги" not in m for m in sent)  # short BE message, no leg talk
 
         # 3) Close DOTUSDT on BE (even with tiny -$1 funding loss!) -> MUST NOT trigger AC 6h or Coin Probation!
         mock.positions.pop("DOTUSDT")
@@ -343,7 +343,7 @@ def test_3_executor_dca_be_hard_sl_antisalvo_and_telegram() -> None:
         ex.sync_with_exchange()
         assert journal.get_ac_pause_until_ms("SHORT") == 0, "BE exit must NEVER trigger AC 6h!"
         assert journal.get_coin_probation_until_ms("DOTUSDT") == 0, "BE exit must NEVER trigger Probation!"
-        assert any(f"AC {ex.ac_pause_hours}ч и Probation НЕ затронуты" in m for m in sent)
+        assert any("ВЫХОД | DOT" in m and "(безубыток)" in m and "пауза" not in m for m in sent)
 
         # 4) Simulate Leg-2 DCA fill on LTCUSDT -> size increases, DCA order disappears -> sync recomputes TP & notifies!
         ltc_row = [p for p in journal.get_active_positions() if p["symbol"] == "LTCUSDT"][0]
@@ -360,7 +360,7 @@ def test_3_executor_dca_be_hard_sl_antisalvo_and_telegram() -> None:
         mock.closed_pnl_by_sym["LTCUSDT"] = [{"updatedTime": str(int(time.time() * 1000)), "closedPnl": "-110.0", "avgExitPrice": "104.0"}]
         ex.sync_with_exchange()
         assert journal.get_ac_pause_until_ms("SHORT") > int(time.time() * 1000), "Hard SL MUST trigger AC 6h!"
-        assert any("ЗАКРЫТИЕ (HARD_SL)" in m and f"AC {ex.ac_pause_hours}ч (SHORT)" in m for m in sent)
+        assert any("ВЫХОД | LTC" in m and "(стоп)" in m and "пауза шортов до" in m for m in sent)
 
         # 6) Verify Rebuilt Telegram UI formatters & handlers (ZERO legacy strings, < 4096 chars!)
         evals_s = {"DOTUSDT": _mk_s("DOTUSDT", "K1_EMA_TREND_PB"), "LTCUSDT": CoinEvaluation(
