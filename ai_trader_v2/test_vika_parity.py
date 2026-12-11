@@ -142,13 +142,13 @@ def test_journal_executor_and_telegram() -> None:
             raw_signal="SHORT", final_signal="SHORT", block_reason=None,
         )
 
-        # Paper wallet=2000, 20% slot=$400 -> 50% Leg-1=$200, 50% Leg-2=$200, reserved=$400
+        # Paper wallet=2000, 15% slot=$300 -> 50% Leg-1=$150, 50% Leg-2=$150, reserved=$300
         pos_id = executor.open_signal(ev)
         assert pos_id is not None
         active = journal.get_active_positions()
         assert len(active) == 1
-        assert abs(active[0]["margin_usd"] - 200.0) < 2.0
-        assert abs(active[0]["reserved_margin_usd"] - 400.0) < 3.0
+        assert abs(active[0]["margin_usd"] - 150.0) < 2.0
+        assert abs(active[0]["reserved_margin_usd"] - 300.0) < 3.0
         assert abs(active[0]["tp_price"] - 4.8000) < 1e-4  # SHORT -4.0% (H2.3)
         assert len(sent_msgs) == 1 and "ВХОД Vika Hybrid" in sent_msgs[0]
 
@@ -189,11 +189,11 @@ def test_journal_executor_and_telegram() -> None:
 
         tg = VikaTelegramUI(cfg, executor, journal, get_latest_evals=lambda: {"DOTUSDT": ev, "LTCUSDT": ev_k6})
         lev_st = executor.ensure_margin_and_leverage()
-        assert len(lev_st) == 27  # 27 unique symbols across 18L + 18S
+        assert len(lev_st) == 27  # 27 unique symbols across 19L + 17S
         assert "Vika Hybrid" in tg.format_startup_welcome(lev_st)
         assert "СТАТУС Vika Hybrid" in tg.format_status()
         assert "ОТКРЫТЫЕ ПОЗИЦИИ | Vika Hybrid" in tg.format_open_positions()
-        assert "ПОРТФЕЛЬ All-Thick-18 (18L + 18S)" in tg.format_portfolio()
+        assert "ПОРТФЕЛЬ All-Thick-18 (19L + 17S)" in tg.format_portfolio()
 
         panic_res = executor.panic_close_all()
         assert "PANIC CLOSE ВЫПОЛНЕН" in panic_res

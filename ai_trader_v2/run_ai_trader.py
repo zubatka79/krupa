@@ -48,6 +48,7 @@ if str(ROOT) not in sys.path:
 
 from ai_trader_v2.btc_rsi_filter import R3Config, btc_rsi_last_closed, r3_blocks
 from ai_trader_v2.diagnostics import BotDiagnostics
+from ai_trader_v2 import quality_monitor as QM
 from ai_trader_v2.executor import VikaExecutor
 from ai_trader_v2.journal import VikaJournal, resolve_mode_db_path
 from ai_trader_v2.l2_market_data import BtcL2Regime, evaluate_btc_l2_regime, fetch_retail_ls_snapshot
@@ -309,6 +310,7 @@ class VikaRunner:
         # R3: skip entries against BTC short-term momentum (RSI over closed 15m BTC candles)
         self.r3_cfg: R3Config = R3Config.from_cfg(cfg.get("r3_btc_rsi_filter"))
         self.last_r3_rsi: Optional[float] = None
+        self.quality_cfg: QM.QualityConfig = QM.QualityConfig.from_cfg(cfg.get("quality_monitor"))
 
         cal_rel = str(cfg.get("macro_calendar_path", "config/macro_events_utc.json"))
         self.macro_cal_path = Path(cal_rel) if Path(cal_rel).is_absolute() else (ROOT / cal_rel)
@@ -718,6 +720,26 @@ class VikaRunner:
             self._latest_q4_candidates = q4_evals
         return btc_regime, long_evals, short_evals
 
+    def _check_quality_monitor(self, now_ms: int) -> None:
+        """Rolling WR / hard-stop rate vs backtest: alert on drop/recovery and weekly report. Never affects trading."""
+        qc = self.quality_cfg
+        if not qc.enabled:
+            return
+        try:
+            q = self.journal.get_rolling_quality(qc.window)
+            active = self.journal.get_kv("quality_alert_active", "0") == "1"
+            new_active, msg = QM.evaluate_alert(q, qc, active)
+            if new_active != active:
+                self.journal.set_kv("quality_alert_active", "1" if new_active else "0")
+            if msg:
+                self.executor.notify(msg)
+            due, key = QM.weekly_due(now_ms, str(self.journal.get_kv("quality_weekly_last", "") or ""), qc)
+            if due:
+                self.journal.set_kv("quality_weekly_last", key)
+                self.executor.notify(QM.format_weekly(q, qc))
+        except Exception as exc:
+            logger.warning("Quality monitor failed (no trading impact): %s", exc)
+
     def _fill_missing_open_position_bars(
         self, price_by_sym: Dict[str, Tuple[int, float]], now_ms: int
     ) -> None:
@@ -983,6 +1005,7 @@ class VikaRunner:
                         btc_allow_short=btc_regime.allow_short,
                         now_ms=int(time.time() * 1000),
                     )
+                    self._check_quality_monitor(int(time.time() * 1000))
                 except Exception as exc:
                     self._scan_retry_counts[cur_bucket] = attempt_no
                     logger.error("15m Vika Hybrid scan error (attempt %d/3): %s", attempt_no, exc)
