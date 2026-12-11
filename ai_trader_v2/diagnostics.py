@@ -61,7 +61,8 @@ def format_uptime_ru(elapsed_sec: float) -> str:
 EXECUTOR_SKIP_LABELS: Dict[str, Tuple[str, str]] = {
     "MACRO_BLACKOUT": ("Макропауза", "макропауза (окно FOMC/CPI/NFP)"),
     "BOT_PAUSED": ("Пауза бота", "бот на паузе"),
-    "DAILY_STOP": ("Дневной стоп", "активен дневной стоп -8% UTC"),
+    "DAILY_STOP": ("Дневной стоп", "активен дневной стоп UTC (новые входы до 00:00 UTC)"),
+    "R3_BTC_RSI": ("R3: против BTC", "R3: биткоин идёт против сделки (RSI56 BTC 15m)"),
     "MARGIN_MODE_ERR": ("Ошибка маржи", "не подтверждена изолированная маржа"),
     "SETUP_FAILED": ("Ошибка плеча", "Bybit не подтвердил плечо по монете"),
     "AC_PAUSE": ("Паузы AC / Probation / Кулдаун", "пауза AC 6ч после Hard SL"),

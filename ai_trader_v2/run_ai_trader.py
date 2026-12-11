@@ -378,6 +378,7 @@ class VikaRunner:
             get_btc_regime=self.get_btc_regime,
             get_macro_status=self.get_macro_status,
             diagnostics=self.diagnostics,
+            get_r3_status=lambda: (self.r3_cfg.enabled, self.last_r3_rsi, self.r3_cfg.threshold),
         )
 
     def _notify(self, text: str) -> None:
