@@ -249,6 +249,12 @@ class VikaJournal:
         v = self.get_kv(f"ac_pause_{side.upper()}", "0")
         return int(v or "0")
 
+    def clear_ac_pause(self, side: str) -> bool:
+        """Lift ONLY the AC pause of one side. Coin cooldowns / Probation are not touched."""
+        was = self.get_ac_pause_until_ms(side) > int(time.time() * 1000)
+        self.set_kv(f"ac_pause_{side.upper()}", "0")
+        return was
+
     def set_ac_pause_until_ms(self, side: str, ts_ms: int) -> None:
         cur = self.get_ac_pause_until_ms(side)
         self.set_kv(f"ac_pause_{side.upper()}", str(max(cur, int(ts_ms))))
