@@ -38,7 +38,6 @@ SYMBOL_CODE_OVERRIDES = {"1000PEPEUSDT": "PEPE", "PUMPFUNUSDT": "PUMP"}
 
 DEFAULT_FEEDS = (
     ("Cointelegraph", "https://cointelegraph.com/rss"),
-    ("CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
     ("The Block", "https://www.theblock.co/rss.xml"),
     ("Decrypt", "https://decrypt.co/feed"),
     ("CryptoSlate", "https://cryptoslate.com/feed/"),
@@ -338,7 +337,9 @@ class NewsWatch:
                 errs.append(f"Bybit: {str(exc)[:120]}")
         self.sources_ok = (len(self.cfg.feeds) + (1 if self.cfg.use_bybit_announcements else 0)) - len(errs)
         for e in errs:
-            logger.warning("News source error (no trading impact): %s", e)
+            logger.info("News source error (no trading impact): %s", e)
+        if errs and self.sources_ok <= 0:
+            logger.warning("News watch: all news sources failed this cycle (no trading impact): %s", "; ".join(errs)[:300])
 
         lookback = now - int(self.cfg.lookback_hours * 3_600_000)
         seen = self._load_seen()

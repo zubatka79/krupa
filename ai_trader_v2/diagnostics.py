@@ -253,6 +253,7 @@ ERROR_CATEGORY_LABELS: Dict[str, str] = {
     "orders_sl": "Выставление ордеров / стопов",
     "network": "Сеть / таймауты",
     "macro": "Макрокалендарь",
+    "news": "Новости (на торговлю не влияет)",
     "other": "Прочее",
 }
 
@@ -265,7 +266,9 @@ def classify_error_record(logger_name: str, level: str, message: str) -> Tuple[s
     symbol = sym_m.group(1) if sym_m else None
 
     # 1. Category detection
-    if any(k in low for k in ("macro", "calendar", "fomc", "cpi", "nfp", "календар")):
+    if any(k in low for k in ("news source", "news watch", "news rating")):
+        cat = "news"  # never trading-critical ("http 403" must not be read as "tp ")
+    elif any(k in low for k in ("macro", "calendar", "fomc", "cpi", "nfp", "календар")):
         cat = "macro"
     elif any(
         k in low
@@ -367,6 +370,9 @@ def classify_error_record(logger_name: str, level: str, message: str) -> Tuple[s
             summary = "Лимит запросов Bybit (retCode=10006) — все попытки исчерпаны, требуется внимание"
     elif cat == "network":
         summary = "Сетевой таймаут / обрыв связи — выполнен повтор" if recovered else "Сетевая ошибка / таймаут — требуется внимание"
+    elif cat == "news":
+        summary = "Новости временно недоступны — торговля работает как обычно"
+        recovered = True  # news never blocks trading: informational only
     elif cat == "macro":
         summary = "Предупреждение макрокалендаря — используется текущий файл" if recovered else "Ошибка макрокалендаря — требуется внимание"
     elif cat == "orders_sl":
