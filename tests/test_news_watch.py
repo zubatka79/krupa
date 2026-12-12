@@ -90,7 +90,7 @@ def test_strong_bullish_news_freezes_shorts_for_2h_and_asks(monkeypatch):
         assert NW.is_frozen(j, "ETHUSDT", "SHORT", NOW)
         assert not NW.is_frozen(j, "ETHUSDT", "SHORT", NOW + 2 * 3_600_000 + 1)
         assert w.poll_once(NOW) == 0 and len(sess.posts) == 1  # same story is not rated twice
-        assert len(sess.gets) == 2 * (len(NW.DEFAULT_FEEDS) + 1)  # all outlets + Bybit each cycle
+        assert len(sess.gets) == 2 * (len(NW.DEFAULT_FEEDS) + 1)  # 5 outlets + Bybit  # all outlets + Bybit each cycle
 
 
 def test_long_only_coin_bullish_is_ignored(monkeypatch):
@@ -206,3 +206,11 @@ def test_telegram_freeze_buttons(monkeypatch):
         assert not NW.is_frozen(j, "BTCUSDT", "SHORT")
         lines = VikaTelegramUI._news_lines(SimpleNamespace(news=w, _news_freezes=lambda: []))
         assert lines == ["📰 Новости: вкл"]
+
+
+def test_news_errors_are_not_order_errors_in_diagnostics():
+    from ai_trader_v2.diagnostics import classify_error_record
+    cat, sym, recovered, summary = classify_error_record(
+        "vika.news", "WARNING", "News watch: all news sources failed this cycle (no trading impact): CoinDesk: HTTP 403")
+    assert cat == "news" and recovered is True and "торговля" in summary
+    assert "CoinDesk" not in [n for n, _ in NW.DEFAULT_FEEDS]
