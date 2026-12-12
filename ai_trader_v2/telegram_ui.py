@@ -821,13 +821,15 @@ class VikaTelegramUI:
             "",
         ]
 
-        if latest is None or not latest.candidates:
+        _dis = {str(x) for x in ((self.cfg.get("filters", {}) or {}).get("disabled_keys") or [])}
+        cands = [c for c in (latest.candidates if latest is not None else []) if str(c.key) not in _dis]
+        if latest is None or not cands:
             lines.append("⏳ <b>Кандидаты:</b> данных последнего скана пока нет.")
         else:
             lines.append(
                 f"🎯 <b>Топ-5 ближайших к сделке</b> (сырых сигналов: <code>{latest.raw_signals_count}</code>, открыто: <code>{latest.opened_count}</code>):"
             )
-            for idx, c in enumerate(latest.candidates[:5], 1):
+            for idx, c in enumerate(cands[:5], 1):
                 s_ico = "🟢L" if c.side == "LONG" else "🔴S"
                 sym_s = c.symbol[:-4] if c.symbol.endswith("USDT") else c.symbol
                 k_short = KEY_SHORT_NAMES.get(c.key, LONG_KEY_SHORT_NAMES.get(c.key, c.key.split("_")[0]))
