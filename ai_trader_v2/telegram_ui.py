@@ -608,9 +608,19 @@ class VikaTelegramUI:
                 f"\n<b>{sym}</b> {badge} <code>{p['leverage']}x</code>{storm_tag}{q4_tag} | <code>{k_short}</code>\n"
                 f"  Вход: <code>{p['entry_price']}</code> | PnL: {upnl_txt}\n"
                 f"  TP: <code>{p['tp_price']}</code> | SL: <code>{p['sl_price']}</code> | {be_txt}\n"
-                f"  Маржа: <code>${float(p['margin_usd']):,.1f}</code>"
+                f"  Маржа: <code>${float(p['margin_usd']):,.1f}</code>{self._entry_z_txt(p)}"
             )
         return "\n".join(lines)
+
+    @staticmethod
+    def _entry_z_txt(p: Dict[str, Any]) -> str:
+        """Retail L/S z saved at entry (display only)."""
+        try:
+            f = json.loads(p.get("filters_json") or "{}")
+            z = f.get("retail_ls_z")
+            return "" if z is None else f" | z на входе: <code>{float(z):+.2f}</code>"
+        except Exception:
+            return ""
 
     def format_macro_and_pauses(self) -> str:
         now_ms = int(time.time() * 1000)
@@ -783,7 +793,7 @@ class VikaTelegramUI:
             btc_dir = (
                 "🟢 LONG" if btc.allow_long else ("🔴 SHORT" if btc.allow_short else "⚪ NEUTRAL (входы закрыты)")
             )
-            storm_txt = f"⚡ ШТОРМ (1D ATR <code>{btc.atr1d_pct:.2f}%</code> &gt; 4%)" if btc.in_storm else f"🟢 Норма (1D ATR <code>{btc.atr1d_pct:.2f}%</code>)"
+            storm_txt = f"⚡ ШТОРМ (1D ATR <code>{btc.atr1d_pct:.2f}%</code> &gt; {float(self.cfg.get('storm_atr1d_threshold_pct', 4.0) or 4.0):g}%)" if btc.in_storm else f"🟢 Норма (1D ATR <code>{btc.atr1d_pct:.2f}%</code>)"
         else:
             btc_dir = "⏳ сканируется"
             storm_txt = "⏳ нет данных"

@@ -51,11 +51,12 @@ class BtcL2Regime:
     ema20_1d: float
     d1_dir: int            # +1 (bullish) or -1 (bearish)
     atr1d_pct: float
-    in_storm: bool         # True when strictly closed 1D ATR(14)% > storm_atr_pct (4.0%)
+    in_storm: bool         # True when strictly closed 1D ATR(14)% > storm_atr_pct (config storm_atr1d_threshold_pct)
     btc_1h_up: bool = False
     bar_ts_1h: int = 0
     btc_15m_up: Optional[bool] = None
     bar_ts_15m: int = 0
+    storm_thr: float = 4.0
 
     @property
     def allow_long(self) -> bool:
@@ -71,7 +72,7 @@ class BtcL2Regime:
 
     @property
     def mode_label(self) -> str:
-        storm_tag = f" ⚡ ШТОРМ (1D ATR {self.atr1d_pct:.2f}% &gt; 4%)" if self.in_storm else f" (1D ATR {self.atr1d_pct:.2f}%)"
+        storm_tag = f" ⚡ ШТОРМ (1D ATR {self.atr1d_pct:.2f}% &gt; {self.storm_thr:g}%)" if self.in_storm else f" (1D ATR {self.atr1d_pct:.2f}%)"
         b15_tag = ""
         if self.btc_15m_up is True:
             b15_tag = " | 15m▲"
@@ -217,6 +218,7 @@ def evaluate_btc_l2_regime(
             btc_15m_up, bar_ts_15m = None, 0
 
     return BtcL2Regime(
+        storm_thr=float(storm_atr_pct),
         bar_ts_4h=int(closed_4h["timestamp"].iloc[i4]),
         close_4h=float(c4[i4]),
         ema20_4h=float(e20_4[i4]),
