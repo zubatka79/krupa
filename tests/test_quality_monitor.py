@@ -103,7 +103,8 @@ def test_status_keyboard_shows_daily_only_button_when_halted():
 
     def kb(halted):
         journal = SimpleNamespace(
-            get_deposit_pct_mode=lambda: 100, get_storm_slot_pct_mode=lambda: 50, is_daily_halted=lambda: halted
+            get_deposit_pct_mode=lambda: 100, get_storm_slot_pct_mode=lambda: 50, is_daily_halted=lambda: halted,
+            get_ac_pause_until_ms=lambda sd: 0,
         )
         k = VikaTelegramUI._status_inline_keyboard(SimpleNamespace(journal=journal, _news_freezes=lambda: []))
         return [b["callback_data"] for row in k["inline_keyboard"] for b in row]
@@ -129,3 +130,35 @@ def test_rolling_quality_counts_from_stats_reset_like_total():
         q = j.get_rolling_quality(50)
         assert q["trades"] == j.get_total_realized_stats()["trades"] == 11
         assert q["wr"] == 100.0 and q["sl_rate"] == 0.0
+
+
+def test_clear_ac_pause_only_that_side():
+    import time as _t
+    with tempfile.TemporaryDirectory() as tmp:
+        j = VikaJournal(Path(tmp) / "p.db")
+        until = int(_t.time() * 1000) + 3_600_000
+        j.set_ac_pause_until_ms("SHORT", until)
+        j.set_ac_pause_until_ms("LONG", until)
+        j.set_coin_sl_cooldown_until_ms("ENAUSDT", until)
+        assert j.clear_ac_pause("SHORT") is True
+        assert j.get_ac_pause_until_ms("SHORT") == 0
+        assert j.get_ac_pause_until_ms("LONG") == until  # other side untouched
+        assert j.get_coin_sl_cooldown_until_ms("ENAUSDT") == until  # coin cooldown untouched
+        assert j.clear_ac_pause("SHORT") is False
+
+
+def test_status_keyboard_shows_unpause_button_only_when_paused():
+    import time as _t
+    from types import SimpleNamespace
+    from ai_trader_v2.telegram_ui import VikaTelegramUI
+
+    def kb(short_until):
+        journal = SimpleNamespace(
+            get_deposit_pct_mode=lambda: 100, get_storm_slot_pct_mode=lambda: 50, is_daily_halted=lambda: False,
+            get_ac_pause_until_ms=lambda sd: short_until if sd == "SHORT" else 0,
+        )
+        k = VikaTelegramUI._status_inline_keyboard(SimpleNamespace(journal=journal, _news_freezes=lambda: []))
+        return [b["callback_data"] for row in k["inline_keyboard"] for b in row]
+
+    assert "ac_un:SHORT" in kb(int(_t.time() * 1000) + 60_000) and "ac_un:LONG" not in kb(int(_t.time() * 1000) + 60_000)
+    assert "ac_un:SHORT" not in kb(0)

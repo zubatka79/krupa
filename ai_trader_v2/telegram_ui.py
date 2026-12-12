@@ -330,6 +330,11 @@ class VikaTelegramUI:
                     [{"text": f"🔥 Разморозить {sym.replace('USDT', '')} {side}", "callback_data": f"nf_un:{sym}:{side}"}]
                     for sym, side, _u in self._news_freezes()
                 ],
+                *[
+                    [{"text": f"⏯ Снять паузу {'шортов' if sd == 'SHORT' else 'лонгов'}", "callback_data": f"ac_un:{sd}"}]
+                    for sd in ("SHORT", "LONG")
+                    if int(self.journal.get_ac_pause_until_ms(sd) or 0) > int(time.time() * 1000)
+                ],
                 [{"text": "🔓 Сброс блокировок", "callback_data": "reset_locks_prompt"}],
                 [{"text": "🧹 Сброс статистики", "callback_data": "reset_stats_prompt"}],
             ]
@@ -1129,6 +1134,17 @@ class VikaTelegramUI:
                     reply_markup=self._reset_locks_confirm_keyboard(),
                     chat_id=cid,
                 )
+            elif cdata in ("ac_un:SHORT", "ac_un:LONG"):
+                sd = cdata.split(":")[1]
+                was = self.journal.clear_ac_pause(sd)
+                side_ru = "шортов" if sd == "SHORT" else "лонгов"
+                self._answer_callback(cq["id"], f"⏯ Пауза {side_ru} снята" if was else "Паузы не было")
+                self.send_message(
+                    (f"⏯ <b>Пауза {side_ru} снята.</b> Запрет на монету после стопа и карантин не тронуты."
+                     if was else f"ℹ️ Паузы {side_ru} сейчас нет."),
+                    chat_id=cid,
+                )
+                self.send_message(self.format_status(), reply_markup=self._status_inline_keyboard(), chat_id=cid)
             elif cdata == "show_settings":
                 self._answer_callback(cq["id"])
                 self.send_message(self.format_settings(), chat_id=cid)
