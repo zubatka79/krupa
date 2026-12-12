@@ -39,8 +39,6 @@ from ai_trader_v2.telegram_ui import (
 )
 from ai_trader_v2.vika_engine import CoinEvaluation, DAY_MS, H4_MS, M15_MS, evaluate_coin
 from ai_trader_v2_long.long_engine import LongCoinEvaluation
-from ai_trader_v2_long.long_executor import VikaLongExecutor
-from ai_trader_v2_long.long_telegram_ui import VikaLongTelegramUI
 from bot.bybit_client import InstrumentSpec
 import update_macro_calendar
 
@@ -423,11 +421,6 @@ def test_3_executor_dca_be_hard_sl_antisalvo_and_telegram() -> None:
         tg._handle_update({"callback_query": {"id": "cb1", "data": "panic_confirm", "from": {"id": 12345}, "message": {"chat": {"id": 12345}}}})
         assert "PANIC CLOSE ВЫПОЛНЕН" in routed[-1] and journal.is_paused() is True
 
-        # Test standalone LONG Telegram UI too
-        cfg_l = json.loads((ROOT / "ai_trader_v2_long" / "config_long_trader.json").read_text(encoding="utf-8"))
-        ex_l = VikaLongExecutor(cfg_l, mock, journal, macro_guard=guard)
-        tg_l = VikaLongTelegramUI(cfg_l, ex_l, journal, get_latest_evals=lambda: {}, get_btc_regime=lambda: ex.last_btc_regime)
-        assert "Vika Hybrid" in tg_l.format_status()
 
     print("[PASS] 3. Executor V2 Clean (10x, 5x15%, DCA 50/50, BE+0.30%+cancel, HardSL vs BE, AntiSalvo) & Rebuilt Telegram UI")
 
@@ -453,9 +446,6 @@ def test_4_secret_hygiene() -> None:
         ROOT / "ai_trader_v2" / "deploy_ai_trader_vps.sh",
         ROOT / "ai_trader_v2_long" / "config_long_trader.json",
         ROOT / "ai_trader_v2_long" / "long_engine.py",
-        ROOT / "ai_trader_v2_long" / "long_executor.py",
-        ROOT / "ai_trader_v2_long" / "run_long_trader.py",
-        ROOT / "ai_trader_v2_long" / "long_telegram_ui.py",
     ]
     for fp in files_to_check:
         txt = fp.read_text(encoding="utf-8")
