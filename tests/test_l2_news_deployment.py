@@ -186,7 +186,7 @@ def test_1_configs_and_macro_calendar() -> None:
     assert cfg_main["coin_sl_cooldown_hours"] == 72
     assert cfg_main["same_dir_taper"] == [1.0, 1.0, 0.85, 0.70, 0.55]
     assert cfg_main["btc15_adaptive_sizing"]["enabled"] is True
-    assert cfg_main["btc15_adaptive_sizing"]["contra_mult"] == 0.40
+    assert cfg_main["btc15_adaptive_sizing"]["contra_mult"] == 0.60
     assert cfg_main["dca"]["tp_pct"] == 4.0 and cfg_main["dca"]["storm_tp_pct"] == 4.5
     assert cfg_main["dca"]["trail_trigger_pct"] == 1.5 and cfg_main["dca"]["trail_distance_pct"] == 0.55
     assert cfg_main["dca"]["storm_size_mult"] == 0.55
