@@ -192,13 +192,13 @@ def test_1_configs_and_macro_calendar() -> None:
     assert cfg_main["dca"]["storm_size_mult"] == 0.55
     assert cfg_main["q4_idle_fill"]["long_enabled"] is True
 
-    assert len(cfg_main["long_coins"]) == 19 and len(cfg_main["short_coins"]) == 17
+    assert len(cfg_main["long_coins"]) == 17 and len(cfg_main["short_coins"]) == 16
     assert len(cfg_long["coins"]) == 19
 
     # Verify Step23 V3 (12M) 9 exact key replacements
     l_map = {c["symbol"]: c["key"] for c in cfg_main["long_coins"]}
     s_map = {c["symbol"]: c["key"] for c in cfg_main["short_coins"]}
-    assert l_map["TRXUSDT"] == "K3_MACD_STOCH_L"
+    assert l_map["TRXUSDT"] == "T10_2RED_ENGULF"
     assert l_map["LTCUSDT"] == "N2_BB_SQZ_REJECT_L" and l_map["PENGUUSDT"] == "N2_BB_SQZ_REJECT_L"
     assert s_map["HBARUSDT"] == "N2_BB_SQZ_REJECT_S"
     for sym in ("XRPUSDT", "SUIUSDT", "APTUSDT", "OPUSDT"):
@@ -395,9 +395,9 @@ def test_3_executor_dca_be_hard_sl_antisalvo_and_telegram() -> None:
         assert "Probation (14д)" in status
         assert "FOMC" in macro_v and "CPI" in macro_v and "NFP" in macro_v and f"AC {ex.ac_pause_hours}ч" in macro_v
         assert "2 Hard SL / 21д → 14д" in macro_v
-        assert "All-Thick-18 (19L + 17S)" in portfolio
+        assert "All-Thick-18 (17L + 16S)" in portfolio
         # retail_ls_max_abs_z = 1.5: LTC short with z=-1.4 is now admitted (was blocked at 1.0)
-        assert "SHORT (17 | допущено: 2)" in portfolio and "⚪ <b>LONG (19 | откл. BTC)" in portfolio
+        assert "SHORT (16 | допущено: 2)" in portfolio and "⚪ <b>LONG (17 | откл. BTC)" in portfolio
         assert "🟢 <code>LTC" in portfolio and "🟢 <code>DOT" in portfolio and "⚪ <code>HBAR" in portfolio
         assert "[HARD_SL]" in history and "[BE]" in history
 

@@ -189,11 +189,11 @@ def test_journal_executor_and_telegram() -> None:
 
         tg = VikaTelegramUI(cfg, executor, journal, get_latest_evals=lambda: {"DOTUSDT": ev, "LTCUSDT": ev_k6})
         lev_st = executor.ensure_margin_and_leverage()
-        assert len(lev_st) == 27  # 27 unique symbols across 19L + 17S
+        assert len(lev_st) == 25  # 25 unique symbols across 17L + 16S
         assert "Vika Hybrid" in tg.format_startup_welcome(lev_st)
         assert "Vika Hybrid | Bybit" in tg.format_status()
         assert "ОТКРЫТЫЕ ПОЗИЦИИ | Vika Hybrid" in tg.format_open_positions()
-        assert "ПОРТФЕЛЬ All-Thick-18 (19L + 17S)" in tg.format_portfolio()
+        assert "ПОРТФЕЛЬ All-Thick-18 (17L + 16S)" in tg.format_portfolio()
 
         panic_res = executor.panic_close_all()
         assert "PANIC CLOSE ВЫПОЛНЕН" in panic_res
