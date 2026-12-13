@@ -1101,7 +1101,7 @@ def test_h23_variant_a_trailing_taper_btc15_and_sl_cooldown() -> None:
     """
     Verify H2.3 production mechanics end-to-end:
       1. Closed-bar BTC 15m EMA20 causality (evaluate_btc_15m_up strips forming bar).
-      2. BTC 15m adaptive sizing (0.40x contra) + GentleTaper [1.0, 1.0, 0.85, 0.70, 0.55].
+      2. BTC 15m adaptive sizing (0.60x contra) + GentleTaper [1.0, 1.0, 0.85, 0.70, 0.55].
       3. 72h per-coin Hard-SL cooldown (COIN_SL_COOLDOWN) + cleared by reset_all_entry_locks.
       4. Variant A closed-15m Trailing Stop (+1.5% / 0.55%): BE -> Trail SL ratchet -> no backward move -> TRAIL exit != Hard SL.
     """
@@ -1127,7 +1127,7 @@ def test_h23_variant_a_trailing_taper_btc15_and_sl_cooldown() -> None:
             mock.market_prices[s] = 100.0
         ex = VikaExecutor(cfg, mock, journal)
         _attach_specs(ex)
-        # BTC 15m DOWN -> SHORT is aligned (1.0x), LONG is contra (0.40x)
+        # BTC 15m DOWN -> SHORT is aligned (1.0x), LONG is contra (0.60x)
         ex.last_btc_regime = BtcL2Regime(
             bar_ts_4h=1_795_000_000_000, close_4h=60000.0, ema20_4h=61000.0, ema50_4h=62000.0,
             v1_long=True, v1_short=True, day_ts_1d=1_795_000_000_000, close_1d=60000.0, ema20_1d=61000.0,
@@ -1142,11 +1142,11 @@ def test_h23_variant_a_trailing_taper_btc15_and_sl_cooldown() -> None:
             )
 
         t0 = 1_795_000_000_000
-        # 2. GentleTaper [1.0, 1.0, 0.85, ...]: 1st SHORT=$300, 2nd SHORT=$300, 3rd SHORT=$255 (0.85x), contra LONG=$120 (0.40x)!
+        # 2. GentleTaper [1.0, 1.0, 0.85, ...]: 1st SHORT=$300, 2nd SHORT=$300, 3rd SHORT=$255 (0.85x), contra LONG=$180 (0.60x)!
         p1 = ex.open_signal(_ev("DOTUSDT", "K1_EMA_TREND_PB", "SHORT", t0, aligned=True))
         p2 = ex.open_signal(_ev("SOLUSDT", "K6_VWAP_RECLAIM", "SHORT", t0, aligned=True))
         p3 = ex.open_signal(_ev("ADAUSDT", "K8_SUPERTREND_BO", "SHORT", t0 + M15_MS, aligned=True))
-        # Allow LONG on L2 (d1_dir=+1) while BTC 15m is DOWN (contra -> 0.40x = $120)
+        # Allow LONG on L2 (d1_dir=+1) while BTC 15m is DOWN (contra -> 0.60x = $180)
         ex.last_btc_regime = BtcL2Regime(
             bar_ts_4h=1_795_000_000_000, close_4h=60000.0, ema20_4h=59000.0, ema50_4h=58000.0,
             v1_long=True, v1_short=True, day_ts_1d=1_795_000_000_000, close_1d=60000.0, ema20_1d=59000.0,
@@ -1162,7 +1162,7 @@ def test_h23_variant_a_trailing_taper_btc15_and_sl_cooldown() -> None:
         assert abs(float(journal.get_position_by_id(p1)["margin_usd"]) - 300.0) < 2.0
         assert abs(float(journal.get_position_by_id(p2)["margin_usd"]) - 300.0) < 2.0
         assert abs(float(journal.get_position_by_id(p3)["margin_usd"]) - 255.0) < 2.0
-        assert abs(float(journal.get_position_by_id(p4)["margin_usd"]) - 120.0) < 2.0
+        assert abs(float(journal.get_position_by_id(p4)["margin_usd"]) - 180.0) < 2.0
 
         # 3. Variant A closed-15m Trailing Stop (+1.5% / 0.55%) on DOTUSDT SHORT (entry=100.0)
         # Bar +1: close=98.90 (+1.10%) -> BE (+0.30% -> 99.70), trail_active still 0
