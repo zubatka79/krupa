@@ -1,0 +1,13 @@
+{
+ "commit": "ce18fa5",
+ "ls_z": 1.5,
+ "disabled_removed": [
+  "K3_MACD_STOCH",
+  "T13_MACD_HIST_TURN"
+ ],
+ "r3": true,
+ "signals": {
+  "SHORT": 1077,
+  "LONG": 388
+ }
+}
