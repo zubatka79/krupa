@@ -123,7 +123,7 @@
     {"symbol": "TAOUSDT",      "key": "T10_2RED_ENGULF"},
     {"symbol": "NEARUSDT",     "key": "T3_RSI7_OVERSOLD"},
     {"symbol": "LTCUSDT",      "key": "N2_BB_SQZ_REJECT_L"},
-    {"symbol": "WLDUSDT",      "key": "T1_BB_BOUNCE"},
+    {"symbol": "WLDUSDT",      "key": "T10_2RED_ENGULF"},
     {"symbol": "ETHUSDT",      "key": "T13_MACD_HIST_TURN"},
     {"symbol": "PENGUUSDT",    "key": "N2_BB_SQZ_REJECT_L"},
     {"symbol": "XLMUSDT",      "key": "T3_RSI7_OVERSOLD"},
