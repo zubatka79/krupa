@@ -534,6 +534,7 @@ def test_bug6_paused_banner_low_margin_alert_daily_stop_8pct_and_db_mode_guard()
         mock = _HardeningClient(wallet_balance=100.0)
         ex = VikaExecutor(cfg, mock, j_demo, notifier=sent.append)
         _attach_specs(ex)
+        ex.storm_blocked_symbols = set()  # sizing mechanics test, storm coin block not under test
         ex.last_btc_regime = _regime(allow_s=True, in_storm=True)
         j_demo.set_paused(True)
         tg = VikaTelegramUI(cfg, ex, j_demo, get_latest_evals=lambda: {})
@@ -713,6 +714,7 @@ def test_variant5_telegram_ui_storm_slot_toggle_and_2step_lock_reset() -> None:
         mock.market_prices["SOLUSDT"] = 100.0
         ex = VikaExecutor(cfg, mock, journal)
         _attach_specs(ex)
+        ex.storm_blocked_symbols = set()  # sizing mechanics test, storm coin block not under test
         ex.last_btc_regime = _regime(allow_l=True, allow_s=True, in_storm=True)
 
         tg = VikaTelegramUI(cfg, ex, journal, get_latest_evals=lambda: {})
@@ -777,6 +779,7 @@ def test_variant5_telegram_ui_storm_slot_toggle_and_2step_lock_reset() -> None:
         assert journal2.get_storm_slot_pct_mode() == 100
         ex2 = VikaExecutor(cfg, mock, journal2)
         _attach_specs(ex2)
+        ex2.storm_blocked_symbols = set()  # sizing mechanics test, storm coin block not under test
         ex2.last_btc_regime = _regime(allow_l=True, allow_s=True, in_storm=True)
         ev_sol = CoinEvaluation(
             symbol="SOLUSDT", key="K6_VWAP_RECLAIM", bar_ts=1_795_000_000_000, close_price=100.0, rvol=1.6,
@@ -900,6 +903,7 @@ def test_telegram_scan_report_and_bot_errors_buttons() -> None:
         mock = _HardeningClient(wallet_balance=2000.0, equity=2000.0)
         ex = VikaExecutor(cfg, mock, journal)
         _attach_specs(ex)
+        ex.storm_blocked_symbols = set()  # sizing mechanics test, storm coin block not under test
         ex.last_btc_regime = _regime(allow_l=False, allow_s=True, in_storm=True)
 
         now_ms = int(time.time() * 1000)
@@ -1256,3 +1260,38 @@ def test_trail_late_calm_storm_keeps_early_trail() -> None:
             assert any(abs(sl - 98.04) < 0.02 for _, sl in calls)
         finally:
             mock.set_trading_stop = mock_set
+
+
+def test_storm_blocked_symbols_skip_only_in_storm() -> None:
+    """Since 2026-12-14: XRP/ETH/DOT/WLD/XLM open no new positions while BTC is in storm; normal mode unaffected."""
+    cfg = _load_cfg()
+    assert set(cfg["storm_blocked_symbols"]) == {"XRPUSDT", "ETHUSDT", "DOTUSDT", "WLDUSDT", "XLMUSDT"}
+    with tempfile.TemporaryDirectory() as tmp:
+        journal = VikaJournal(Path(tmp) / "storm_block.db")
+        mock = _HardeningClient(wallet_balance=2000.0, equity=2000.0)
+        for s in ("DOTUSDT", "LTCUSDT"):
+            mock.market_prices[s] = 100.0
+        ex = VikaExecutor(cfg, mock, journal)
+        _attach_specs(ex)
+
+        def _reg(storm: bool) -> BtcL2Regime:
+            return BtcL2Regime(
+                bar_ts_4h=1_795_000_000_000, close_4h=60000.0, ema20_4h=61000.0, ema50_4h=62000.0,
+                v1_long=True, v1_short=True, day_ts_1d=1_795_000_000_000, close_1d=60000.0, ema20_1d=61000.0,
+                d1_dir=-1, atr1d_pct=7.0 if storm else 3.0, in_storm=storm, btc_1h_up=False, btc_15m_up=False,
+            )
+
+        def _ev(sym: str, key: str, ts_bar: int) -> CoinEvaluation:
+            return CoinEvaluation(
+                symbol=sym, key=key, bar_ts=ts_bar, close_price=100.0, rvol=1.6, adx15=22.0, bbw15=2.0,
+                atr15_pct=0.4, funding_rate=0.0, funding_bps=0.0, div4h_bear_strong=False, div4h_bull_strong=False,
+                n2_blocked=False, slope4h_pct=-0.4, raw_signal="SHORT", final_signal="SHORT", btc_15m_aligned=True,
+            )
+
+        t0 = 1_795_000_000_000
+        ex.last_btc_regime = _reg(True)
+        assert ex.open_signal(_ev("DOTUSDT", "N2_BB_SQZ_REJECT_S", t0)) is None
+        assert ex.last_skip_reason == "STORM_COIN_BLOCK"
+        assert ex.open_signal(_ev("LTCUSDT", "K6_VWAP_RECLAIM", t0)) is not None
+        ex.last_btc_regime = _reg(False)
+        assert ex.open_signal(_ev("DOTUSDT", "N2_BB_SQZ_REJECT_S", t0 + M15_MS)) is not None
