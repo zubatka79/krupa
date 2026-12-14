@@ -174,6 +174,9 @@ class VikaExecutor:
         self.be_lock_pct = float(dca_cfg.get("be_lock_pct", 0.30)) / 100.0
         self.trail_trigger_pct = float(dca_cfg.get("trail_trigger_pct", 0.0)) / 100.0
         self.trail_distance_pct = float(dca_cfg.get("trail_distance_pct", 0.0)) / 100.0
+        # Storm positions (opened while BTC 1D ATR > storm threshold) keep their own, earlier trail.
+        self.storm_trail_trigger_pct = float(dca_cfg.get("storm_trail_trigger_pct", dca_cfg.get("trail_trigger_pct", 0.0))) / 100.0
+        self.storm_trail_distance_pct = float(dca_cfg.get("storm_trail_distance_pct", dca_cfg.get("trail_distance_pct", 0.0))) / 100.0
 
         self.storm_size_mult = float(dca_cfg.get("storm_size_mult", 0.50))
         self.storm_leg1_pct = float(dca_cfg.get("storm_leg1_pct", 40.0)) / 100.0
@@ -2112,13 +2115,21 @@ class VikaExecutor:
         self.notify(msg)
 
     # ------------------------------------------------------------------
-    # Closed-15m-Bar Breakeven (+1.00% -> +0.30%) + Variant A Trailing Stop (+1.50% / 0.55%)
+    # Closed-15m-Bar Breakeven (+1.00% -> +0.30%) + Trailing Stop (normal +3.0% / 0.8%, storm +1.5% / 0.55%)
     # ------------------------------------------------------------------
+    def _trail_params(self, pos: Dict[str, Any]) -> tuple:
+        """(trigger, distance) as fractions: storm trail for positions opened in storm, normal trail otherwise."""
+        if bool(pos.get("in_storm")):
+            return self.storm_trail_trigger_pct, self.storm_trail_distance_pct
+        return self.trail_trigger_pct, self.trail_distance_pct
+
     def _apply_closed_bar_trailing(
         self, pos: Dict[str, Any], sym: str, is_l: bool, tick: float, closed_price: float
     ) -> bool:
-        """Variant A closed-15m trailing stop: persists best_price in SQLite and moves native Bybit SL."""
-        if self.trail_trigger_pct <= 0.0 or self.trail_distance_pct <= 0.0:
+        """Closed-15m trailing stop: persists best_price in SQLite and moves native Bybit SL.
+        Normal positions use trail_trigger/distance; positions opened in storm use storm_trail_trigger/distance."""
+        trail_trig, trail_dist = self._trail_params(pos)
+        if trail_trig <= 0.0 or trail_dist <= 0.0:
             return False
         ep = float(pos["entry_price"])
         if ep <= 0.0:
@@ -2128,8 +2139,8 @@ class VikaExecutor:
             cur_best = ep
         new_best = max(cur_best, closed_price) if is_l else min(cur_best, closed_price)
         fav_pct = (new_best / ep - 1.0) if is_l else (1.0 - new_best / ep)
-        if fav_pct >= self.trail_trigger_pct:
-            raw_sl = new_best * (1.0 - self.trail_distance_pct) if is_l else new_best * (1.0 + self.trail_distance_pct)
+        if fav_pct >= trail_trig:
+            raw_sl = new_best * (1.0 - trail_dist) if is_l else new_best * (1.0 + trail_dist)
             cand_sl = round_tick(raw_sl, tick)
             cur_sl = float(pos["sl_price"])
             improves = (cand_sl > cur_sl + tick * 0.5) if is_l else (cand_sl < cur_sl - tick * 0.5)

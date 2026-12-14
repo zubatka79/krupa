@@ -188,7 +188,8 @@ def test_1_configs_and_macro_calendar() -> None:
     assert cfg_main["btc15_adaptive_sizing"]["enabled"] is True
     assert cfg_main["btc15_adaptive_sizing"]["contra_mult"] == 0.60
     assert cfg_main["dca"]["tp_pct"] == 4.0 and cfg_main["dca"]["storm_tp_pct"] == 4.5
-    assert cfg_main["dca"]["trail_trigger_pct"] == 1.5 and cfg_main["dca"]["trail_distance_pct"] == 0.55
+    assert cfg_main["dca"]["trail_trigger_pct"] == 3.0 and cfg_main["dca"]["trail_distance_pct"] == 0.8
+    assert cfg_main["dca"]["storm_trail_trigger_pct"] == 1.5 and cfg_main["dca"]["storm_trail_distance_pct"] == 0.55
     assert cfg_main["dca"]["storm_size_mult"] == 0.55
     assert cfg_main["q4_idle_fill"]["long_enabled"] is True
 
