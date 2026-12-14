@@ -548,7 +548,9 @@ class VikaTelegramUI:
         sl_s, tp_s = self.executor.storm_sl_pct * 100.0, self.executor.storm_tp_pct * 100.0
         be_tr, be_lk = self.executor.be_trigger_pct * 100.0, self.executor.be_lock_pct * 100.0
         tr_tr, tr_ds = self.executor.trail_trigger_pct * 100.0, self.executor.trail_distance_pct * 100.0
-        trail_txt = f" | Trail(15m): <code>+{tr_tr:g}% / -{tr_ds:g}%</code>" if (tr_tr > 0 and tr_ds > 0) else ""
+        str_tr, str_ds = self.executor.storm_trail_trigger_pct * 100.0, self.executor.storm_trail_distance_pct * 100.0
+        trail_txt = (f" | Trail(15m): <code>+{tr_tr:g}% / -{tr_ds:g}%</code>" if (tr_tr > 0 and tr_ds > 0) else "") + (
+            f" | Trail⚡: <code>+{str_tr:g}% / -{str_ds:g}%</code>" if (str_tr > 0 and str_ds > 0) and (str_tr, str_ds) != (tr_tr, tr_ds) else "")
         taper_txt = "/".join(f"{x:g}" for x in self.executor.same_dir_taper)
         adapt_txt = (
             f" | BTC15-против: <code>×{self.executor.btc15_contra_mult:g}</code> | Taper: <code>{taper_txt}</code>"
@@ -1011,7 +1013,9 @@ class VikaTelegramUI:
         be_lk = self.executor.be_lock_pct * 100.0
         tr_tr = self.executor.trail_trigger_pct * 100.0
         tr_ds = self.executor.trail_distance_pct * 100.0
-        trail_txt = f" | Trail(15m): <code>+{tr_tr:g}% / -{tr_ds:g}%</code>" if (tr_tr > 0 and tr_ds > 0) else ""
+        str_tr, str_ds = self.executor.storm_trail_trigger_pct * 100.0, self.executor.storm_trail_distance_pct * 100.0
+        trail_txt = (f" | Trail(15m): <code>+{tr_tr:g}% / -{tr_ds:g}%</code>" if (tr_tr > 0 and tr_ds > 0) else "") + (
+            f" | Trail⚡: <code>+{str_tr:g}% / -{str_ds:g}%</code>" if (str_tr > 0 and str_ds > 0) and (str_tr, str_ds) != (tr_tr, tr_ds) else "")
 
         lines = [
             f"🤖 <b>ЗАПУСК: Vika Hybrid — H2.3 (All-Thick-18)</b>",

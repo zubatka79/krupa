@@ -1127,6 +1127,8 @@ def test_h23_variant_a_trailing_taper_btc15_and_sl_cooldown() -> None:
             mock.market_prices[s] = 100.0
         ex = VikaExecutor(cfg, mock, journal)
         _attach_specs(ex)
+        # Mechanics below are checked with the +1.5% / 0.55% trail (since 2026-12-14 this is the storm trail).
+        ex.trail_trigger_pct, ex.trail_distance_pct = 0.015, 0.0055
         # BTC 15m DOWN -> SHORT is aligned (1.0x), LONG is contra (0.60x)
         ex.last_btc_regime = BtcL2Regime(
             bar_ts_4h=1_795_000_000_000, close_4h=60000.0, ema20_4h=61000.0, ema50_4h=62000.0,
@@ -1225,3 +1227,32 @@ def test_h23_variant_a_trailing_taper_btc15_and_sl_cooldown() -> None:
         assert journal.get_coin_sl_cooldown_until_ms("XRPUSDT") == 0
 
 
+
+
+def test_trail_late_calm_storm_keeps_early_trail() -> None:
+    """Since 2026-12-14: normal positions trail from +3.0% at 0.8%; positions opened in storm keep +1.5% / 0.55%."""
+    cfg = _load_cfg()
+    with tempfile.TemporaryDirectory() as tmp:
+        journal = VikaJournal(Path(tmp) / "trail.db")
+        mock = _HardeningClient(wallet_balance=2000.0, equity=2000.0)
+        ex = VikaExecutor(cfg, mock, journal)
+        _attach_specs(ex)
+        assert abs(ex.trail_trigger_pct - 0.03) < 1e-12 and abs(ex.trail_distance_pct - 0.008) < 1e-12
+        assert abs(ex.storm_trail_trigger_pct - 0.015) < 1e-12 and abs(ex.storm_trail_distance_pct - 0.0055) < 1e-12
+        assert ex._trail_params({"in_storm": 0}) == (ex.trail_trigger_pct, ex.trail_distance_pct)
+        assert ex._trail_params({"in_storm": 1}) == (ex.storm_trail_trigger_pct, ex.storm_trail_distance_pct)
+        # SHORT entry 100, BE already at 99.70; best close 97.50 (+2.5%)
+        base = {"entry_price": 100.0, "best_price": 0.0, "sl_price": 99.70, "qty": 1.0, "id": 1, "side": "SHORT", "symbol": "DOTUSDT"}
+        calm = dict(base, in_storm=0)
+        storm = dict(base, in_storm=1)
+        calls = []
+        mock_set = mock.set_trading_stop
+        mock.set_trading_stop = lambda sym, sl, *a, **k: calls.append((sym, sl))
+        try:
+            # +2.5% < +3.0% -> normal trail does not engage, SL stays at BE
+            assert ex._apply_closed_bar_trailing(calm, "DOTUSDT", False, 0.01, 97.50) is False
+            # storm position: +2.5% >= +1.5% -> SL = 97.50 * 1.0055 = 98.04
+            ex._apply_closed_bar_trailing(storm, "DOTUSDT", False, 0.01, 97.50)
+            assert any(abs(sl - 98.04) < 0.02 for _, sl in calls)
+        finally:
+            mock.set_trading_stop = mock_set
