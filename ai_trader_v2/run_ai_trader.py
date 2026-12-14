@@ -47,6 +47,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ai_trader_v2.btc_rsi_filter import R3Config, btc_rsi_last_closed, r3_blocks
+from ai_trader_v2.btc_chase_filter import ChaseConfig, btc_move_last_closed, chase_blocks
 from ai_trader_v2.diagnostics import BotDiagnostics
 from ai_trader_v2 import quality_monitor as QM
 from ai_trader_v2 import news_watch as NW
@@ -311,6 +312,9 @@ class VikaRunner:
         # R3: skip entries against BTC short-term momentum (RSI over closed 15m BTC candles)
         self.r3_cfg: R3Config = R3Config.from_cfg(cfg.get("r3_btc_rsi_filter"))
         self.last_r3_rsi: Optional[float] = None
+        # Chase filter: skip entries when BTC already moved > X% in the trade direction over the last hour
+        self.chase_cfg: ChaseConfig = ChaseConfig.from_cfg(cfg.get("btc_chase_filter"))
+        self.last_btc_move_pct: Optional[float] = None
         self.quality_cfg: QM.QualityConfig = QM.QualityConfig.from_cfg(cfg.get("quality_monitor"))
 
         cal_rel = str(cfg.get("macro_calendar_path", "config/macro_events_utc.json"))
@@ -555,6 +559,17 @@ class VikaRunner:
             else:
                 logger.info("R3: BTC RSI%d(15m) = %.2f (LONG blocked <= %.2f, SHORT blocked >= %.2f)",
                             self.r3_cfg.period, self.last_r3_rsi, self.r3_cfg.threshold, 100.0 - self.r3_cfg.threshold)
+
+        self.last_btc_move_pct = None
+        if self.chase_cfg.enabled:
+            try:
+                df_btc_ch = fetch_recent_klines(self.client, "BTCUSDT", "15", limit=max(20, self.chase_cfg.bars + 5))
+                self.last_btc_move_pct = btc_move_last_closed(df_btc_ch, now_ms, self.chase_cfg)
+            except Exception as exc:
+                logger.warning("Chase filter: BTCUSDT 15m fetch failed (%s) — filter does NOT block entries this cycle.", exc)
+            if self.last_btc_move_pct is not None:
+                logger.info("Chase filter: BTC move over last %d closed 15m bars = %+.2f%% (limit %.2f%%)",
+                            self.chase_cfg.bars, self.last_btc_move_pct, self.chase_cfg.max_move_pct)
 
         btc_regime = evaluate_btc_l2_regime(
             df_btc_4h,
@@ -1022,6 +1037,11 @@ class VikaRunner:
                             executor_skips[(str(ev.symbol), str(ev.final_signal or ""))] = "R3_BTC_RSI"
                             logger.info("Skip %s %s (%s): R3 BTC RSI%d=%.2f against the trade",
                                         ev.symbol, ev.final_signal, ev.key, self.r3_cfg.period, self.last_r3_rsi)
+                            continue
+                        if chase_blocks(str(ev.final_signal or ""), self.last_btc_move_pct, self.chase_cfg):
+                            executor_skips[(str(ev.symbol), str(ev.final_signal or ""))] = "BTC_CHASE"
+                            logger.info("Skip %s %s (%s): BTC already moved %+.2f%% in the trade direction (chase filter)",
+                                        ev.symbol, ev.final_signal, ev.key, self.last_btc_move_pct)
                             continue
                         try:
                             pid = self.executor.open_signal(ev, btc_regime=btc_regime)
