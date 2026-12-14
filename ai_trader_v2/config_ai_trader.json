@@ -12,6 +12,7 @@
   "margin_pct_per_trade": 15.0,
   "max_margin_usd": 5000.0,
   "storm_max_margin_usd": 2500.0,
+  "storm_blocked_symbols": ["XRPUSDT", "ETHUSDT", "DOTUSDT", "WLDUSDT", "XLMUSDT"],
   "storm_atr1d_threshold_pct": 6.0,
   "max_open_positions": 7,
   "max_same_direction": 5,

@@ -129,6 +129,8 @@ class VikaExecutor:
         self.max_open = int(cfg.get("max_open_positions", 7))
         self.max_same_dir = int(cfg.get("max_same_direction", 5))
         self.max_same_key = int(cfg.get("max_same_key", 2))
+        # Coins that do not open new positions while BTC is in storm (1D ATR > threshold).
+        self.storm_blocked_symbols = {str(x).upper() for x in (cfg.get("storm_blocked_symbols") or [])}
         self.max_entries_per_bar_l = int(cfg.get("max_entries_per_bar_long", cfg.get("max_entries_per_bar", 2)))
         self.max_entries_per_bar_s = int(cfg.get("max_entries_per_bar_short", 2))
         self.max_total_margin_pct = float(cfg.get("max_total_margin_pct", 85.0)) / 100.0
@@ -1162,6 +1164,10 @@ class VikaExecutor:
                 return None
 
             in_storm = bool(regime.in_storm) if regime is not None else False
+            if in_storm and sym in self.storm_blocked_symbols:
+                self.last_skip_reason = "STORM_COIN_BLOCK"
+                logger.info("Skip %s %s: coin is blocked during storm", sym, side)
+                return None
             s_mult = self.get_effective_storm_size_mult() if in_storm else 1.0
             ev_b15 = getattr(ev, "btc_15m_aligned", None)
             if ev_b15 is None and regime is not None and getattr(regime, "btc_15m_up", None) is not None:

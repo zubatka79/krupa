@@ -191,6 +191,7 @@ def test_1_configs_and_macro_calendar() -> None:
     assert cfg_main["dca"]["trail_trigger_pct"] == 3.0 and cfg_main["dca"]["trail_distance_pct"] == 0.8
     assert cfg_main["dca"]["storm_trail_trigger_pct"] == 1.5 and cfg_main["dca"]["storm_trail_distance_pct"] == 0.55
     assert cfg_main["dca"]["storm_size_mult"] == 0.55
+    assert cfg_main["storm_blocked_symbols"] == ["XRPUSDT", "ETHUSDT", "DOTUSDT", "WLDUSDT", "XLMUSDT"]
     assert cfg_main["q4_idle_fill"]["long_enabled"] is True
 
     assert len(cfg_main["long_coins"]) == 17 and len(cfg_main["short_coins"]) == 16
@@ -403,6 +404,7 @@ def test_3_executor_dca_be_hard_sl_antisalvo_and_telegram() -> None:
         assert "[HARD_SL]" in history and "[BE]" in history
 
         # Storm cap check
+        ex.storm_blocked_symbols = set()  # sizing mechanics test, storm coin block not under test
         ex.last_btc_regime = BtcL2Regime(
             bar_ts_4h=1_795_000_000_000, close_4h=95000, ema20_4h=94000, ema50_4h=92000,
             v1_long=False, v1_short=True, day_ts_1d=1_794_960_000_000, close_1d=95000, ema20_1d=96000,
@@ -492,6 +494,7 @@ def test_5_m2_slot12_migration_and_storm_sizing() -> None:
         for sym in ex.coin_cfg_map:
             ex.specs[sym] = InstrumentSpec(sym, sym[:-4], "USDT", "Trading", 0.01, 0.01, 5.0, 0.001, 1.0, 50.0)
             mock.market_prices[sym] = 100.0
+        ex.storm_blocked_symbols = set()  # sizing mechanics test, storm coin block not under test
         ex.last_btc_regime = BtcL2Regime(
             bar_ts_4h=1_795_000_000_000, close_4h=95000, ema20_4h=94000, ema50_4h=92000,
             v1_long=False, v1_short=True, day_ts_1d=1_794_960_000_000, close_1d=95000, ema20_1d=96000,
