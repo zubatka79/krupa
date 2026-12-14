@@ -576,10 +576,28 @@ class VikaTelegramUI:
             f"🛡 SL/TP: <code>-{sl_n:g}% / +{tp_n:g}%</code> (шторм <code>-{sl_s:g}% / +{tp_s:g}%</code>) | BE: <code>+{be_tr:g}% → +{be_lk:.2f}%</code>{trail_txt}",
             f"🔎 Фильтры H2.3: <code>ADX15 ≥ {min_adx15:g}</code> | <code>LONG RVOL ≥ {min_rvol_l:g}</code> (при BTC15▲/▼: 14 / 0.95)",
             f"🎯 Добор Q4 (Swing Trap): {q4_state}",
+            self._btc_filters_line(),
             f"💼 Кап слота: <code>{cap_tag}</code> | Резерв Bybit: <b>{snap['reserve_pct']:.1f}% / {snap['limit_pct']:.0f}%</b> (<code>${snap['reserved_usd']:,.1f}</code>)",
             f"🧊 Паузы после Hard SL: AC {self.executor.ac_pause_hours}ч | SL-кулдаун монеты <code>{self.executor.coin_sl_cooldown_hours}ч</code> | Probation ({self.executor.probation_pause_days}д)",
             "🗓 Макрокалендарь: Europe/Warsaw, пауза входов [-60м..+45м) вокруг FOMC/CPI/NFP",
         ])
+
+    def _btc_filters_line(self) -> str:
+        """All entry filters tied to BTC / crowd, for the Settings screen and the startup message."""
+        cfg = self.cfg or {}
+        parts = ["режим BTC 4H+1D"]
+        ls_z = float((cfg.get("filters") or {}).get("retail_ls_max_abs_z", 0.0) or 0.0)
+        if ls_z > 0:
+            parts.append(f"Retail L/S: лонг ⛔ при <code>z &gt; +{ls_z:g}</code>, шорт ⛔ при <code>z &lt; -{ls_z:g}</code>")
+        r3 = cfg.get("r3_btc_rsi_filter") or {}
+        if r3.get("enabled"):
+            thr = float(r3.get("threshold", 50.0))
+            parts.append(f"R3 RSI{int(r3.get('period', 56))} BTC (лонг при &gt;{thr:.0f}, шорт при &lt;{100 - thr:.0f})")
+        ch = cfg.get("btc_chase_filter") or {}
+        if ch.get("enabled"):
+            mins = int(ch.get("bars", 4)) * 15
+            parts.append(f"Вдогонку: пропуск, если BTC за {mins}м &gt; <code>{float(ch.get('max_move_pct', 0.7)):g}%</code> в сторону сделки")
+        return "🧭 Фильтры BTC: " + " | ".join(parts)
 
     def format_open_positions(self) -> str:
         active = self.journal.get_active_positions()
@@ -1037,6 +1055,7 @@ class VikaTelegramUI:
             f"Биржа: <code>Bybit {self.executor.mode.upper()} | {self.executor.leverage}x {self.executor.margin_mode} ({ok_cnt}/{n_uniq})</code>",
             f"Пул: <b>{self.n_long} LONG + {self.n_short} SHORT</b> | Добор <code>Q4 (Swing Trap)</code>: <b>{q4_txt}</b> | Retail L/S: <code>z &gt; +{ls_max_z:.1f}</code> (LONG), <code>z &lt; -{ls_max_z:.1f}</code> (SHORT)",
             f"Фильтры H2.3: <code>ADX15 ≥ {min_adx15:g}</code> | <code>LONG RVOL ≥ {min_rvol_l:g}</code> (при BTC15▲/▼: 14 / 0.95)",
+            self._btc_filters_line(),
             f"Слот: <code>{norm_slot_pct:g}%</code> обычный / <code>{storm_slot_pct:g}%</code> шторм (⚡Шторм слот: <b>{storm_slot_mode}%</b>, ×{eff_storm_mult:g}) | Депозит: <b>{dep_mode}%</b>",
             f"Риск: кап <code>${self.executor.max_margin_usd:,.0f}</code> (шторм <code>${self.executor.storm_max_margin_usd:,.0f}</code>) | Резерв <code>≤{self.executor.max_total_margin_pct*100:.0f}%</code> | Дн.стоп: <code>{limit_lbl}</code>",
             f"SL/TP: <code>-{sl_n:g}% / +{tp_n:g}%</code> (шторм <code>-{sl_s:g}% / +{tp_s:g}%</code>) | BE: <code>+{be_tr:g}% → +{be_lk:.2f}%</code>{trail_txt}",
