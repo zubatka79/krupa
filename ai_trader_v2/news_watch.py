@@ -34,7 +34,7 @@ FREEZE_PREFIX = "news_freeze_"
 ALERT_PREFIX = "news_alerted_"
 
 # Bybit symbol -> ticker used by news sources
-SYMBOL_CODE_OVERRIDES = {"1000PEPEUSDT": "PEPE", "PUMPFUNUSDT": "PUMP"}
+SYMBOL_CODE_OVERRIDES = {"1000PEPEUSDT": "PEPE", "PUMPFUNUSDT": "PUMP", "PUMPUSDT": "PUMP"}
 
 DEFAULT_FEEDS = (
     ("Cointelegraph", "https://cointelegraph.com/rss"),

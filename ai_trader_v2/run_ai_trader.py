@@ -60,6 +60,7 @@ from ai_trader_v2.telegram_ui import VikaTelegramUI
 from ai_trader_v2.vika_engine import CoinEvaluation, M15_MS, evaluate_coin
 from ai_trader_v2_long.long_engine import BtcRegimeState, LongCoinEvaluation, evaluate_long_coin
 from bot.bybit_client import BybitClient, KLINE_COLUMNS, round_step_down, round_tick
+from bot.binance_client import make_client
 import update_macro_calendar
 
 logger = logging.getLogger("vika.runner")
@@ -246,6 +247,9 @@ def _pace_backoff(delay: float) -> None:
 
 def _fetch_recent_klines_uncached(client: BybitClient, symbol: str, interval: str, limit: int = 600) -> pd.DataFrame:
     """Thread-safe single-request fetch of the latest `limit` klines (forming bar stripped downstream)."""
+    if getattr(client, "exchange", "bybit") == "binance":
+        _pace_wait()
+        return client.fetch_recent_klines_df(symbol, interval, limit)
     url = f"{client.public_base_url}/v5/market/kline"
     params = {"category": "linear", "symbol": symbol, "interval": str(interval), "limit": int(limit)}
     sess = _get_thread_session()
@@ -337,7 +341,10 @@ class VikaRunner:
         self._macro_refresh_running = False
         self._last_macro_attempt_mono = 0.0
 
-        self.client = BybitClient(
+        self.exchange = str(cfg.get("exchange", "bybit") or "bybit").strip().lower()
+        self.exchange_name = "Binance" if self.exchange == "binance" else "Bybit"
+        self.client = make_client(
+            self.exchange,
             mode=self.mode,
             cache_dir=ROOT / cfg.get("cache_dir", "data/ai_trader_v2/cache"),
             public_mainnet=True,
@@ -887,12 +894,13 @@ class VikaRunner:
             return None
         if not self.client.has_credentials:
             if self.mode == "live":
-                return "нет ключей BYBIT_API_KEY / BYBIT_API_SECRET для реального счёта"
+                pref = "BINANCE" if getattr(self, "exchange", "bybit") == "binance" else "BYBIT"
+                return f"нет ключей {pref}_API_KEY / {pref}_API_SECRET для реального счёта"
             return None
         try:
             self.client.get_wallet_balance("USDT")
         except Exception as exc:
-            return f"Bybit не принял ключ ({self.mode}): {_clean_api_error(exc)}"
+            return f"{getattr(self, 'exchange_name', 'Bybit')} не принял ключ ({self.mode}): {_clean_api_error(exc)}"
         if self.mode != "live":
             return None
         try:
@@ -904,6 +912,8 @@ class VikaRunner:
         contract = set((info.get("permissions") or {}).get("ContractTrade") or [])
         if not {"Order", "Position"} <= contract:
             return f"у ключа нет прав Contract: Orders и Positions (сейчас: {sorted(contract)})"
+        if info.get("withdrawEnabled"):
+            return "у ключа включён вывод средств (Withdrawals) — выключи его, боту он не нужен"
         return None
 
     def wait_for_account_access(self) -> bool:
@@ -918,7 +928,7 @@ class VikaRunner:
             if problem != last_alert[0] or now - last_alert[1] >= ACCESS_REALERT_SEC:
                 last_alert = (problem, now)
                 self._notify(
-                    f"⛔ <b>Vika Hybrid не торгует</b> (Bybit {self.mode.upper()})\n"
+                    f"⛔ <b>Vika Hybrid не торгует</b> ({getattr(self, 'exchange_name', 'Bybit')} {self.mode.upper()})\n"
                     f"{html.escape(problem)}\n"
                     f"Проверяю снова каждые {ACCESS_RETRY_SEC // 60} мин."
                 )
@@ -1130,7 +1140,10 @@ def main() -> int:
         cfg = json.load(f)
 
     try:
-        apply_mode(cfg, args, os.getenv("BYBIT_MODE", ""))
+        if os.getenv("EXCHANGE", "").strip():
+            cfg["exchange"] = os.getenv("EXCHANGE", "").strip().lower()
+        mode_env = os.getenv("BINANCE_MODE", "") if str(cfg.get("exchange", "bybit")).lower() == "binance" else ""
+        apply_mode(cfg, args, mode_env or os.getenv("BYBIT_MODE", ""))
     except ValueError as exc:
         print(f"[x] {exc}", file=sys.stderr)
         return 2

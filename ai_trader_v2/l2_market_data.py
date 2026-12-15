@@ -282,7 +282,10 @@ def fetch_retail_ls_snapshot(
     sess = _get_ls_session()
     try:
         payload: Dict[str, Any] = {}
-        for attempt in range(4):
+        if getattr(client, "exchange", "bybit") == "binance":
+            # Binance /futures/data/globalLongShortAccountRatio, mapped to the Bybit shape (longAccount -> buyRatio)
+            payload = {"retCode": 0, "result": {"list": client.fetch_account_ratio_rows(symbol, 100)}}
+        for attempt in range(0 if payload else 4):
             resp = sess.get(url, params=params, timeout=(5, 10))
             if resp.status_code == 429:
                 if attempt < 3:
