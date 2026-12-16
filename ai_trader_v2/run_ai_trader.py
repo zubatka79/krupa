@@ -53,6 +53,7 @@ from ai_trader_v2 import quality_monitor as QM
 from ai_trader_v2 import news_watch as NW
 from ai_trader_v2.executor import VikaExecutor
 from ai_trader_v2.journal import VikaJournal, resolve_mode_db_path
+from ai_trader_v2.skipped_journal import SkippedJournal
 from ai_trader_v2.l2_market_data import BtcL2Regime, evaluate_btc_l2_regime, fetch_retail_ls_snapshot
 from ai_trader_v2.liveness import RunState, StallGuard, git_version, send_telegram_plain
 from ai_trader_v2.macro_calendar import MacroCalendarGuard, MacroCalendarStatus, fmt_warsaw_ts_ms
@@ -367,6 +368,12 @@ class VikaRunner:
         diag_state_path = None if dry_run_override else (db_dir / "diagnostics_state.json")
         self.diagnostics = BotDiagnostics(state_path=diag_state_path)
         self.diagnostics.attach_to_logger()
+        # Separate journal of skipped signals (analytics only; never affects trading). Off in dry-run checks.
+        self.skipped = SkippedJournal(
+            None if dry_run_override else (db_dir / "skipped_signals.db"),
+            cfg,
+            entry_mode_fn=self.journal.get_slot_entry_mode,
+        )
 
         self.tg: Optional[VikaTelegramUI] = None
         self.executor = VikaExecutor(
@@ -397,6 +404,7 @@ class VikaRunner:
             short_syms=[c["symbol"] for c in self.short_coins],
         )
         self.tg.news = self.news
+        self.tg.skipped = self.skipped
         self._news_lock = threading.Lock()
         self._news_running = False
         self._news_last_mono: Optional[float] = None
@@ -1073,6 +1081,22 @@ class VikaRunner:
                         btc_allow_short=btc_regime.allow_short,
                         now_ms=int(time.time() * 1000),
                     )
+                    try:
+                        self.skipped.record_scan(
+                            long_evals=long_evals,
+                            short_evals=short_evals,
+                            q4_evals=q4_cands,
+                            executor_skips=executor_skips,
+                            opened_pairs=opened_pairs,
+                            cfg_filters=self.filters_cfg,
+                            in_storm=bool(btc_regime.in_storm),
+                            btc_move_pct=self.last_btc_move_pct,
+                        )
+                        self.skipped.resolve_async(
+                            lambda sym, lim: fetch_recent_klines(self.client, sym, "15", limit=lim)
+                        )
+                    except Exception as exc:
+                        logger.warning("Skipped-signals journal error (ignored): %s", exc)
                     self._check_quality_monitor(int(time.time() * 1000))
                 except Exception as exc:
                     self._scan_retry_counts[cur_bucket] = attempt_no

@@ -78,6 +78,7 @@ class VikaTelegramUI:
         # (enabled, last BTC RSI56 or None, threshold) — display only
         self.get_r3_status = get_r3_status
         self.news: Any = None  # NewsWatch, attached by the runner
+        self.skipped: Any = None  # SkippedJournal, attached by the runner
         self.executor = executor
         self.journal = journal
         self.get_latest_evals = get_latest_evals
@@ -111,6 +112,7 @@ class VikaTelegramUI:
             {"command": "positions", "description": "Открытые позиции, SL/TP и BE +0.30%"},
             {"command": "scan", "description": "Отчёт по последнему 15m скану и сводка отклонений за 24ч"},
             {"command": "errors", "description": "Здоровье бота, аптайм и ошибки за 24ч"},
+            {"command": "skipped", "description": "Журнал отсечённых сигналов: монета, причина, чем закончился бы вход"},
             {"command": "macro", "description": f"Макроокно FOMC/CPI/NFP, паузы AC {self.executor.ac_pause_hours}ч и Probation"},
             {"command": "portfolio", "description": f"Пул All-Thick-18 ({self.n_long}L+{self.n_short}S) и Retail L/S"},
             {"command": "history", "description": "Последние 10 сделок (TP / BE+0.30% / Hard SL)"},
@@ -799,6 +801,20 @@ class VikaTelegramUI:
             )
         return "\n".join(lines)
 
+    def format_skipped(self, text: str = "") -> str:
+        """/skipped [hours] - journal of skipped signals (display only)."""
+        sj = getattr(self, "skipped", None)
+        if sj is None:
+            return "Журнал отсечённых сигналов недоступен."
+        hours = 24.0
+        parts = str(text or "").split()
+        if len(parts) > 1:
+            try:
+                hours = min(720.0, max(1.0, float(parts[1].replace(",", "."))))
+            except ValueError:
+                pass
+        return sj.format_report(hours=hours)
+
     def format_scan_report(self) -> str:
         now_ms = int(time.time() * 1000)
         btc = self.get_btc_regime()
@@ -1317,6 +1333,8 @@ class VikaTelegramUI:
             self.send_message(self.format_history(), chat_id=cid)
         elif text == BTN_SCAN_REPORT or cmd == "/scan" or "отчёт по скану" in low or "отчет по скану" in low:
             self.send_message(self.format_scan_report(), chat_id=cid)
+        elif cmd == "/skipped":
+            self.send_message(self.format_skipped(text), chat_id=cid)
         elif text == BTN_BOT_ERRORS or cmd == "/errors" or "ошибки бота" in low:
             self.send_message(self.format_bot_errors(), chat_id=cid)
         elif text == BTN_TOGGLE_PAUSE or cmd in ("/pause", "/resume") or ("пауза" in low and "старт" in low):
