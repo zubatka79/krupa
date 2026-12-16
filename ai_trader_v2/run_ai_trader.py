@@ -956,6 +956,8 @@ class VikaRunner:
             cfg_filters=self.filters_cfg,
             btc_allow_long=btc_regime.allow_long,
             btc_allow_short=btc_regime.allow_short,
+            in_storm=bool(btc_regime.in_storm),
+            storm_hidden=self.executor.storm_blocked_symbols,
         )
         logger.info("Initial Vika Hybrid scan complete: %dL/%dS | %s", len(l_evals), len(s_evals), btc_regime.mode_label)
 
@@ -1080,6 +1082,8 @@ class VikaRunner:
                         btc_allow_long=btc_regime.allow_long,
                         btc_allow_short=btc_regime.allow_short,
                         now_ms=int(time.time() * 1000),
+                        in_storm=bool(btc_regime.in_storm),
+                        storm_hidden=self.executor.storm_blocked_symbols,
                     )
                     try:
                         self.skipped.record_scan(
