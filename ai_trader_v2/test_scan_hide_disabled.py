@@ -23,3 +23,22 @@ def test_storm_blocked_coins_hidden_from_top5_only_in_storm():
     assert [c.symbol for c in shown] == ["ADAUSDT"]
     # outside a storm nothing is hidden except disabled keys
     assert [c.symbol for c in T.visible_scan_candidates(cands, ["K3_MACD_STOCH"], [])] == ["XLMUSDT", "DOTUSDT", "ADAUSDT"]
+
+
+def test_portfolio_shows_only_working_coins_in_storm_short():
+    ev = lambda: NS(retail_ls_z=0.0, retail_ls_available=True, slope4h_pct=-1.0)
+    cfg = {
+        "filters": {"disabled_keys": [], "retail_ls_max_abs_z": 1.0},
+        "long_coins": [{"symbol": "XMRUSDT", "key": "T10_L"}],
+        "short_coins": [{"symbol": "ADAUSDT", "key": "K8_X"}, {"symbol": "ETHUSDT", "key": "K8_X"}],
+    }
+    btc = NS(allow_long=False, allow_short=True, in_storm=True, mode_label="MODE")
+    ui = NS(
+        cfg=cfg, n_long=1, n_short=2, journal=NS(get_all_active_probations=lambda now: []),
+        executor=NS(storm_blocked_symbols={"ETHUSDT"}),
+        get_latest_long_evals=lambda: {}, get_latest_evals=lambda: {"ADAUSDT": ev(), "ETHUSDT": ev()},
+        get_btc_regime=lambda: btc,
+    )
+    txt = T.VikaTelegramUI.format_portfolio(ui)
+    assert "ADA" in txt and "ETH</code>" not in txt and "XMR</code>" not in txt
+    assert "допущено: 1" in txt and "В шторм не торгуют: ETH" in txt
