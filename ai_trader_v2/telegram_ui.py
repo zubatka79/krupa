@@ -53,6 +53,13 @@ BTN_SKIPPED = "🗂 Отсечённые сигналы"
 BTN_PANIC = "🛑 Panic Close"
 
 
+def visible_scan_candidates(cands: Any, disabled_keys: Any, storm_hidden: Any) -> List[Any]:
+    """Candidates shown in the scan report: drop disabled keys and, during a storm, coins that cannot open now."""
+    dis = {str(x) for x in (disabled_keys or [])}
+    hid = {str(x).upper() for x in (storm_hidden or [])}
+    return [c for c in (cands or []) if str(c.key) not in dis and str(c.symbol).upper() not in hid]
+
+
 def _fmt_until(ts_ms: int, now_ms: int) -> str:
     if ts_ms <= now_ms:
         return "🟢 нет"
@@ -871,8 +878,13 @@ class VikaTelegramUI:
             "",
         ]
 
-        _dis = {str(x) for x in ((self.cfg.get("filters", {}) or {}).get("disabled_keys") or [])}
-        cands = [c for c in (latest.candidates if latest is not None else []) if str(c.key) not in _dis]
+        _dis = (self.cfg.get("filters", {}) or {}).get("disabled_keys") or []
+        _storm_hide = (
+            getattr(self.executor, "storm_blocked_symbols", None) or []
+            if (btc is not None and bool(getattr(btc, "in_storm", False)))
+            else []
+        )
+        cands = visible_scan_candidates(latest.candidates if latest is not None else [], _dis, _storm_hide)
         if latest is None or not cands:
             lines.append("⏳ <b>Кандидаты:</b> данных последнего скана пока нет.")
         else:
