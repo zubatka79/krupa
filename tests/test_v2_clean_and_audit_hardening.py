@@ -977,7 +977,7 @@ def test_telegram_scan_report_and_bot_errors_buttons() -> None:
         assert "DOT" in scan_msg and "макропауза" in scan_msg
         assert "SOL" in scan_msg and "ADX15 14.2 &lt; 18" in scan_msg
         assert "LTC" in scan_msg and "Retail L/S z=-1.65 &lt; -1.5" in scan_msg
-        assert "HBAR" in scan_msg and "RVOL 0.85 &lt; 1.1" in scan_msg
+        assert "HBAR" not in scan_msg  # long coin hidden while BTC mode forbids longs
         assert "Сводка за 24ч" in scan_msg
 
         # 3. External/manual position warnings MUST NOT count as errors or turn health red

@@ -591,9 +591,14 @@ class BotDiagnostics:
         btc_allow_long: bool = True,
         btc_allow_short: bool = True,
         now_ms: Optional[int] = None,
+        in_storm: bool = False,
+        storm_hidden: Optional[Iterable[str]] = None,
     ) -> ScanRecord:
         cur = int(now_ms if now_ms is not None else time.time() * 1000)
         fcfg = cfg_filters or {}
+        # Report only what can trade now: no storm-blocked coins, no disabled keys, no side the BTC regime forbids.
+        hidden = {str(x).upper() for x in (storm_hidden or [])} if in_storm else set()
+        dis_keys = {str(x) for x in (fcfg.get("disabled_keys") or [])}
         min_adx = float(fcfg.get("min_adx15", 18.0) or 18.0)
         min_rvol_l = float(fcfg.get("min_rvol_long", 1.1) or 1.1)
         ls_max_z = float(fcfg.get("retail_ls_max_abs_z", 1.0) or 1.0)
@@ -623,6 +628,10 @@ class BotDiagnostics:
             if pair_id in seen_pairs:
                 continue
             seen_pairs.add(pair_id)
+            if sym.upper() in hidden or key in dis_keys:
+                continue
+            if (side == "LONG" and not btc_allow_long) or (side == "SHORT" and not btc_allow_short):
+                continue
 
             raw_sig = getattr(ev, "raw_signal", None)
             final_sig = getattr(ev, "final_signal", None)
