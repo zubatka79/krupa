@@ -49,6 +49,7 @@ BTN_HISTORY = "📜 История сделок"
 BTN_TOGGLE_PAUSE = "⏸ Пауза / ▶️ Старт"
 BTN_SCAN_REPORT = "🔍 Отчёт по скану"
 BTN_BOT_ERRORS = "🩺 Ошибки бота"
+BTN_SKIPPED = "🗂 Отсечённые сигналы"
 BTN_PANIC = "🛑 Panic Close"
 
 
@@ -99,6 +100,7 @@ class VikaTelegramUI:
                 [{"text": BTN_MACRO}, {"text": self.btn_portfolio}],
                 [{"text": BTN_SCAN_REPORT}, {"text": BTN_BOT_ERRORS}],
                 [{"text": BTN_HISTORY}, {"text": BTN_TOGGLE_PAUSE}],
+                [{"text": BTN_SKIPPED}],
                 [{"text": BTN_PANIC}],
             ],
             "resize_keyboard": True,
@@ -1333,7 +1335,7 @@ class VikaTelegramUI:
             self.send_message(self.format_history(), chat_id=cid)
         elif text == BTN_SCAN_REPORT or cmd == "/scan" or "отчёт по скану" in low or "отчет по скану" in low:
             self.send_message(self.format_scan_report(), chat_id=cid)
-        elif cmd == "/skipped":
+        elif text == BTN_SKIPPED or cmd == "/skipped":
             self.send_message(self.format_skipped(text), chat_id=cid)
         elif text == BTN_BOT_ERRORS or cmd == "/errors" or "ошибки бота" in low:
             self.send_message(self.format_bot_errors(), chat_id=cid)
