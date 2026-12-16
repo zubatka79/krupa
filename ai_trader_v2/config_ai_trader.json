@@ -149,7 +149,9 @@
     {"symbol": "WLDUSDT",      "key": "K1_EMA_TREND_PB"},
     {"symbol": "APTUSDT",      "key": "N1_EMA20_RECLAIM_S"},
     {"symbol": "BNBUSDT",      "key": "K3_MACD_STOCH"},
-    {"symbol": "AAVEUSDT",     "key": "K8_SUPERTREND_BO"}
+    {"symbol": "AAVEUSDT",     "key": "K8_SUPERTREND_BO"},
+    {"symbol": "ICPUSDT",      "key": "S3_RSI7_OVERBOUGHT"},
+    {"symbol": "ATOMUSDT",     "key": "K8_SUPERTREND_BO"}
   ],
   "coins": [
     {"symbol": "DOTUSDT",      "key": "N2_BB_SQZ_REJECT_S",    "tp_pct": 4.0, "sl_pct": 4.0, "be_trigger_pct": 1.0, "be_lock_pct": 0.30},
@@ -167,6 +169,8 @@
     {"symbol": "WLDUSDT",      "key": "K1_EMA_TREND_PB",    "tp_pct": 4.0, "sl_pct": 4.0, "be_trigger_pct": 1.0, "be_lock_pct": 0.30},
     {"symbol": "APTUSDT",      "key": "N1_EMA20_RECLAIM_S", "tp_pct": 4.0, "sl_pct": 4.0, "be_trigger_pct": 1.0, "be_lock_pct": 0.30},
     {"symbol": "BNBUSDT",      "key": "K3_MACD_STOCH",      "tp_pct": 4.0, "sl_pct": 4.0, "be_trigger_pct": 1.0, "be_lock_pct": 0.30},
-    {"symbol": "AAVEUSDT",     "key": "K8_SUPERTREND_BO",   "tp_pct": 4.0, "sl_pct": 4.0, "be_trigger_pct": 1.0, "be_lock_pct": 0.30}
+    {"symbol": "AAVEUSDT",     "key": "K8_SUPERTREND_BO",   "tp_pct": 4.0, "sl_pct": 4.0, "be_trigger_pct": 1.0, "be_lock_pct": 0.30},
+    {"symbol": "ICPUSDT",      "key": "S3_RSI7_OVERBOUGHT", "tp_pct": 4.0, "sl_pct": 4.0, "be_trigger_pct": 1.0, "be_lock_pct": 0.30},
+    {"symbol": "ATOMUSDT",     "key": "K8_SUPERTREND_BO",   "tp_pct": 4.0, "sl_pct": 4.0, "be_trigger_pct": 1.0, "be_lock_pct": 0.30}
   ]
 }
