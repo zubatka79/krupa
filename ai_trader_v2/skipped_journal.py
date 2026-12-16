@@ -205,11 +205,21 @@ class SkippedJournal:
         cfg_filters: Optional[Dict[str, Any]] = None,
         in_storm: bool = False,
         btc_move_pct: Optional[float] = None,
+        storm_hidden: Optional[Iterable[str]] = None,
+        disabled_keys: Optional[Iterable[str]] = None,
+        allow_long: Optional[bool] = None,
+        allow_short: Optional[bool] = None,
     ) -> int:
-        """Store every raw signal of this scan that was not opened. Returns number of new rows."""
+        """Store raw signals of this scan that were not opened, only for what can trade in the current mode.
+
+        Not recorded: coins blocked during a storm, disabled keys, and the side the BTC regime forbids.
+        """
         if not self.enabled:
             return 0
         try:
+            hidden = {str(x).upper() for x in (storm_hidden or [])} if in_storm else set()
+            dis = {str(x) for x in (disabled_keys or [])}
+            self._purge_irrelevant(hidden, dis)
             from ai_trader_v2.diagnostics import _split_reasons, classify_and_humanize_reason
 
             skips = executor_skips or {}
@@ -236,6 +246,10 @@ class SkippedJournal:
                     continue
                 sym = str(getattr(ev, "symbol", ""))
                 if (sym, side) in opened:
+                    continue
+                if sym.upper() in hidden or str(getattr(ev, "key", "")) in dis:
+                    continue
+                if (side == "LONG" and allow_long is False) or (side == "SHORT" and allow_short is False):
                     continue
                 final = getattr(ev, "final_signal", None)
                 if final in ("LONG", "SHORT"):
@@ -269,6 +283,22 @@ class SkippedJournal:
         except Exception as exc:
             logger.warning("SkippedJournal.record_scan failed: %s", exc)
             return 0
+
+    # ------------------------------------------------------------------
+    def _purge_irrelevant(self, hidden: set, dis: set) -> None:
+        """Remove old rows that no longer apply to the current mode (storm-blocked coins, disabled keys, BTC-regime rows)."""
+        with self._lock, self._connect() as con:
+            con.execute("DELETE FROM skipped_signals WHERE category = ?", ("Режим BTC",))
+            if hidden:
+                con.execute(
+                    "DELETE FROM skipped_signals WHERE UPPER(symbol) IN (%s)" % ",".join("?" * len(hidden)),
+                    tuple(hidden),
+                )
+            if dis:
+                con.execute(
+                    "DELETE FROM skipped_signals WHERE key IN (%s)" % ",".join("?" * len(dis)),
+                    tuple(dis),
+                )
 
     # ------------------------------------------------------------------
     def _pending(self, now_ms: int) -> Dict[str, List[sqlite3.Row]]:

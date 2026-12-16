@@ -1091,6 +1091,10 @@ class VikaRunner:
                             cfg_filters=self.filters_cfg,
                             in_storm=bool(btc_regime.in_storm),
                             btc_move_pct=self.last_btc_move_pct,
+                            storm_hidden=self.executor.storm_blocked_symbols,
+                            disabled_keys=self.filters_cfg.get("disabled_keys") or [],
+                            allow_long=bool(btc_regime.allow_long),
+                            allow_short=bool(btc_regime.allow_short),
                         )
                         self.skipped.resolve_async(
                             lambda sym, lim: fetch_recent_klines(self.client, sym, "15", limit=lim)
