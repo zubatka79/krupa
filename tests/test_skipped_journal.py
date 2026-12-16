@@ -100,3 +100,21 @@ def test_disabled_without_path_and_never_raises(tmp_path):
     assert "выключен" in sj.format_report()
     bad = SkippedJournal(tmp_path / "x.db", CFG)
     assert bad.record_scan(long_evals={"A": object()}, short_evals={}) == 0  # garbage in -> no crash
+
+
+def test_only_working_coins_and_side_recorded(tmp_path):
+    sj = SkippedJournal(tmp_path / "skipped.db", CFG)
+    shorts = {
+        "AAAUSDT": _ev("AAAUSDT", "SHORT", "SHORT", "SHORT"),   # works in storm -> stored
+        "ETHUSDT": _ev("ETHUSDT", "SHORT", "SHORT", "SHORT"),   # storm-blocked coin -> hidden
+    }
+    longs = {"XMRUSDT": _ev("XMRUSDT", "LONG", "LONG", None, "REGIME")}  # long while BTC short -> hidden
+    skips = {("AAAUSDT", "SHORT"): "BTC_CHASE", ("ETHUSDT", "SHORT"): "BTC_CHASE"}
+    kw = dict(long_evals=longs, short_evals=shorts, executor_skips=skips, opened_pairs=[],
+              cfg_filters=CFG["filters"], in_storm=True, btc_move_pct=-0.9,
+              storm_hidden=["ETHUSDT"], disabled_keys=[], allow_long=False, allow_short=True)
+    assert sj.record_scan(**kw) == 1
+    assert {r["symbol"] for r in sj.fetch_rows(24, now_ms=T0 + M15_MS)} == {"AAAUSDT"}
+    # old rows of a now-hidden coin are purged on the next scan
+    sj.record_scan(**{**kw, "storm_hidden": ["AAAUSDT"]})
+    assert {r["symbol"] for r in sj.fetch_rows(24, now_ms=T0 + M15_MS)} == {"ETHUSDT"}  # AAA purged, ETH now allowed
