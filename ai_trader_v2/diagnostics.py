@@ -731,7 +731,7 @@ class BotDiagnostics:
             passed_count=passed_count,
             opened_count=len(opened_set),
             rejection_counts=dict(rej_counter),
-            candidates=candidates[:10],
+            candidates=candidates[:20],
         )
         with self._lock:
             self._scans.append(rec)

@@ -13,3 +13,13 @@ def test_disabled_keys_hidden_from_top5():
     assert [c.symbol for c in shown] == ["ETHUSDT"]
     src = open(T.__file__, encoding="utf-8").read()
     assert "enumerate(cands[:5], 1)" in src
+
+
+def test_storm_blocked_coins_hidden_from_top5_only_in_storm():
+    cands = [_cand("XLMUSDT", "K7_SFP_LIQ_SWEEP"), _cand("DOTUSDT", "N2_BB_SQZ_REJECT_S"), _cand("ADAUSDT", "K8_SUPERTREND_BO"),
+             _cand("BNBUSDT", "K3_MACD_STOCH")]
+    blocked = ["XRPUSDT", "ETHUSDT", "DOTUSDT", "WLDUSDT", "XLMUSDT"]
+    shown = T.visible_scan_candidates(cands, ["K3_MACD_STOCH"], blocked)
+    assert [c.symbol for c in shown] == ["ADAUSDT"]
+    # outside a storm nothing is hidden except disabled keys
+    assert [c.symbol for c in T.visible_scan_candidates(cands, ["K3_MACD_STOCH"], [])] == ["XLMUSDT", "DOTUSDT", "ADAUSDT"]
