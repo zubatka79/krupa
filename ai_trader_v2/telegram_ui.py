@@ -700,6 +700,11 @@ class VikaTelegramUI:
         disabled_keys = {str(x) for x in (fcfg.get("disabled_keys") or [])}
         allow_long = bool(btc.allow_long) if btc else False
         allow_short = bool(btc.allow_short) if btc else False
+        storm_hidden = (
+            {str(x).upper() for x in (getattr(self.executor, "storm_blocked_symbols", None) or [])}
+            if (btc is not None and bool(getattr(btc, "in_storm", False)))
+            else set()
+        )
 
         lines = [f"🪙 <b>ПОРТФЕЛЬ All-Thick-18 ({self.n_long}L + {self.n_short}S)</b>"]
         if btc:
@@ -713,6 +718,8 @@ class VikaTelegramUI:
             allowed_l = 0
             for c in self.cfg.get("long_coins", []):
                 sym = c["symbol"]
+                if sym.upper() in storm_hidden:
+                    continue
                 k_full = str(c["key"])
                 ks = k_full.split("_")[0] + ("L" if k_full.startswith("K") and k_full.endswith("_L") else "")
                 is_k_off = k_full in disabled_keys
@@ -741,13 +748,16 @@ class VikaTelegramUI:
                 else f"\n⚪ <b>LONG ({self.n_long} | откл. BTC):</b>"
             )
             lines.append(l_hdr)
-            lines.extend(l_rows)
+            if allow_long:
+                lines.extend(l_rows)
 
         if self.n_short > 0:
             s_rows: List[str] = []
             allowed_s = 0
             for c in self.cfg.get("short_coins", self.cfg.get("coins", [])):
                 sym = c["symbol"]
+                if sym.upper() in storm_hidden:
+                    continue
                 k_full = str(c["key"])
                 ks = k_full.split("_")[0]
                 is_k_off = k_full in disabled_keys
@@ -776,7 +786,11 @@ class VikaTelegramUI:
                 else f"\n⚪ <b>SHORT ({self.n_short} | откл. BTC):</b>"
             )
             lines.append(s_hdr)
-            lines.extend(s_rows)
+            if allow_short:
+                lines.extend(s_rows)
+
+        if storm_hidden:
+            lines.append("\n⚡ <i>В шторм не торгуют: " + ", ".join(sorted(x.replace("USDT", "") for x in storm_hidden)) + "</i>")
 
         return "\n".join(lines)
 

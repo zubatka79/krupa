@@ -400,7 +400,7 @@ def test_3_executor_dca_be_hard_sl_antisalvo_and_telegram() -> None:
         assert "All-Thick-18 (17L + 16S)" in portfolio
         # retail_ls_max_abs_z = 1.5: LTC short with z=-1.4 is now admitted (was blocked at 1.0)
         assert "SHORT (16 | допущено: 2)" in portfolio and "⚪ <b>LONG (17 | откл. BTC)" in portfolio
-        assert "🟢 <code>LTC" in portfolio and "🟢 <code>DOT" in portfolio and "⚪ <code>HBAR" in portfolio
+        assert "🟢 <code>LTC" in portfolio and "🟢 <code>DOT" in portfolio and "⚪ <code>HBAR" not in portfolio  # LONG rows hidden while BTC mode is short
         assert "[HARD_SL]" in history and "[BE]" in history
 
         # Storm cap check
