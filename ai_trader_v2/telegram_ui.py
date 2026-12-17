@@ -24,6 +24,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
 
+from ai_trader_v2 import variant7 as V7
+
 from ai_trader_v2.diagnostics import BotDiagnostics, ERROR_CATEGORY_LABELS, format_uptime_ru, short_raw_detail
 from ai_trader_v2.executor import VikaExecutor
 from ai_trader_v2.journal import VikaJournal
@@ -333,6 +335,9 @@ class VikaTelegramUI:
                 [{"text": f"💼 Депозит: {dep_mode}%", "callback_data": "toggle_deposit_pct"}],
                 [{"text": f"⚡ Шторм слот: {storm_slot_mode}%", "callback_data": "toggle_storm_slot_pct"}],
                 [{"text": "⚙️ Настройки", "callback_data": "show_settings"}],
+                *(
+                    V7.keyboard_rows(getattr(getattr(self, "executor", None), "v7", V7.V7Config()), self.journal)
+                ),
                 *(
                     [[{"text": "📅 Снять только дневной стоп", "callback_data": "reset_daily_prompt"}]]
                     if self.journal.is_daily_halted() else []
@@ -1189,6 +1194,18 @@ class VikaTelegramUI:
                 cur_dep = self.journal.get_deposit_pct_mode()
                 new_dep = self.journal.set_deposit_pct_mode(50 if cur_dep == 100 else 100)
                 self._answer_callback(cq["id"], f"💼 Депозит: {new_dep}%")
+                kb = self._status_inline_keyboard()
+                txt = self.format_status()
+                if msg_id > 0:
+                    self.edit_message_text(cid, msg_id, txt, reply_markup=kb)
+                else:
+                    self.send_message(txt, reply_markup=kb, chat_id=cid)
+            elif cdata.startswith("v7_toggle:") and cdata.split(":", 1)[1] in V7.PARTS:
+                part = cdata.split(":", 1)[1]
+                new_on = not V7.part_on(self.executor.v7, self.journal, part)
+                V7.set_part(self.journal, part, new_on)
+                self._answer_callback(cq["id"], f"{V7.PART_LABELS[part]}: {'ВКЛ' if new_on else 'ВЫКЛ'}")
+                logger.info("Variant 7 switch %s -> %s (Telegram)", part, "ON" if new_on else "OFF")
                 kb = self._status_inline_keyboard()
                 txt = self.format_status()
                 if msg_id > 0:

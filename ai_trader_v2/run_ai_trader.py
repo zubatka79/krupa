@@ -51,6 +51,7 @@ from ai_trader_v2.btc_chase_filter import ChaseConfig, btc_move_last_closed, cha
 from ai_trader_v2.diagnostics import BotDiagnostics
 from ai_trader_v2 import quality_monitor as QM
 from ai_trader_v2 import news_watch as NW
+from ai_trader_v2 import variant7 as V7
 from ai_trader_v2.executor import VikaExecutor
 from ai_trader_v2.journal import VikaJournal, resolve_mode_db_path
 from ai_trader_v2.skipped_journal import SkippedJournal
@@ -383,6 +384,7 @@ class VikaRunner:
             notifier=self._notify,
             macro_guard=self.macro_guard,
         )
+        self.executor.kline_fetcher = lambda sym, lim: fetch_recent_klines(self.client, sym, "15", limit=lim)
         self.tg = VikaTelegramUI(
             cfg=cfg,
             executor=self.executor,
@@ -554,6 +556,11 @@ class VikaRunner:
             df_btc_15m = fetch_recent_klines(self.client, "BTCUSDT", "15", limit=100)
         except Exception as exc:
             logger.warning("BTCUSDT 15m kline fetch failed (%s) — falling back to strict V5 thresholds.", exc)
+        try:
+            self.executor.v7_btc_flags = V7.btc_break_flags(df_btc_15m, now_ms, self.executor.v7.btc_tight_bars)
+        except Exception as exc:
+            self.executor.v7_btc_flags = None
+            logger.warning("V7 BTC last-hour break check failed (no stop pull this bar): %s", exc)
 
         self.last_r3_rsi = None
         if self.r3_cfg.enabled:
@@ -1039,6 +1046,10 @@ class VikaRunner:
                     opened_pairs: List[Tuple[str, str]] = []
                     for ev in candidates:
                         ev_side = str(ev.final_signal or "")
+                        if V7.night_blocks(self.executor.v7, self.journal, int(getattr(ev, "bar_ts", 0) or 0)):
+                            executor_skips[(str(ev.symbol), ev_side)] = "V7_NIGHT_21_24"
+                            logger.info("Skip %s %s (%s): no new entries 21:00-24:00 UTC (variant 7)", ev.symbol, ev_side, ev.key)
+                            continue
                         if NW.is_frozen(self.journal, str(ev.symbol), ev_side):
                             executor_skips[(str(ev.symbol), ev_side)] = "NEWS_FREEZE"
                             logger.info("Skip %s %s (%s): news freeze approved by owner", ev.symbol, ev_side, ev.key)

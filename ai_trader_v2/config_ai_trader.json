@@ -25,6 +25,16 @@
   "daily_loss_limit_pct": 8.0,
   "r3_btc_rsi_filter": {"enabled": true, "period": 56, "threshold": 48.98, "bars": 1000, "min_bars": 600},
   "btc_chase_filter": {"enabled": true, "bars": 4, "max_move_pct": 0.7},
+  "variant7": {
+    "enabled": true,
+    "default_on": {"night": true, "tp3": true, "eql": true, "steps": true},
+    "night_utc_hours": [21, 22, 23],
+    "tp3_keys": ["N2_BB_SQZ_REJECT_S", "N2_BB_SQZ_REJECT_L", "T3_RSI7_OVERSOLD", "S3_RSI7_OVERBOUGHT", "T4_STOCH_CROSS_LOW", "K6_VWAP_RECLAIM", "Q4_QUIET_SWING_TRAP"],
+    "tp3_mult": 0.75,
+    "eql": {"tol_pct": 0.1, "swing_bars": 5, "max_age_days": 5, "stop_pct": 2.0, "fetch_bars": 1000},
+    "btc_tight_bars": 4,
+    "steps_pct": [[2.2, 0.7], [2.6, 1.2]]
+  },
   "quality_monitor": {"enabled": true, "window": 50, "min_trades": 20, "bt_winrate": 88.5, "bt_sl_rate": 11.4, "alert_winrate": 82.0, "weekly_report": true},
   "news_watch": {"enabled": true, "model": "claude-haiku-5-5", "fallback_model": "claude-haiku-4-5", "max_llm_calls_per_day": 120, "max_headlines_per_call": 25, "lookback_hours": 6, "freeze_hours": [24, 72], "use_bybit_announcements": true, "poll_minutes": 5, "auto_freeze_hours": 2},
   "cooldown_bars_long": 2,
