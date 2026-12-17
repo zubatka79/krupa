@@ -6,8 +6,8 @@ Rules were found per coin from scratch: chosen on 2022-2024, checked blind on 20
 Features below are a 1:1 copy of the research code; signals are evaluated on the LAST CLOSED bar of the
 strategy timeframe (15m or 1h). Needs ~4000 bars of history so the slow EMA800 / 30-day median are settled.
 
-Backtest 2026 (bot + these 6 coins at 10% margin each, one account, price 0.05% worse, Bybit fees):
-  7m  $24,675 -> $49,175 | blind 5m $11,603 -> $16,114 | year $160,771 -> $208,386; DD not higher than now in any window.
+Backtest 2026 (bot + these 6 coins at 15% margin each, one account, price 0.05% worse, Bybit fees):
+  7m  $24,675 -> $63,273 (DD -20.5%) | blind 5m $11,603 -> $19,273 (DD -24.9%) | year $160,771 -> $223,600 (DD -20.5%).
 """
 from __future__ import annotations
 
