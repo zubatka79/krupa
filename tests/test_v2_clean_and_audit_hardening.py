@@ -898,6 +898,7 @@ def test_telegram_scan_report_and_bot_errors_buttons() -> None:
     from ai_trader_v2_long.long_engine import LongCoinEvaluation
 
     cfg = _load_cfg()
+    cfg["filters"] = dict(cfg["filters"], disabled_keys=[k for k in cfg["filters"]["disabled_keys"] if k != "K1_EMA_TREND_PB"])  # test uses K1 rows
     with tempfile.TemporaryDirectory() as tmp:
         journal = VikaJournal(Path(tmp) / "diag.db")
         mock = _HardeningClient(wallet_balance=2000.0, equity=2000.0)

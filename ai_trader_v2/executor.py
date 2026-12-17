@@ -621,7 +621,8 @@ class VikaExecutor:
                     in_storm = bool(pos.get("in_storm"))
                     tp_pct = float(pos.get("tp_pct") or 1.5) / 100.0
                     tp_price, sl_price, be_trig_px, be_lock_px, dca_px = self._calc_levels_for(
-                        sym, side, entry_price, in_storm=in_storm, tp_pct=tp_pct
+                        sym, side, entry_price, in_storm=in_storm, tp_pct=tp_pct,
+                        own=self.own.by_key(str(pos.get("key_name") or "")),
                     )
                     if float(ep_ex.get("stopLoss") or 0.0) <= 0:
                         try:
@@ -1393,7 +1394,8 @@ class VikaExecutor:
                         logger.warning("Post-market fill lookup retry for %s: %s", sym, exc)
 
             if not confirmed:
-                self._bar_entry_counts[bar_key] = used_bar + 1
+                if not is_own:
+                    self._bar_entry_counts[bar_key] = used_bar + 1
                 if len(self._bar_entry_counts) > 32:
                     for old_k in sorted(self._bar_entry_counts.keys())[:-16]:
                         self._bar_entry_counts.pop(old_k, None)
@@ -1464,7 +1466,8 @@ class VikaExecutor:
                 dca_filled_qty=0.0,
             )
 
-            self._bar_entry_counts[bar_key] = used_bar + 1
+            if not is_own:
+                self._bar_entry_counts[bar_key] = used_bar + 1
             if len(self._bar_entry_counts) > 32:
                 for old_k in sorted(self._bar_entry_counts.keys())[:-16]:
                     self._bar_entry_counts.pop(old_k, None)
@@ -2037,8 +2040,16 @@ class VikaExecutor:
             sym = str(pos["symbol"])
             side = str(pos["side"])
             reason, is_hard_sl = self._exit_reason_for(pos, pnl_usd, exit_px)
+            if reason == "BE" and pnl_usd < 0 and "eql" in V7.get_marks(self.journal, pos["id"]):
+                ep_ = float(pos["entry_price"])
+                if (((exit_px - ep_) / ep_) if side == "LONG" else ((ep_ - exit_px) / ep_)) < -0.01:
+                    reason = "EQL_SL"
             if OWN.is_own_key(pos.get("key_name")):
-                reason, is_hard_sl = ("OWN_SL" if is_hard_sl else reason), False
+                if self.journal.get_kv(f"own_timeexit_{int(pos['id'])}", "") == "1":
+                    reason = "OWN_TIME"
+                elif is_hard_sl:
+                    reason = "OWN_SL"
+                is_hard_sl = False
             pnl_pct = pnl_usd / max(float(pos["margin_usd"]), 1.0) * 100.0
             ac_until = closed_at + self.ac_pause_hours * 3_600_000
             res = self.journal.apply_backfilled_exit(

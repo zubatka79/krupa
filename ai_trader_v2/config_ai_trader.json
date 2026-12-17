@@ -126,7 +126,7 @@
     "max_coin_dist4h_ema50_pct_short": 8.0,
     "min_atr15_pct_long": 0.10,
     "max_atr15_pct_long": 0.85,
-    "disabled_keys": ["K3_MACD_STOCH", "T13_MACD_HIST_TURN"],
+    "disabled_keys": ["K3_MACD_STOCH", "T13_MACD_HIST_TURN", "K1_EMA_TREND_PB"],
     "btc15_aligned_relax": {
       "enabled": true,
       "min_adx15": 14.0,
