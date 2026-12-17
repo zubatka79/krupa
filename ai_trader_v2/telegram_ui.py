@@ -25,6 +25,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import requests
 
 from ai_trader_v2 import variant7 as V7
+from ai_trader_v2 import own_rules as OWN
 
 from ai_trader_v2.diagnostics import BotDiagnostics, ERROR_CATEGORY_LABELS, format_uptime_ru, short_raw_detail
 from ai_trader_v2.executor import VikaExecutor
@@ -339,6 +340,9 @@ class VikaTelegramUI:
                     V7.keyboard_rows(getattr(getattr(self, "executor", None), "v7", V7.V7Config()), self.journal)
                 ),
                 *(
+                    OWN.status_rows(getattr(getattr(self, "executor", None), "own", OWN.OwnConfig(False, 0.1, 72, ())), self.journal)
+                ),
+                *(
                     [[{"text": "📅 Снять только дневной стоп", "callback_data": "reset_daily_prompt"}]]
                     if self.journal.is_daily_halted() else []
                 ),
@@ -591,6 +595,7 @@ class VikaTelegramUI:
             f"📐 Слот ({self.executor.max_same_dir}×{norm_slot_pct:g}%): <code>{norm_slot_pct:g}%</code> обычный / <code>{storm_slot_pct:g}%</code> шторм (⚡Шторм слот: <b>{storm_slot_mode}%</b>){adapt_txt}",
             f"🛡 SL/TP: <code>-{sl_n:g}% / +{tp_n:g}%</code> (шторм <code>-{sl_s:g}% / +{tp_s:g}%</code>) | BE: <code>+{be_tr:g}% → +{be_lk:.2f}%</code>{trail_txt}",
             *( [v7l] if (v7l := V7.info_line(getattr(self.executor, "v7", V7.V7Config()), self.journal)) else [] ),
+            *( [owl] if (owl := OWN.info_line(getattr(self.executor, "own", OWN.OwnConfig(False, 0.1, 72, ())), self.journal)) else [] ),
             f"🔎 Фильтры H2.3: <code>ADX15 ≥ {min_adx15:g}</code> | <code>LONG RVOL ≥ {min_rvol_l:g}</code> (при BTC15▲/▼: 14 / 0.95)",
             f"🎯 Добор Q4 (Swing Trap): {q4_state}",
             self._btc_filters_line(),
@@ -1110,6 +1115,7 @@ class VikaTelegramUI:
             f"Риск: кап <code>${self.executor.max_margin_usd:,.0f}</code> (шторм <code>${self.executor.storm_max_margin_usd:,.0f}</code>) | Резерв <code>≤{self.executor.max_total_margin_pct*100:.0f}%</code> | Дн.стоп: <code>{limit_lbl}</code>",
             f"SL/TP: <code>-{sl_n:g}% / +{tp_n:g}%</code> (шторм <code>-{sl_s:g}% / +{tp_s:g}%</code>) | BE: <code>+{be_tr:g}% → +{be_lk:.2f}%</code>{trail_txt}",
             *( [v7l] if (v7l := V7.info_line(getattr(self.executor, "v7", V7.V7Config()), self.journal)) else [] ),
+            *( [owl] if (owl := OWN.info_line(getattr(self.executor, "own", OWN.OwnConfig(False, 0.1, 72, ())), self.journal)) else [] ),
             f"Режим входа: <b>100% одним ордером</b> | AC {self.executor.ac_pause_hours}ч, SL-CD {self.executor.coin_sl_cooldown_hours}ч &amp; Probation: <code>только Hard SL</code>",
             f"Баланс: <b>${ds['current_equity']:,.2f}</b> | Резерв: <code>{snap['reserve_pct']:.1f}%</code>",
             f"BTC: {btc.mode_label if btc else '⏳ сканируется'}",
@@ -1199,6 +1205,32 @@ class VikaTelegramUI:
                 kb = self._status_inline_keyboard()
                 txt = self.format_status()
                 if msg_id > 0:
+                    self.edit_message_text(cid, msg_id, txt, reply_markup=kb)
+                else:
+                    self.send_message(txt, reply_markup=kb, chat_id=cid)
+            elif cdata == "own_all":
+                new_on = not OWN.enabled(self.executor.own, self.journal)
+                self.journal.set_kv("own_all", "1" if new_on else "0")
+                self._answer_callback(cq["id"], f"🧩 Свои монеты: {'ВКЛ' if new_on else 'ВЫКЛ'}")
+                logger.info("Own-rules coins switched %s (Telegram)", "ON" if new_on else "OFF")
+                kb = self._status_inline_keyboard(); txt = self.format_status()
+                if msg_id > 0:
+                    self.edit_message_text(cid, msg_id, txt, reply_markup=kb)
+                else:
+                    self.send_message(txt, reply_markup=kb, chat_id=cid)
+            elif cdata == "own_list" or cdata.startswith("own_t:"):
+                if cdata.startswith("own_t:"):
+                    k = cdata.split(":", 1)[1]
+                    if self.executor.own.by_key(k) is not None:
+                        cur = str(self.journal.get_kv(f"own_{k}", "1") or "1") == "1"
+                        self.journal.set_kv(f"own_{k}", "0" if cur else "1")
+                        logger.info("Own-rules %s switched %s (Telegram)", k, "OFF" if cur else "ON")
+                self._answer_callback(cq["id"])
+                kb = {"inline_keyboard": OWN.list_rows(self.executor.own, self.journal)}
+                txt = ("🧩 <b>Свои монеты</b> — нажми, чтобы включить/выключить монету.\n"
+                       "Открытые сделки кнопка не закрывает, только новые входы."
+                       + ("" if OWN.enabled(self.executor.own, self.journal) else "\n⛔ Сейчас выключены все (общая кнопка в «Статусе»)."))
+                if cdata.startswith("own_t:") and msg_id > 0:
                     self.edit_message_text(cid, msg_id, txt, reply_markup=kb)
                 else:
                     self.send_message(txt, reply_markup=kb, chat_id=cid)

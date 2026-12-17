@@ -21,6 +21,7 @@ Modes:
 from __future__ import annotations
 
 import argparse
+from types import SimpleNamespace
 import concurrent.futures
 import json
 import logging
@@ -53,6 +54,7 @@ from ai_trader_v2 import quality_monitor as QM
 from ai_trader_v2 import news_watch as NW
 from ai_trader_v2 import variant7 as V7
 from ai_trader_v2 import mode_alerts as MA
+from ai_trader_v2 import own_rules as OWN
 from ai_trader_v2.executor import VikaExecutor
 from ai_trader_v2.journal import VikaJournal, resolve_mode_db_path
 from ai_trader_v2.skipped_journal import SkippedJournal
@@ -292,6 +294,56 @@ def _fetch_recent_klines_uncached(client: BybitClient, symbol: str, interval: st
         if attempt < max_attempts - 1:
             time.sleep(min(0.5 * (attempt + 1), 1.5) + random.uniform(0.0, 0.3))
     raise RuntimeError(f"Failed fetching klines {symbol} {interval}m: {last_err}")
+
+
+_hist_cache: Dict[Tuple[str, str], pd.DataFrame] = {}
+
+
+def fetch_history(client: BybitClient, symbol: str, interval: str, total: int = OWN.HIST_BARS) -> pd.DataFrame:
+    """Last `total` klines (forming bar included, callers drop it), paged with `end`; later calls only fetch the newest 200."""
+    key = (symbol, str(interval))
+    url = f"{client.public_base_url}/v5/market/kline"
+    sess = _get_thread_session()
+
+    def _page(end_ms: Optional[int], limit: int) -> pd.DataFrame:
+        params = {"category": "linear", "symbol": symbol, "interval": str(interval), "limit": int(limit)}
+        if end_ms is not None:
+            params["end"] = int(end_ms)
+        for attempt in range(5):
+            try:
+                _pace_wait()
+                r = sess.get(url, params=params, timeout=(6, 12)); r.raise_for_status(); js = r.json()
+                if js.get("retCode") == 0:
+                    rows = js.get("result", {}).get("list", [])
+                    df = pd.DataFrame(rows, columns=KLINE_COLUMNS)
+                    if len(df):
+                        df["timestamp"] = df["timestamp"].astype("int64")
+                        for col in ("open", "high", "low", "close", "volume", "turnover"):
+                            df[col] = df[col].astype("float64")
+                    return df
+            except Exception:
+                pass
+            time.sleep(0.5 * (attempt + 1))
+        raise RuntimeError(f"history fetch failed {symbol} {interval}")
+
+    old = _hist_cache.get(key)
+    if old is not None and len(old) >= total:
+        new = _page(None, 200)
+        df = pd.concat([old, new])
+    else:
+        parts, end = [], None
+        while sum(len(x) for x in parts) < total:
+            pg = _page(end, 1000)
+            if pg.empty:
+                break
+            parts.append(pg)
+            end = int(pg["timestamp"].min()) - 1
+            if len(pg) < 1000:
+                break
+        df = pd.concat(parts) if parts else pd.DataFrame(columns=KLINE_COLUMNS)
+    df = df.drop_duplicates("timestamp", keep="last").sort_values("timestamp").tail(total).reset_index(drop=True)
+    _hist_cache[key] = df
+    return df.copy()
 
 
 class VikaRunner:
@@ -818,6 +870,34 @@ class VikaRunner:
         except Exception as exc:
             logger.warning("Quality monitor failed (no trading impact): %s", exc)
 
+    def _check_own_coins(self, bar_close_ms: int) -> None:
+        oc = self.executor.own
+        if not oc.enabled or not oc.strategies:
+            return
+        try:
+            now_ms = int(bar_close_ms) + 1000
+            btc = {}
+            for st in oc.strategies:
+                if (int(bar_close_ms) % (st.tf_min * 60_000)) != 0:
+                    continue
+                if not OWN.enabled(oc, self.journal, st):
+                    continue
+                iv = "60" if st.tf_min == 60 else "15"
+                if iv not in btc:
+                    btc[iv] = fetch_history(self.client, "BTCUSDT", iv)
+                df = fetch_history(self.client, st.symbol, iv)
+                hit = OWN.last_closed_signal(st, df, btc[iv], now_ms)
+                if hit is None:
+                    continue
+                _bar_ts, px = hit
+                ev = SimpleNamespace(symbol=st.symbol, key=st.key, bar_ts=int(bar_close_ms) - M15_MS, close_price=px,
+                                     final_signal=st.side, raw_signal=st.side, tier=1, rvol=0.0, retail_ls_z=0.0, funding_bps=0.0)
+                pid = self.executor.open_signal(ev, own=st)
+                logger.info("OWN signal %s %s (%s) -> %s", st.symbol, st.side, st.key,
+                            f"opened id={pid}" if pid is not None else f"skipped ({self.executor.last_skip_reason})")
+        except Exception as exc:
+            logger.warning("Own-rules coins check failed (bot continues): %s", exc)
+
     def _fill_missing_open_position_bars(
         self, price_by_sym: Dict[str, Tuple[int, float]], now_ms: int
     ) -> None:
@@ -1043,6 +1123,9 @@ class VikaRunner:
                     self._fill_missing_open_position_bars(price_by_sym, now_ms)
                     for sym, (bts, cpx) in price_by_sym.items():
                         self.executor.check_breakeven_on_closed_bar(sym, bts, cpx)
+
+                    # 1b. Own-rules coins (own entry/exit rules; bot filters do not apply)
+                    self._check_own_coins(bar_close_ms)
 
                     # 2. Rank passing Tier-1 core signals FIRST, then Tier-2 Q4 signals (each sorted by RVOL descending)
                     q4_cands = self.get_latest_q4_candidates()

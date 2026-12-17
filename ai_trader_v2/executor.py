@@ -36,6 +36,7 @@ from ai_trader_v2.macro_calendar import (
 )
 from ai_trader_v2.vika_engine import CoinEvaluation, KEY_SHORT_NAMES, M15_MS
 from ai_trader_v2 import variant7 as V7
+from ai_trader_v2 import own_rules as OWN
 from ai_trader_v2_long.long_engine import LONG_KEY_SHORT_NAMES
 from bot.bybit_client import BybitClient, InstrumentSpec, fmt_num, round_step_down, round_tick
 
@@ -97,6 +98,12 @@ def _collect_all_symbols(cfg: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
             sym = str(c["symbol"])
             if sym not in out:
                 out[sym] = dict(c)
+    oc = cfg.get("own_coins") or {}
+    if oc.get("enabled"):
+        for c in oc.get("strategies") or []:
+            sym = str(c["symbol"])
+            if sym not in out:
+                out[sym] = {"symbol": sym, "own": True}
     return out
 
 
@@ -132,6 +139,8 @@ class VikaExecutor:
         self.max_same_key = int(cfg.get("max_same_key", 2))
         # Variant 7 (night block / TP 3% / EQL BE + BTC pull / step locks), each with a Telegram switch.
         self.v7 = V7.V7Config.from_cfg(cfg.get("variant7"))
+        # "Own-rules" coins (own entry / TP / SL / BE / 72h time exit; bot filters do not apply)
+        self.own = OWN.OwnConfig.from_cfg(cfg.get("own_coins"))
         self.v7_btc_flags: Optional[Tuple[int, bool, bool]] = None
         self.kline_fetcher: Optional[Callable[[str, int], Any]] = None
         # called after a position closes when variant 7 touched it (skipped journal: 'what if without variant 7')
@@ -536,8 +545,19 @@ class VikaExecutor:
             return warnings
 
     def _calc_levels_for(
-        self, sym: str, side: str, base_px: float, *, in_storm: bool, tp_pct: Optional[float] = None
+        self, sym: str, side: str, base_px: float, *, in_storm: bool, tp_pct: Optional[float] = None,
+        sl_pct_override: Optional[float] = None, own: Optional[Any] = None,
     ) -> Tuple[float, float, float, float, float]:
+        if own is not None:
+            spec_o = self.specs.get(sym)
+            tk = spec_o.tick_size if spec_o else 0.0001
+            sgn = 1.0 if side == "LONG" else -1.0
+            if own.be_trig > 0:
+                bt, bl = base_px * (1.0 + sgn * own.be_trig), base_px * (1.0 + sgn * own.be_lock)
+            else:  # no break-even for this strategy: trigger far beyond TP (never reached)
+                bt, bl = base_px * (1.0 + sgn * 0.9), base_px * (1.0 + sgn * own.be_lock)
+            return (round_tick(base_px * (1.0 + sgn * own.tp), tk), round_tick(base_px * (1.0 - sgn * self._safe_sl_pct(sym, own.sl)), tk),
+                    round_tick(bt, tk), round_tick(bl, tk), 0.0)
         spec = self.specs.get(sym)
         tick = spec.tick_size if spec else 0.0001
         if self.dca_enabled:
@@ -1019,7 +1039,9 @@ class VikaExecutor:
         ev: Any,
         *,
         btc_regime: Optional[BtcL2Regime] = None,
+        own: Optional[Any] = None,
     ) -> Optional[int]:
+        is_own = own is not None
         with self._lock:
             self.last_skip_reason = None
             sym = str(ev.symbol)
@@ -1070,7 +1092,7 @@ class VikaExecutor:
                 return None
 
             regime = btc_regime or self.last_btc_regime
-            if regime is not None:
+            if regime is not None and not is_own:
                 if side == "LONG" and not regime.allow_long:
                     self.last_skip_reason = "BTC_REGIME_BLOCK"
                     logger.info("Skip %s LONG: BTC 4H+1D regime blocks LONG (%s)", sym, regime.mode_label)
@@ -1084,7 +1106,7 @@ class VikaExecutor:
             bar_close_utc = datetime.fromtimestamp((int(ev.bar_ts) + M15_MS) / 1000.0, tz=timezone.utc)
             eval_macro_utc = max(datetime.now(WARSAW_TZ).astimezone(timezone.utc), bar_close_utc)
             macro_st = self.check_macro_calendar(notify_events=True, now_utc=eval_macro_utc)
-            if macro_st is not None and macro_st.in_blackout:
+            if macro_st is not None and macro_st.in_blackout and not is_own:
                 self.last_skip_reason = "MACRO_BLACKOUT"
                 ev_t = macro_st.active_event.event_type if macro_st.active_event else "MACRO"
                 logger.info("Skip %s %s: US macro blackout active [%s]", sym, side, ev_t)
@@ -1105,19 +1127,21 @@ class VikaExecutor:
                 return None
 
             now_ms = int(time.time() * 1000)
-            if now_ms < self.journal.get_ac_pause_until_ms(side):
+            if is_own:
+                pass
+            elif now_ms < self.journal.get_ac_pause_until_ms(side):
                 self.last_skip_reason = "AC_PAUSE"
                 logger.info("Skip %s %s: AC %dh pause active for %s", sym, side, self.ac_pause_hours, side)
                 return None
-            if now_ms < self.journal.get_coin_probation_until_ms(sym):
+            if (not is_own) and now_ms < self.journal.get_coin_probation_until_ms(sym):
                 self.last_skip_reason = "PROBATION"
                 logger.info("Skip %s %s: symbol in Coin Probation (%dd quarantine)", sym, side, self.probation_pause_days)
                 return None
-            if self.coin_sl_cooldown_hours > 0 and now_ms < self.journal.get_coin_sl_cooldown_until_ms(sym):
+            if (not is_own) and self.coin_sl_cooldown_hours > 0 and now_ms < self.journal.get_coin_sl_cooldown_until_ms(sym):
                 self.last_skip_reason = "COIN_SL_COOLDOWN"
                 logger.info("Skip %s %s: symbol in %dh post-Hard-SL cooldown", sym, side, self.coin_sl_cooldown_hours)
                 return None
-            if now_ms < self.journal.get_cooldown_until_ms(sym, side):
+            if (not is_own) and now_ms < self.journal.get_cooldown_until_ms(sym, side):
                 self.last_skip_reason = "COOLDOWN"
                 logger.info("Skip %s %s: symbol in post-close cooldown", sym, side)
                 return None
@@ -1126,7 +1150,7 @@ class VikaExecutor:
             bar_key = (int(ev.bar_ts), side)
             bar_lim = self.max_entries_per_bar_l if side == "LONG" else self.max_entries_per_bar_s
             used_bar = self._bar_entry_counts.get(bar_key, 0)
-            if bar_lim > 0 and used_bar >= bar_lim:
+            if (not is_own) and bar_lim > 0 and used_bar >= bar_lim:
                 self.last_skip_reason = "ANTISALVO"
                 logger.info("Skip %s %s: AntiSalvo max %d/%d entries per bar reached", sym, side, used_bar, bar_lim)
                 return None
@@ -1147,13 +1171,14 @@ class VikaExecutor:
                 self.last_skip_reason = "MAX_SLOTS"
                 logger.info("Skip %s %s: max total slots %d/%d reached", sym, side, len(active), self.max_open)
                 return None
-            same_dir_cnt = sum(1 for p in active if p["side"] == side)
-            if same_dir_cnt >= self.max_same_dir:
+            # own-rules positions use their own slots budget: they count for total slots / margin, not for the bot's direction limits
+            same_dir_cnt = sum(1 for p in active if p["side"] == side and not OWN.is_own_key(p.get("key_name")))
+            if (not is_own) and same_dir_cnt >= self.max_same_dir:
                 self.last_skip_reason = "MAX_SAME_DIR"
                 logger.info("Skip %s %s: AntiSalvo max_same_direction %d/%d reached", sym, side, same_dir_cnt, self.max_same_dir)
                 return None
             same_key_cnt = sum(1 for p in active if p["side"] == side and p["key_name"] == ev.key)
-            if same_key_cnt >= self.max_same_key:
+            if (not is_own) and same_key_cnt >= self.max_same_key:
                 self.last_skip_reason = "MAX_SAME_KEY"
                 logger.info("Skip %s %s: max_same_key %d/%d reached for %s", sym, side, same_key_cnt, self.max_same_key, ev.key)
                 return None
@@ -1170,7 +1195,7 @@ class VikaExecutor:
                 )
                 return None
 
-            in_storm = bool(regime.in_storm) if regime is not None else False
+            in_storm = (bool(regime.in_storm) if regime is not None else False) and not is_own
             if in_storm and sym in self.storm_blocked_symbols:
                 self.last_skip_reason = "STORM_COIN_BLOCK"
                 logger.info("Skip %s %s: coin is blocked during storm", sym, side)
@@ -1184,7 +1209,10 @@ class VikaExecutor:
             eff_cap = self.storm_max_margin_usd if in_storm else self.max_margin_usd
             dep_mode = self.journal.get_deposit_pct_mode()
             dep_mult = dep_mode / 100.0
-            full_margin = min(wb * self.margin_pct * s_mult * c_mult * taper_m * dep_mult, eff_cap)
+            if is_own:
+                full_margin = min(wb * self.own.margin_pct * dep_mult, self.max_margin_usd)
+            else:
+                full_margin = min(wb * self.margin_pct * s_mult * c_mult * taper_m * dep_mult, eff_cap)
             if full_margin < 10.0:
                 self.last_skip_reason = "MARGIN_LT_10"
                 logger.warning(
@@ -1240,6 +1268,9 @@ class VikaExecutor:
                 sl_pct = self._safe_sl_pct(sym, self.dca_sl_pct)
                 tp_pct = self.dca_tp_pct
             tp_pct = tp_pct * V7.tp_mult_for(self.v7, self.journal, str(ev.key))
+            if is_own:
+                leg1_frac, dca_step, auto_dca = 1.0, 0.0, False
+                sl_pct, tp_pct = self._safe_sl_pct(sym, own.sl), own.tp
 
             m1 = full_margin * leg1_frac
             m2 = full_margin * (1.0 - leg1_frac)
@@ -1249,7 +1280,7 @@ class VikaExecutor:
                 return None
 
             tp_price, sl_price, be_trig_px, be_lock_px, dca_px = self._calc_levels_for(
-                sym, side, ref_price, in_storm=in_storm, tp_pct=tp_pct
+                sym, side, ref_price, in_storm=in_storm, tp_pct=tp_pct, own=own
             )
             entry_price = ref_price
             fill_qty = qty1
@@ -1367,7 +1398,7 @@ class VikaExecutor:
                 return pos_id
 
             tp_price, actual_sl, be_trig_px, be_lock_px, dca_px = self._calc_levels_for(
-                sym, side, entry_price, in_storm=in_storm, tp_pct=tp_pct
+                sym, side, entry_price, in_storm=in_storm, tp_pct=tp_pct, own=own
             )
             # Live Bybit liqPrice guard: ensure server SL is strictly inside liquidation price
             if live_liq_px > 0:
@@ -2000,6 +2031,8 @@ class VikaExecutor:
             sym = str(pos["symbol"])
             side = str(pos["side"])
             reason, is_hard_sl = self._exit_reason_for(pos, pnl_usd, exit_px)
+            if OWN.is_own_key(pos.get("key_name")):
+                reason, is_hard_sl = ("OWN_SL" if is_hard_sl else reason), False
             pnl_pct = pnl_usd / max(float(pos["margin_usd"]), 1.0) * 100.0
             ac_until = closed_at + self.ac_pause_hours * 3_600_000
             res = self.journal.apply_backfilled_exit(
@@ -2079,6 +2112,14 @@ class VikaExecutor:
             is_hard_sl = False
         else:
             reason, is_hard_sl = self._exit_reason_for(pos, pnl_usd, exit_px)
+        own_pos = OWN.is_own_key(pos.get("key_name"))
+        if own_pos and reason != "SYNC_MISSING":
+            # own-rules coins: their stops never pause the bot (no AC pause, SL-cooldown or probation)
+            if self.journal.get_kv(f"own_timeexit_{int(pos_id)}", "") == "1":
+                reason = "OWN_TIME"
+            elif is_hard_sl:
+                reason = "OWN_SL"
+            is_hard_sl = False
 
         logger.info(
             "CLOSE_EVENT source=%s id=%s symbol=%s side=%s reason=%s entry=%s exit=%s pnl=%.4f found_closed=%s hard_sl=%s closed_pnl_resp=%s",
@@ -2118,8 +2159,11 @@ class VikaExecutor:
             pause_note = "\n⚠️ <i>позиция не найдена на бирже — результат по последним данным</i>"
 
         reason_ru = {"TP": "тейк", "HARD_SL": "стоп", "SL": "стоп", "BE": "безубыток", "TRAIL": "трейл",
-                     "SYNC_MISSING": "не найдена на бирже"}.get(str(reason), str(reason))
-        icon = "❌" if is_hard_sl else ("⚠️" if reason == "SYNC_MISSING" else ("🛡" if reason in ("BE", "TRAIL") else "✅"))
+                     "SYNC_MISSING": "не найдена на бирже", "OWN_SL": "стоп, свои правила",
+                     "OWN_TIME": "по времени, свои правила"}.get(str(reason), str(reason))
+        if own_pos and reason in ("TP", "BE"):
+            reason_ru += ", свои правила"
+        icon = "❌" if (is_hard_sl or reason == "OWN_SL") else ("⚠️" if reason == "SYNC_MISSING" else ("🛡" if reason in ("BE", "TRAIL") else "✅"))
         badge = "🟢 LONG" if side == "LONG" else "🔴 SHORT"
         msg = (
             f"{icon} <b>ВЫХОД | {sym.replace('USDT', '')} {badge}</b> ({reason_ru})\n"
@@ -2317,6 +2361,54 @@ class VikaExecutor:
         )
         return pos, True
 
+    # ------------------------------------------------------------------
+    # Own-rules coins: break-even on the strategy's own timeframe close, 72h time exit (no trailing, no variant 7)
+    # ------------------------------------------------------------------
+    def _own_manage(self, pos: Dict[str, Any], sym: str, is_l: bool, tick: float, closed_bar_ts: int, closed_price: float) -> bool:
+        st = self.own.by_key(str(pos.get("key_name")))
+        if st is None:
+            return False
+        bar_close = int(closed_bar_ts) + M15_MS
+        entry_close = int(pos["entry_bar_ts"]) + M15_MS
+        badge = "🟢 LONG" if is_l else "🔴 SHORT"
+        # time exit: 72h after entry, at a closed bar -> market close (sync records the result)
+        if bar_close - entry_close >= int(self.own.max_hold_hours * 3_600_000):
+            if self.journal.get_kv(f"own_timeexit_{int(pos['id'])}", "") == "1":
+                return False
+            if not self.dry_run and self.client.has_credentials:
+                try:
+                    ex = self.client.get_positions(sym)
+                    qty = float(ex[0].get("size") or 0.0) if ex else 0.0
+                    if qty > 0:
+                        self.client.close_position_market(sym, "Sell" if is_l else "Buy", qty)
+                except Exception as exc:
+                    logger.error("OWN time exit failed for %s: %s", sym, exc)
+                    return False
+            self.journal.set_kv(f"own_timeexit_{int(pos['id'])}", "1")
+            logger.info("OWN %s %s: time exit at %s", sym, pos["side"], closed_price)
+            self.notify(f"⏱ <b>ВЫХОД ПО ВРЕМЕНИ | {sym.replace('USDT', '')} {badge}</b> (свои правила)\nСделка открыта {self.own.max_hold_hours:g}ч — закрыта по рынку.")
+            return True
+        if pos["be_active"] or st.be_trig <= 0:
+            return False
+        if (bar_close % (st.tf_min * 60_000)) != 0:  # BE is checked on the strategy timeframe close only
+            return False
+        ep = float(pos["entry_price"])
+        if ((closed_price - ep) / ep if is_l else (ep - closed_price) / ep) < st.be_trig:
+            return False
+        lock_px = round_tick(ep * (1.0 + st.be_lock) if is_l else ep * (1.0 - st.be_lock), tick)
+        cur_sl = float(pos["sl_price"])
+        if (is_l and lock_px <= cur_sl) or ((not is_l) and lock_px >= cur_sl):
+            return False
+        if not self.dry_run and self.client.has_credentials:
+            try:
+                self.client.set_trading_stop(sym, lock_px)
+            except Exception as exc:
+                logger.error("OWN BE move failed for %s: %s", sym, exc)
+                return False
+        self.journal.mark_be_active(pos["id"], lock_px)
+        self.notify(f"🛡 <b>БЕЗУБЫТОК | {sym.replace('USDT', '')} {badge}</b> (свои правила)\nСтоп перенесён: <code>{lock_px}</code> (+{st.be_lock * 100:.2f}% от входа)")
+        return True
+
     def check_breakeven_on_closed_bar(self, sym: str, closed_bar_ts: int, closed_price: float) -> bool:
         """
         On closed 15m candle:
@@ -2340,6 +2432,11 @@ class VikaExecutor:
                 tick = spec.tick_size if spec else 0.0001
                 step = spec.qty_step if spec and spec.qty_step > 0 else 1e-6
                 eps_qty = max(step * 0.5, float(pos["qty"]) * 1e-6, 1e-9)
+
+                if OWN.is_own_key(pos.get("key_name")):
+                    if self._own_manage(pos, sym, is_l, tick, closed_bar_ts, closed_price):
+                        moved_any = True
+                    continue
 
                 if pos["be_active"]:
                     pos, v7_moved = self._v7_tighten(pos, sym, is_l, tick, closed_bar_ts, closed_price)

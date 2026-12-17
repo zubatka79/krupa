@@ -1,0 +1,256 @@
+"""
+"Own-rules" coins: each strategy has its own entry, take profit, stop, optional break-even and a 72h time exit.
+None of the bot's filters (BTC regime, R3, chase, storm, AC pauses, variant 7) apply to them.
+
+Rules were found per coin from scratch: chosen on 2022-2024, checked blind on 2025 and 2026 (Bybit 15m data).
+Features below are a 1:1 copy of the research code; signals are evaluated on the LAST CLOSED bar of the
+strategy timeframe (15m or 1h). Needs ~4000 bars of history so the slow EMA800 / 30-day median are settled.
+
+Backtest 2026 (bot + these 6 coins at 10% margin each, one account, price 0.05% worse, Bybit fees):
+  7m  $24,675 -> $49,175 | blind 5m $11,603 -> $16,114 | year $160,771 -> $208,386; DD not higher than now in any window.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+import pandas as pd
+
+HIST_BARS = 4000
+
+
+@dataclass(frozen=True)
+class OwnStrategy:
+    name: str
+    symbol: str
+    side: str           # LONG / SHORT
+    tf_min: int         # 15 or 60
+    trig: str
+    filt: str
+    sl: float           # fractions
+    tp: float
+    be_trig: float
+    be_lock: float
+
+    @property
+    def key(self) -> str:
+        return f"OWN_{self.symbol.replace('USDT', '')}_{'L' if self.side == 'LONG' else 'S'}"
+
+
+@dataclass(frozen=True)
+class OwnConfig:
+    enabled: bool
+    margin_pct: float
+    max_hold_hours: float
+    strategies: Tuple[OwnStrategy, ...]
+
+    @staticmethod
+    def from_cfg(cfg: Optional[Dict[str, Any]]) -> "OwnConfig":
+        cfg = cfg or {}
+        st = []
+        for s in cfg.get("strategies") or []:
+            be = s.get("be_pct") or [0, 0]
+            st.append(OwnStrategy(
+                name=str(s.get("name") or f"{s['symbol']} {s['side']}"), symbol=str(s["symbol"]), side=str(s["side"]).upper(),
+                tf_min=int(s.get("tf_min", 60)), trig=str(s["trig"]), filt=str(s["filt"]),
+                sl=float(s["sl_pct"]) / 100.0, tp=float(s["tp_pct"]) / 100.0,
+                be_trig=float(be[0]) / 100.0, be_lock=float(be[1]) / 100.0,
+            ))
+        return OwnConfig(bool(cfg.get("enabled", False)), float(cfg.get("margin_pct", 10.0)) / 100.0,
+                         float(cfg.get("max_hold_hours", 72.0)), tuple(st))
+
+    def by_key(self, key: str) -> Optional[OwnStrategy]:
+        for s in self.strategies:
+            if s.key == key:
+                return s
+        return None
+
+
+def is_own_key(key: Any) -> bool:
+    return str(key or "").startswith("OWN_")
+
+
+# ---------------------------------------------------------------- switches (Telegram)
+def enabled(cfg: OwnConfig, journal: Any, strat: Optional[OwnStrategy] = None) -> bool:
+    if not cfg.enabled:
+        return False
+    try:
+        if str(journal.get_kv("own_all", "1") or "1") != "1":
+            return False
+        if strat is not None and str(journal.get_kv(f"own_{strat.key}", "1") or "1") != "1":
+            return False
+    except Exception:
+        pass
+    return True
+
+
+# ---------------------------------------------------------------- features (copy of research code)
+def _ema(x, n): return pd.Series(x).ewm(span=n, adjust=False).mean().to_numpy()
+
+
+def _rsi(c, n):
+    d = np.diff(c, prepend=c[0]); up = pd.Series(np.clip(d, 0, None)).ewm(alpha=1 / n, adjust=False).mean()
+    dn = pd.Series(np.clip(-d, 0, None)).ewm(alpha=1 / n, adjust=False).mean()
+    return (100 - 100 / (1 + up / dn.replace(0, np.nan))).to_numpy()
+
+
+def _lag(a, k=1): return np.r_[np.full(k, np.nan), a[:-k]]
+
+
+def features(B: Dict[str, np.ndarray], btc_c: np.ndarray) -> Dict[str, np.ndarray]:
+    o, h, l, c, v = (B[k] for k in ("open", "high", "low", "close", "volume"))
+    S = pd.Series(c)
+    F: Dict[str, Any] = {}
+    F["rsi7"], F["rsi14"] = _rsi(c, 7), _rsi(c, 14)
+    lo14 = pd.Series(l).rolling(14).min().to_numpy(); hi14 = pd.Series(h).rolling(14).max().to_numpy()
+    k = 100 * (c - lo14) / (hi14 - lo14); F["stk"] = pd.Series(k).rolling(3).mean().to_numpy(); F["std"] = pd.Series(F["stk"]).rolling(3).mean().to_numpy()
+    m20, s20 = S.rolling(20).mean().to_numpy(), S.rolling(20).std().to_numpy()
+    F["bbz"] = (c - m20) / s20
+    tr = np.maximum(h - l, np.maximum(abs(h - _lag(c)), abs(l - _lag(c))))
+    F["atr"] = pd.Series(tr).ewm(alpha=1 / 14, adjust=False).mean().to_numpy(); F["atrp"] = F["atr"] / c
+    F["e20"], F["e50"], F["e200"], F["e800"] = _ema(c, 20), _ema(c, 50), _ema(c, 200), _ema(c, 800)
+    mac = _ema(c, 12) - _ema(c, 26); F["mh"] = mac - _ema(mac, 9)
+    rng = (h - l); F["uw"] = np.where(rng > 0, (h - np.maximum(o, c)) / rng, 0); F["lw"] = np.where(rng > 0, (np.minimum(o, c) - l) / rng, 0)
+    F["rngA"] = rng / F["atr"]
+    F["vz"] = v / pd.Series(v).rolling(96).mean().to_numpy()
+    for N in (20, 48, 96):
+        F[f"hh{N}"] = _lag(pd.Series(h).rolling(N).max().to_numpy()); F[f"ll{N}"] = _lag(pd.Series(l).rolling(N).min().to_numpy())
+    for k_ in (4, 16, 96): F[f"r{k_}"] = c / _lag(c, k_) - 1
+    up = (c > o).astype(int); dn = (c < o).astype(int)
+    F["gup"] = pd.Series(up).groupby((up == 0).cumsum()).cumsum().to_numpy(); F["gdn"] = pd.Series(dn).groupby((dn == 0).cumsum()).cumsum().to_numpy()
+    F["dz50"] = (c - F["e50"]) / F["atr"]
+    F["btc_tr"] = np.sign(btc_c - _ema(btc_c, 800)); F["btc_r4"] = btc_c / _lag(btc_c, 4) - 1
+    med = pd.Series(F["atrp"]).rolling(96 * 30, min_periods=96 * 5).median().to_numpy(); F["volreg"] = F["atrp"] > med
+    return F
+
+
+def _one_trigger(name: str, F, c, o, h, l, s: int) -> np.ndarray:
+    def X(a, b): return (_lag(a) - _lag(b) >= 0) & (a - b < 0) if s < 0 else (_lag(a) - _lag(b) <= 0) & (a - b > 0)
+    r7, r14 = F["rsi7"], F["rsi14"]
+    p = name.split("_")
+    if name.startswith("rsi7_x"):
+        t = float(name[6:]); lv = t if s < 0 else 100 - t
+        return (_lag(r7) >= lv) & (r7 < lv) if s < 0 else (_lag(r7) <= lv) & (r7 > lv)
+    if name.startswith("rsi7_ext"):
+        t = float(name[8:].split("_")[0]); lv = t if s < 0 else 100 - t
+        return ((r7 >= lv) & (c < o)) if s < 0 else ((r7 <= lv) & (c > o))
+    if name.startswith("rsi14_x"):
+        t = float(name[7:]); lv = t if s < 0 else 100 - t
+        return (_lag(r14) >= lv) & (r14 < lv) if s < 0 else (_lag(r14) <= lv) & (r14 > lv)
+    if name.startswith("stoch_x"):
+        t = float(name[7:]); lv = t if s < 0 else 100 - t
+        ok = (_lag(F["stk"]) >= lv) if s < 0 else (_lag(F["stk"]) <= lv)
+        return ok & X(F["stk"], F["std"])
+    if name.startswith("bb_back"):
+        z = float(name[7:])
+        return ((_lag(F["bbz"]) >= z) & (F["bbz"] < z)) if s < 0 else ((_lag(F["bbz"]) <= -z) & (F["bbz"] > -z))
+    if name.startswith("bb_ext"):
+        z = float(name[6:]); return (F["bbz"] >= z) if s < 0 else (F["bbz"] <= -z)
+    if name.startswith("wick"):
+        w, ra = float(p[0][4:]), float(p[1])
+        return ((F["uw"] >= w) if s < 0 else (F["lw"] >= w)) & (F["rngA"] >= ra)
+    if name.startswith("sfp"):
+        N = int(name[3:]); return ((h > F[f"hh{N}"]) & (c < F[f"hh{N}"])) if s < 0 else ((l < F[f"ll{N}"]) & (c > F[f"ll{N}"]))
+    if name.startswith("bo"):
+        N = int(name[2:]); return (c < F[f"ll{N}"]) if s < 0 else (c > F[f"hh{N}"])
+    if name == "ema20_x": return X(c, F["e20"])
+    if name == "ema50_x": return X(c, F["e50"])
+    if name == "e20_50_x": return X(F["e20"], F["e50"])
+    if name == "macd_turn": return (_lag(F["mh"]) >= 0) & (F["mh"] < 0) if s < 0 else (_lag(F["mh"]) <= 0) & (F["mh"] > 0)
+    if name.startswith("run"):
+        k_ = int(name[3:]); return (F["gup"] >= k_) if s < 0 else (F["gdn"] >= k_)
+    if name.startswith("pump"):
+        k_, x = int(p[0][4:]), float(p[1]); return (F[f"r{k_}"] >= x) if s < 0 else (F[f"r{k_}"] <= -x)
+    if name.startswith("dz"):
+        z = float(name[2:]); return (F["dz50"] >= z) if s < 0 else (F["dz50"] <= -z)
+    if name.startswith("vspike"):
+        vz = float(name[6:]); return (F["vz"] >= vz) & ((c < o) if s < 0 else (c > o))
+    raise ValueError(f"unknown trigger {name}")
+
+
+def _one_filter(name: str, F, c, s: int) -> np.ndarray:
+    if name == "none": return np.ones(len(c), bool)
+    if name == "trend_with": return (F["e200"] < F["e800"]) if s < 0 else (F["e200"] > F["e800"])
+    if name == "trend_against": return (F["e200"] > F["e800"]) if s < 0 else (F["e200"] < F["e800"])
+    if name == "below800": return (c < F["e800"]) if s < 0 else (c > F["e800"])
+    if name == "btc_with": return (F["btc_tr"] < 0) if s < 0 else (F["btc_tr"] > 0)
+    if name == "btc_calm": return np.abs(np.nan_to_num(F["btc_r4"])) < 0.007
+    if name == "vol_hi": return F["volreg"].astype(bool)
+    if name == "vol_lo": return ~F["volreg"].astype(bool)
+    raise ValueError(f"unknown filter {name}")
+
+
+def signal_series(strat: OwnStrategy, B: Dict[str, np.ndarray], btc_c: np.ndarray) -> np.ndarray:
+    """Boolean signal for every bar of B (closed bars only)."""
+    s = 1 if strat.side == "LONG" else -1
+    F = features(B, btc_c)
+    c, o, h, l = B["close"], B["open"], B["high"], B["low"]
+    t = np.ones(len(c), bool)
+    for part in strat.trig.split("&"):
+        t &= np.nan_to_num(_one_trigger(part, F, c, o, h, l, s).astype(float)) > 0
+    f = np.ones(len(c), bool)
+    for part in strat.filt.split("+"):
+        f &= _one_filter(part, F, c, s)
+    return t & f
+
+
+def to_arrays(df: pd.DataFrame, btc_df: pd.DataFrame) -> Tuple[Dict[str, np.ndarray], np.ndarray, np.ndarray]:
+    """Closed bars of coin + BTC close aligned on the coin timestamps."""
+    d = df.sort_values("timestamp").drop_duplicates("timestamp")
+    ts = d["timestamp"].astype("int64").to_numpy()
+    B = {k: d[k].astype(float).to_numpy() for k in ("open", "high", "low", "close", "volume")}
+    b = btc_df.sort_values("timestamp").drop_duplicates("timestamp").set_index("timestamp")["close"].astype(float)
+    btc_c = b.reindex(ts).ffill().to_numpy()
+    return B, btc_c, ts
+
+
+def last_closed_signal(strat: OwnStrategy, df: pd.DataFrame, btc_df: pd.DataFrame, now_ms: int) -> Optional[Tuple[int, float]]:
+    """(bar open ts, close) of the last CLOSED bar if it has a signal, else None."""
+    tf_ms = strat.tf_min * 60_000
+    d = df[df["timestamp"].astype("int64") + tf_ms <= int(now_ms)]
+    bd = btc_df[btc_df["timestamp"].astype("int64") + tf_ms <= int(now_ms)]
+    if len(d) < 1000 or len(bd) < 1000:
+        return None
+    B, btc_c, ts = to_arrays(d, bd)
+    sig = signal_series(strat, B, btc_c)
+    if bool(sig[-1]):
+        return int(ts[-1]), float(B["close"][-1])
+    return None
+
+
+# ---------------------------------------------------------------- Telegram
+_TF_TXT = {15: "15м", 60: "1ч"}
+
+
+def label(st: OwnStrategy) -> str:
+    return f"{st.symbol.replace('USDT', '')} {'лонг' if st.side == 'LONG' else 'шорт'} {_TF_TXT.get(st.tf_min, st.tf_min)}"
+
+
+def status_rows(cfg: OwnConfig, journal: Any) -> List[List[Dict[str, str]]]:
+    if not cfg.enabled or not cfg.strategies:
+        return []
+    on = enabled(cfg, journal)
+    return [[{"text": f"🧩 Свои монеты ({len(cfg.strategies)}): {'ВКЛ' if on else 'ВЫКЛ'}", "callback_data": "own_all"},
+             {"text": "⚙️ По монетам", "callback_data": "own_list"}]]
+
+
+def list_rows(cfg: OwnConfig, journal: Any) -> List[List[Dict[str, str]]]:
+    rows = []
+    for st in cfg.strategies:
+        on = str(journal.get_kv(f"own_{st.key}", "1") or "1") == "1"
+        rows.append([{"text": f"{'✅' if on else '⛔'} {label(st)}", "callback_data": f"own_t:{st.key}"}])
+    return rows
+
+
+def info_line(cfg: OwnConfig, journal: Any) -> Optional[str]:
+    if not cfg.enabled or not cfg.strategies:
+        return None
+    on = enabled(cfg, journal)
+    parts = []
+    for st in cfg.strategies:
+        mk = "✅" if (on and enabled(cfg, journal, st)) else "⛔"
+        be = f", BE +{st.be_trig * 100:g}%→+{st.be_lock * 100:.2f}%" if st.be_trig > 0 else ""
+        parts.append(f"{mk} {label(st)} (тейк +{st.tp * 100:g}% / стоп −{st.sl * 100:g}%{be})")
+    return (f"🧩 Свои монеты ({'ВКЛ' if on else 'ВЫКЛ'}, {cfg.margin_pct * 100:g}% депозита, выход через {cfg.max_hold_hours:g}ч, "
+            f"фильтры бота не действуют): " + "; ".join(parts))
