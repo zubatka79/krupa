@@ -48,7 +48,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ai_trader_v2.btc_rsi_filter import R3Config, btc_rsi_last_closed, r3_blocks
-from ai_trader_v2.btc_chase_filter import ChaseConfig, btc_move_last_closed, chase_blocks
+from ai_trader_v2.btc_chase_filter import ChaseConfig, OversoldConfig, btc_move_last_closed, btc_stochk_last_closed, chase_blocks, oversold_blocks
 from ai_trader_v2.diagnostics import BotDiagnostics
 from ai_trader_v2 import quality_monitor as QM
 from ai_trader_v2 import news_watch as NW
@@ -381,6 +381,8 @@ class VikaRunner:
         self.last_r3_rsi: Optional[float] = None
         # Chase filter: skip entries when BTC already moved > X% in the trade direction over the last hour
         self.chase_cfg: ChaseConfig = ChaseConfig.from_cfg(cfg.get("btc_chase_filter"))
+        self.oversold_cfg: OversoldConfig = OversoldConfig.from_cfg(cfg.get("btc_oversold_long"))
+        self.last_btc_stochk: Optional[float] = None
         self.last_btc_move_pct: Optional[float] = None
         self.quality_cfg: QM.QualityConfig = QM.QualityConfig.from_cfg(cfg.get("quality_monitor"))
 
@@ -658,6 +660,17 @@ class VikaRunner:
             if self.last_btc_move_pct is not None:
                 logger.info("Chase filter: BTC move over last %d closed 15m bars = %+.2f%% (limit %.2f%%)",
                             self.chase_cfg.bars, self.last_btc_move_pct, self.chase_cfg.max_move_pct)
+
+        self.last_btc_stochk = None
+        if self.oversold_cfg.enabled:
+            try:
+                df_btc_os = fetch_recent_klines(self.client, "BTCUSDT", "15", limit=max(30, self.oversold_cfg.period + 5))
+                self.last_btc_stochk = btc_stochk_last_closed(df_btc_os, now_ms, self.oversold_cfg)
+            except Exception as exc:
+                logger.warning("Oversold filter: BTCUSDT 15m fetch failed (%s) — filter does NOT block entries this cycle.", exc)
+            if self.last_btc_stochk is not None:
+                logger.info("Oversold filter: BTC %%K%d(15m) = %.1f (LONG blocked <= %.2f)",
+                            self.oversold_cfg.period, self.last_btc_stochk, self.oversold_cfg.k_max)
 
         btc_regime = evaluate_btc_l2_regime(
             df_btc_4h,
@@ -1182,6 +1195,10 @@ class VikaRunner:
                             executor_skips[(str(ev.symbol), str(ev.final_signal or ""))] = "BTC_CHASE"
                             logger.info("Skip %s %s (%s): BTC already moved %+.2f%% in the trade direction (chase filter)",
                                         ev.symbol, ev.final_signal, ev.key, self.last_btc_move_pct)
+                            continue
+                        if oversold_blocks(str(ev.final_signal or ""), str(ev.key or ""), self.last_btc_stochk, self.oversold_cfg):
+                            executor_skips[(str(ev.symbol), str(ev.final_signal or ""))] = "BTC_OVERSOLD_LONG"
+                            logger.info("Skip %s LONG (%s): BTC 15m %%K=%.1f — BTC oversold, no long", ev.symbol, ev.key, self.last_btc_stochk)
                             continue
                         try:
                             pid = self.executor.open_signal(ev, btc_regime=btc_regime)

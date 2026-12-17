@@ -309,5 +309,17 @@ def test_binance_config_is_complete():
     syms = {c["symbol"] for b in ("long_coins", "short_coins", "coins") for c in bn[b]}
     assert "MNTUSDT" not in syms and "PUMPFUNUSDT" not in syms and "PUMPUSDT" in syms
     assert bn["db_path"] != bz["db_path"] and bn["cache_dir"] != bz["cache_dir"]
-    strip = lambda c: {k: v for k, v in c.items() if k not in ("exchange", "mode", "db_path", "cache_dir", "log_path", "news_watch", "long_coins")}
-    assert strip(bn) == strip(bz)  # same strategy settings, filters, sizing and keys
+    # Binance tuning (keys re-checked on Binance candles, stop audit) differs on purpose; everything else is the same
+    tuned = ("long_coins", "short_coins", "filters", "q4_idle_fill", "own_coins", "btc_oversold_long")
+    strip = lambda c: {k: v for k, v in c.items() if k not in ("exchange", "mode", "db_path", "cache_dir", "log_path", "news_watch") + tuned}
+    assert strip(bn) == strip(bz)
+    fb = {k: v for k, v in bn["filters"].items() if k != "disabled_keys"}
+    assert fb == {k: v for k, v in bz["filters"].items() if k != "disabled_keys"}
+    L = {c["symbol"]: c["key"] for c in bn["long_coins"]}; S = {c["symbol"]: c["key"] for c in bn["short_coins"]}
+    assert "BNBUSDT" not in L and L["TRXUSDT"] == "T11_HL_PIVOT_BREAK" and L["1000PEPEUSDT"] == "T14_DONCHIAN_BO" and L["LTCUSDT"] == "T4_STOCH_CROSS_LOW"
+    assert S["SUIUSDT"] == "S3_RSI7_OVERBOUGHT" and S["WLDUSDT"] == "S3_RSI7_OVERBOUGHT"
+    assert bn["q4_idle_fill"]["enabled"] is False and "Q4_QUIET_SWING_TRAP" in bn["filters"]["disabled_keys"]
+    assert bn["btc_oversold_long"]["enabled"] is True
+    own = bn["own_coins"]
+    assert own["margin_pct"] == 10.0 and len(own["strategies"]) == 14
+    assert not any(s_["symbol"] == "GALAUSDT" for s_ in own["strategies"])

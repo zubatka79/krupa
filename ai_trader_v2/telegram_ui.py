@@ -630,6 +630,9 @@ class VikaTelegramUI:
         if ch.get("enabled"):
             mins = int(ch.get("bars", 4)) * 15
             parts.append(f"Вдогонку: пропуск, если BTC за {mins}м &gt; <code>{float(ch.get('max_move_pct', 0.7)):g}%</code> в сторону сделки")
+        os_ = cfg.get("btc_oversold_long") or {}
+        if os_.get("enabled"):
+            parts.append(f"BTC перепродан: лонг ⛔ при стохастике 15м ≤ <code>{float(os_.get('k_max', 26.05)):g}</code>")
         return "🧭 Фильтры BTC: " + " | ".join(parts)
 
     def format_open_positions(self) -> str:

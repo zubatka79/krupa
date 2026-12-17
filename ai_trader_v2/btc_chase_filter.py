@@ -58,3 +58,38 @@ def chase_blocks(side: str, move_pct: Optional[float], cfg: ChaseConfig) -> bool
     if side == "SHORT":
         return move_pct < -cfg.max_move_pct
     return False
+
+
+# ---------------------------------------------------------------- BTC oversold: no main-bot LONG
+@dataclass(frozen=True)
+class OversoldConfig:
+    """Binance version: no main-bot LONG (Q4 exempt) when BTC 15m fast %K(period) on the last closed bar <= k_max.
+    Found by the Binance stop audit (chosen on 7m, confirmed on blind 5m)."""
+    enabled: bool = False
+    period: int = 14
+    k_max: float = 26.05
+
+    @staticmethod
+    def from_cfg(cfg: Optional[Dict[str, Any]]) -> "OversoldConfig":
+        cfg = cfg or {}
+        return OversoldConfig(bool(cfg.get("enabled", False)), max(2, int(cfg.get("period", 14))), float(cfg.get("k_max", 26.05)))
+
+
+def btc_stochk_last_closed(df15: Optional[pd.DataFrame], now_ms: int, cfg: OversoldConfig) -> Optional[float]:
+    """Fast stochastic %K (no smoothing) of BTC on the last CLOSED 15m bar. None if unavailable."""
+    if df15 is None or len(df15) == 0:
+        return None
+    d = df15[df15["timestamp"].astype("int64") + M15_MS <= int(now_ms)].sort_values("timestamp")
+    if len(d) < cfg.period:
+        return None
+    w = d.iloc[-cfg.period:]
+    hh, ll, c = float(w["high"].astype(float).max()), float(w["low"].astype(float).min()), float(w["close"].astype(float).iloc[-1])
+    if not all(np.isfinite([hh, ll, c])):
+        return None
+    return float((c - ll) / (hh - ll + 1e-12) * 100.0)
+
+
+def oversold_blocks(side: str, key: str, k: Optional[float], cfg: OversoldConfig) -> bool:
+    if not cfg.enabled or k is None or side != "LONG" or str(key or "").startswith("Q4"):
+        return False
+    return k <= cfg.k_max

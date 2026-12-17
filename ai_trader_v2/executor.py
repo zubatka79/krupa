@@ -2463,9 +2463,11 @@ class VikaExecutor:
             logger.info("OWN %s %s: time exit at %s", sym, pos["side"], closed_price)
             self.notify(f"⏱ <b>ВЫХОД ПО ВРЕМЕНИ | {sym.replace('USDT', '')} {badge}</b> (свои правила)\nСделка открыта {self.own.max_hold_hours:g}ч — закрыта по рынку.")
             return True
-        if pos["be_active"] or st.be_trig <= 0:
+        if (bar_close % (st.tf_min * 60_000)) != 0:  # BE / trail are checked on the strategy timeframe close only
             return False
-        if (bar_close % (st.tf_min * 60_000)) != 0:  # BE is checked on the strategy timeframe close only
+        if st.trail_trig > 0 and self._own_trail(pos, st, sym, is_l, tick, closed_price, badge):
+            return True
+        if pos["be_active"] or st.be_trig <= 0:
             return False
         ep = float(pos["entry_price"])
         if ((closed_price - ep) / ep if is_l else (ep - closed_price) / ep) < st.be_trig:
@@ -2482,6 +2484,33 @@ class VikaExecutor:
                 return False
         self.journal.mark_be_active(pos["id"], lock_px)
         self.notify(f"🛡 <b>БЕЗУБЫТОК | {sym.replace('USDT', '')} {badge}</b> (свои правила)\nСтоп перенесён: <code>{lock_px}</code> (+{st.be_lock * 100:.2f}% от входа)")
+        return True
+
+    def _own_trail(self, pos: Dict[str, Any], st: Any, sym: str, is_l: bool, tick: float, closed_price: float, badge: str) -> bool:
+        """Own-rules trail (research exits): best close is tracked; once it is trail_trig in profit, the stop follows
+        best close at trail_dist, only tightening."""
+        ep = float(pos["entry_price"])
+        prev = float(pos.get("best_price") or 0.0)
+        best = closed_price if prev <= 0 else (max(prev, closed_price) if is_l else min(prev, closed_price))
+        fav = (best - ep) / ep if is_l else (ep - best) / ep
+        new_px = None
+        if fav >= st.trail_trig:
+            px = round_tick(best * (1.0 - st.trail_dist) if is_l else best * (1.0 + st.trail_dist), tick)
+            cur_sl = float(pos["sl_price"])
+            if (is_l and px > cur_sl) or ((not is_l) and px < cur_sl):
+                new_px = px
+        if new_px is None:
+            if best != prev:
+                self.journal.update_position_trailing(int(pos["id"]), best_price=best)
+            return False
+        if not self.dry_run and self.client.has_credentials:
+            try:
+                self.client.set_trading_stop(sym, new_px)
+            except Exception as exc:
+                logger.error("OWN trail move failed for %s: %s", sym, exc)
+                return False
+        self.journal.update_position_trailing(int(pos["id"]), best_price=best, new_sl=new_px, trail_active=True)
+        self.notify(f"📈 <b>ТРЕЙЛ | {sym.replace('USDT', '')} {badge}</b> (свои правила)\nСтоп подтянут: <code>{new_px}</code>")
         return True
 
     def check_breakeven_on_closed_bar(self, sym: str, closed_bar_ts: int, closed_price: float) -> bool:
