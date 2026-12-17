@@ -206,3 +206,50 @@ def tightened_stop(
                 if (cd > sl) if is_l else (cd < sl):
                     sl = cd
     return sl
+
+
+def info_line(cfg: V7Config, journal: Any) -> Optional[str]:
+    """One line for the startup message and «Настройки»: what variant 7 does and which parts are on."""
+    if not cfg.enabled:
+        return None
+    mk = lambda p: "✅" if part_on(cfg, journal, p) else "⛔"
+    hrs = sorted(cfg.night_utc_hours)
+    night = f"{hrs[0]:02d}–{(hrs[-1] + 1) % 24 or 24:02d} UTC" if hrs else "—"
+    st = ", ".join(f"+{a * 100:g}%→+{b * 100:g}%" for a, b in cfg.steps)
+    return (
+        f"🧩 Вариант 7: {mk('night')} нет входов {night} | "
+        f"{mk('tp3')} тейк ×{cfg.tp3_mult:g} (4%→3%) для N2/T3/S3/T4/K6/Q4 | "
+        f"{mk('eql')} на +1% полка EQL → стоп −{cfg.eql_stop_pct * 100:g}%, BTC против → +0.30% | "
+        f"{mk('steps')} ступени {st}"
+    )
+
+
+MARK_TEXT: Dict[str, str] = {
+    "tp3": "тейк 3% вместо 4%",
+    "eql": "полка EQL: стоп −2% вместо +0.30%",
+    "btc": "BTC развернулся: стоп на +0.30%",
+    "step": "ступень: стоп подтянут",
+}
+
+
+def add_mark(journal: Any, pos_id: int, mark: str) -> None:
+    """Remember which variant-7 part touched a position (kv `v7m_<id>`, comma list)."""
+    try:
+        k = f"v7m_{int(pos_id)}"
+        cur = [m for m in str(journal.get_kv(k, "") or "").split(",") if m]
+        if mark not in cur:
+            cur.append(mark)
+            journal.set_kv(k, ",".join(cur))
+    except Exception:
+        pass
+
+
+def get_marks(journal: Any, pos_id: int) -> List[str]:
+    try:
+        return [m for m in str(journal.get_kv(f"v7m_{int(pos_id)}", "") or "").split(",") if m]
+    except Exception:
+        return []
+
+
+def marks_text(marks: Sequence[str]) -> str:
+    return "; ".join(MARK_TEXT.get(m, m) for m in marks)
