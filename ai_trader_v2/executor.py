@@ -141,6 +141,10 @@ class VikaExecutor:
         self.v7 = V7.V7Config.from_cfg(cfg.get("variant7"))
         # "Own-rules" coins (own entry / TP / SL / BE / 72h time exit; bot filters do not apply)
         self.own = OWN.OwnConfig.from_cfg(cfg.get("own_coins"))
+        # Main-bot halt: equity fell dd_halt.pct % from its peak -> no new MAIN-bot entries until reset in Telegram
+        _dh = cfg.get("dd_halt") or {}
+        self.dd_halt_enabled = bool(_dh.get("enabled", False))
+        self.dd_halt_pct = float(_dh.get("pct", 35.0))
         self.v7_btc_flags: Optional[Tuple[int, bool, bool]] = None
         self.kline_fetcher: Optional[Callable[[str, int], Any]] = None
         # called after a position closes when variant 7 touched it (skipped journal: 'what if without variant 7')
@@ -876,6 +880,41 @@ class VikaExecutor:
                     )
             return st
 
+    def check_dd_halt(self, equity: Optional[float] = None) -> bool:
+        """Track the equity peak; at -dd_halt.pct % from it, stop NEW main-bot entries (own-rules coins keep trading).
+        Stays on until reset with the Telegram button. Returns True while halted."""
+        if not self.dd_halt_enabled:
+            return False
+        try:
+            eq = float(equity if equity is not None else self.last_equity)
+            if eq <= 0:
+                return self.journal.get_kv("dd_halt", "0") == "1"
+            peak = float(self.journal.get_kv("dd_peak", "0") or 0.0)
+            if eq > peak:
+                peak = eq
+                self.journal.set_kv("dd_peak", f"{peak:.2f}")
+            halted = self.journal.get_kv("dd_halt", "0") == "1"
+            if (not halted) and peak > 0 and (eq - peak) / peak * 100.0 <= -self.dd_halt_pct:
+                self.journal.set_kv("dd_halt", "1")
+                halted = True
+                logger.warning("DD halt: equity %.2f is %.1f%% below peak %.2f -> main bot stops new entries", eq, (eq - peak) / peak * 100.0, peak)
+                self.notify(
+                    f"🛑 <b>ОСНОВНОЙ БОТ ОСТАНОВЛЕН: ПРОСАДКА −{self.dd_halt_pct:.0f}%</b>\n"
+                    f"Максимум счёта: <code>${peak:,.2f}</code> → сейчас: <code>${eq:,.2f}</code>\n"
+                    "Новые входы основного бота заблокированы. Открытые сделки и их стопы/тейки работают как обычно.\n"
+                    "🧩 Свои монеты торгуют дальше.\n"
+                    "Включить обратно — кнопкой «▶️ Снять стоп просадки» в «Статусе»."
+                )
+            return halted
+        except Exception as exc:
+            logger.warning("DD halt check failed (ignored): %s", exc)
+            return False
+
+    def reset_dd_halt(self) -> None:
+        """Clear the halt and start counting the drawdown from the current equity."""
+        self.journal.set_kv("dd_halt", "0")
+        self.journal.set_kv("dd_peak", f"{max(0.0, float(self.last_equity)):.2f}")
+
     def check_daily_stop(self) -> Dict[str, Any]:
         with self._lock:
             eq, _ = self.refresh_balance()
@@ -1124,6 +1163,10 @@ class VikaExecutor:
                 return None
 
             ds = self.check_daily_stop()
+            if (not is_own) and self.check_dd_halt(ds.get("current_equity")):
+                self.last_skip_reason = "DD_HALT"
+                logger.info("Skip %s %s: main bot halted after -%.0f%% drawdown", sym, side, self.dd_halt_pct)
+                return None
             if self.daily_loss_limit_pct > 0 and ds["halted"]:
                 self.last_skip_reason = "DAILY_STOP"
                 logger.info("Skip %s %s: daily -%.1f%% stop active", sym, side, self.daily_loss_limit_pct)

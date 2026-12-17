@@ -340,6 +340,11 @@ class VikaTelegramUI:
                     V7.keyboard_rows(getattr(getattr(self, "executor", None), "v7", V7.V7Config()), self.journal)
                 ),
                 *(
+                    [[{"text": "▶️ Снять стоп просадки", "callback_data": "dd_reset"}]]
+                    if (getattr(getattr(self, "executor", None), "dd_halt_enabled", False) and self.journal.get_kv("dd_halt", "0") == "1")
+                    else []
+                ),
+                *(
                     OWN.status_rows(getattr(getattr(self, "executor", None), "own", OWN.OwnConfig(False, 0.1, 72, ())), self.journal)
                 ),
                 *(
@@ -526,6 +531,8 @@ class VikaTelegramUI:
         macro_line = macro_st.short_label if macro_st else "⚪ календарь не подключён"
 
         lines = [f"📊 <b>Vika Hybrid | Bybit {self.executor.mode.upper()} | {run_state}</b>"]
+        if getattr(self.executor, "dd_halt_enabled", False) and self.journal.get_kv("dd_halt", "0") == "1":
+            lines.append(f"🛑 <b>Основной бот остановлен (просадка −{self.executor.dd_halt_pct:.0f}%)</b> — свои монеты торгуют")
         if not self.executor.margin_mode_verified:
             safe_err = str(self.executor.margin_mode_error).replace("<", "&lt;").replace(">", "&gt;")
             lines.append(f"🚨 <b>ОШИБКА ИЗОЛИРОВАННОЙ МАРЖИ — ВХОДЫ ЗАБЛОКИРОВАНЫ:</b> <code>{safe_err}</code>")
@@ -1204,6 +1211,16 @@ class VikaTelegramUI:
                 self._answer_callback(cq["id"], f"💼 Депозит: {new_dep}%")
                 kb = self._status_inline_keyboard()
                 txt = self.format_status()
+                if msg_id > 0:
+                    self.edit_message_text(cid, msg_id, txt, reply_markup=kb)
+                else:
+                    self.send_message(txt, reply_markup=kb, chat_id=cid)
+            elif cdata == "dd_reset":
+                self.executor.reset_dd_halt()
+                self._answer_callback(cq["id"], "▶️ Основной бот снова открывает сделки")
+                logger.warning("DD halt reset from Telegram")
+                self.send_message("▶️ <b>Стоп просадки снят.</b> Основной бот снова открывает сделки, просадка считается заново от текущего баланса.", chat_id=cid)
+                kb = self._status_inline_keyboard(); txt = self.format_status()
                 if msg_id > 0:
                     self.edit_message_text(cid, msg_id, txt, reply_markup=kb)
                 else:
