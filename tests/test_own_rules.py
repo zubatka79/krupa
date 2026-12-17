@@ -1,0 +1,153 @@
+import json
+import tempfile
+import time
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from ai_trader_v2 import own_rules as OWN
+from ai_trader_v2.executor import VikaExecutor
+from ai_trader_v2.journal import VikaJournal
+from tests.test_v2_clean_and_audit_hardening import _HardeningClient, _attach_specs, _load_cfg, _regime
+from types import SimpleNamespace
+
+M15 = 15 * 60 * 1000
+
+
+def test_config_six_strategies_and_all_rules_parse():
+    cfg = _load_cfg()
+    oc = OWN.OwnConfig.from_cfg(cfg["own_coins"])
+    assert oc.enabled and len(oc.strategies) == 6 and abs(oc.margin_pct - 0.10) < 1e-9 and oc.max_hold_hours == 72
+    keys = {s.key for s in oc.strategies}
+    assert keys == {"OWN_XLM_L", "OWN_AAVE_L", "OWN_AVAX_S", "OWN_ETC_S", "OWN_GALA_S", "OWN_XLM_S"}
+    rng = np.random.default_rng(1)
+    n = 4000
+    c = 100 * np.exp(np.cumsum(rng.normal(0, 0.004, n)))
+    B = {"open": np.r_[c[0], c[:-1]], "close": c, "high": c * 1.003, "low": c * 0.997, "volume": rng.uniform(1, 10, n)}
+    for st in oc.strategies:  # every trigger / filter name resolves and gives a boolean series
+        sig = OWN.signal_series(st, B, c * 300)
+        assert sig.dtype == bool and len(sig) == n
+    assert OWN.is_own_key("OWN_GALA_S") and not OWN.is_own_key("K8_SUPERTREND_BO")
+
+
+def _ex(tmp):
+    cfg = _load_cfg()
+    journal = VikaJournal(Path(tmp) / "own.db")
+    mock = _HardeningClient(wallet_balance=2000.0, equity=2000.0)
+    for s in ("AVAXUSDT", "XLMUSDT", "SOLUSDT"):
+        mock.market_prices[s] = 100.0
+    ex = VikaExecutor(cfg, mock, journal, notifier=lambda m: sent.append(m))
+    _attach_specs(ex)
+    ex.last_btc_regime = _regime(allow_l=True, allow_s=True, in_storm=True)  # storm + regime must not matter
+    return ex, journal, mock
+
+
+sent = []
+
+
+def _ev(st, bar_ts):
+    return SimpleNamespace(symbol=st.symbol, key=st.key, bar_ts=bar_ts, close_price=100.0, final_signal=st.side,
+                           raw_signal=st.side, tier=1)
+
+
+def test_own_entry_sizes_levels_and_bypasses_bot_filters():
+    with tempfile.TemporaryDirectory() as tmp:
+        ex, journal, mock = _ex(tmp)
+        st = ex.own.by_key("OWN_AVAX_S")
+        now = int(time.time() * 1000)
+        journal.set_ac_pause_until_ms("SHORT", now + 3_600_000) if hasattr(journal, "set_ac_pause_until_ms") else None
+        t0 = (now // 3_600_000) * 3_600_000 - M15
+        pid = ex.open_signal(_ev(st, t0), own=st)
+        assert pid is not None, ex.last_skip_reason
+        p = journal.get_position_by_id(pid)
+        assert p["key_name"] == "OWN_AVAX_S"
+        assert abs(float(p["margin_usd"]) - 200.0) < 1.0             # 10% of $2000, no storm x0.55
+        ep = float(p["entry_price"])
+        assert abs(float(p["tp_price"]) - ep * 0.98) < 0.02            # TP 2% short
+        assert abs(float(p["sl_price"]) - ep * 1.06) < 0.02            # SL 6% short
+        assert abs(float(p["be_trigger_price"]) - ep * 0.99) < 0.02
+        assert not int(p["in_storm"] or 0)
+
+
+def test_own_be_on_hour_close_and_time_exit():
+    with tempfile.TemporaryDirectory() as tmp:
+        ex, journal, mock = _ex(tmp)
+        st = ex.own.by_key("OWN_AVAX_S")
+        h0 = 1_798_761_600_000
+        pid = ex.open_signal(_ev(st, h0 - M15), own=st)
+        assert pid is not None
+        ep = float(journal.get_position_by_id(pid)["entry_price"])
+        # +1.2% at a 15m close that is NOT an hour close -> no BE (1h strategy)
+        ex.check_breakeven_on_closed_bar("AVAXUSDT", h0 + M15, ep * 0.988)
+        assert not int(journal.get_position_by_id(pid)["be_active"])
+        # same at the hour close -> BE +0.3%
+        ex.check_breakeven_on_closed_bar("AVAXUSDT", h0 + 3 * M15, ep * 0.988)
+        p = journal.get_position_by_id(pid)
+        assert int(p["be_active"]) == 1 and abs(float(p["sl_price"]) - ep * 0.997) < 0.02
+        # no variant-7 steps / bot trailing on own positions
+        ex.check_breakeven_on_closed_bar("AVAXUSDT", h0 + 7 * M15, ep * 0.975)
+        assert abs(float(journal.get_position_by_id(pid)["sl_price"]) - ep * 0.997) < 0.02
+        # 72h after entry -> market close + time exit flag
+        closed = []
+        mock.close_position_market = lambda sym, side, qty: closed.append((sym, side, qty))
+        ex.check_breakeven_on_closed_bar("AVAXUSDT", h0 + 72 * 4 * M15 - M15, ep * 0.995)
+        assert journal.get_kv(f"own_timeexit_{pid}", "") == "1"
+        assert closed and closed[0][0] == "AVAXUSDT" and closed[0][1] == "Buy"
+
+
+def test_own_stop_does_not_pause_the_bot():
+    with tempfile.TemporaryDirectory() as tmp:
+        ex, journal, mock = _ex(tmp)
+        st = ex.own.by_key("OWN_AVAX_S")
+        pid = ex.open_signal(_ev(st, int(time.time() * 1000) - M15), own=st)
+        assert pid is not None
+        mock.positions.pop("AVAXUSDT", None)
+        mock.closed_pnl_static["AVAXUSDT"] = [
+            {"updatedTime": str(int(time.time() * 1000)), "closedPnl": "-125.0", "avgExitPrice": "106.0", "closedSize": "20"}
+        ]
+        ex.sync_with_exchange()
+        p = journal.get_position_by_id(pid)
+        assert p["exit_reason"] == "OWN_SL"
+        assert journal.get_ac_pause_until_ms("SHORT") == 0
+        assert journal.get_coin_sl_cooldown_until_ms("AVAXUSDT") == 0
+
+
+def test_own_positions_do_not_use_bot_direction_slots():
+    with tempfile.TemporaryDirectory() as tmp:
+        ex, journal, mock = _ex(tmp)
+        ex.max_same_dir = 1
+        st = ex.own.by_key("OWN_AVAX_S")
+        assert ex.open_signal(_ev(st, int(time.time() * 1000) - M15), own=st) is not None
+        from ai_trader_v2.vika_engine import CoinEvaluation
+        ev_sol = CoinEvaluation(
+            symbol="SOLUSDT", key="K8_SUPERTREND_BO", bar_ts=int(time.time() * 1000) - M15, close_price=100.0, rvol=1.6,
+            adx15=22.0, bbw15=2.0, atr15_pct=0.4, funding_rate=0.0, funding_bps=0.0,
+            div4h_bear_strong=False, div4h_bull_strong=False, n2_blocked=False, slope4h_pct=-0.4,
+            raw_signal="SHORT", final_signal="SHORT",
+        )
+        ex.last_btc_regime = _regime(allow_l=False, allow_s=True, in_storm=False)
+        assert ex.open_signal(ev_sol) is not None, ex.last_skip_reason  # bot short still allowed (own short not counted)
+
+
+def test_switches_and_texts():
+    with tempfile.TemporaryDirectory() as tmp:
+        ex, journal, mock = _ex(tmp)
+        oc = ex.own
+        assert OWN.enabled(oc, journal) and "Свои монеты (6): ВКЛ" in OWN.status_rows(oc, journal)[0][0]["text"]
+        journal.set_kv("own_OWN_GALA_S", "0")
+        st = oc.by_key("OWN_GALA_S")
+        assert not OWN.enabled(oc, journal, st) and OWN.enabled(oc, journal, oc.by_key("OWN_ETC_S"))
+        assert "⛔ GALA шорт 1ч" in OWN.info_line(oc, journal)
+        journal.set_kv("own_all", "0")
+        assert not OWN.enabled(oc, journal, oc.by_key("OWN_ETC_S"))
+
+
+def test_last_closed_signal_uses_closed_bars_only():
+    oc = OWN.OwnConfig.from_cfg(_load_cfg()["own_coins"])
+    st = oc.by_key("OWN_ETC_S")
+    n = 1500
+    ts = 1_798_761_600_000 + np.arange(n) * 3_600_000
+    c = np.full(n, 100.0)
+    df = pd.DataFrame({"timestamp": ts, "open": c, "high": c, "low": c, "close": c, "volume": np.ones(n)})
+    assert OWN.last_closed_signal(st, df, df, int(ts[-1]) + 1000) is None  # flat market, no signal; forming bar ignored

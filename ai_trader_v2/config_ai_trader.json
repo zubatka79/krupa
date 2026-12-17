@@ -26,6 +26,17 @@
   "r3_btc_rsi_filter": {"enabled": true, "period": 56, "threshold": 48.98, "bars": 1000, "min_bars": 600},
   "btc_chase_filter": {"enabled": true, "bars": 4, "max_move_pct": 0.7},
   "mode_alerts": {"enabled": true, "r3": true},
+  "own_coins": {
+    "enabled": true, "margin_pct": 10.0, "max_hold_hours": 72,
+    "strategies": [
+      {"symbol": "XLMUSDT", "side": "LONG", "tf_min": 15, "trig": "dz4.0", "filt": "below800", "sl_pct": 6.0, "tp_pct": 1.5, "be_pct": [1.0, 0.3]},
+      {"symbol": "AAVEUSDT", "side": "LONG", "tf_min": 60, "trig": "bb_ext2.5&pump16_0.03", "filt": "below800", "sl_pct": 6.0, "tp_pct": 1.5, "be_pct": [0, 0]},
+      {"symbol": "AVAXUSDT", "side": "SHORT", "tf_min": 60, "trig": "stoch_x80&sfp48", "filt": "below800", "sl_pct": 6.0, "tp_pct": 2.0, "be_pct": [1.0, 0.3]},
+      {"symbol": "ETCUSDT", "side": "SHORT", "tf_min": 60, "trig": "run4", "filt": "trend_against+vol_lo", "sl_pct": 6.0, "tp_pct": 1.0, "be_pct": [0, 0]},
+      {"symbol": "GALAUSDT", "side": "SHORT", "tf_min": 60, "trig": "rsi14_x65", "filt": "trend_with+btc_with", "sl_pct": 5.0, "tp_pct": 1.5, "be_pct": [1.0, 0.3]},
+      {"symbol": "XLMUSDT", "side": "SHORT", "tf_min": 60, "trig": "bo20&vspike5.0", "filt": "trend_with", "sl_pct": 6.0, "tp_pct": 1.0, "be_pct": [0, 0]}
+    ]
+  },
   "variant7": {
     "enabled": true,
     "default_on": {"night": true, "tp3": true, "eql": true, "steps": true},
