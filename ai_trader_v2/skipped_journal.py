@@ -111,8 +111,9 @@ def simulate_exit(
         # 3) take profit
         if (d > 0 and hi >= tp) or (d < 0 and lo <= tp):
             return "TP", d * (tp - A) / A * 100.0, j + 1
-        # 4) BE / trailing use this bar's best price for the NEXT bars
-        best = max(best, hi) if d > 0 else min(best, lo)
+        # 4) BE / steps / trailing use this bar's CLOSE (like the bot), for the NEXT bars
+        cj = float(closes[j])
+        best = max(best, cj) if d > 0 else min(best, cj)
         fav = d * (best - A) / A
         if (not be_on) and fav >= p.be_trigger_pct:
             be_on = True

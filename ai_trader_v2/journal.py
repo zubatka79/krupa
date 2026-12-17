@@ -1069,7 +1069,7 @@ class VikaJournal:
             ).fetchall()
         n = len(rows)
         wins = sum(1 for r in rows if float(r["pnl_usd"] or 0.0) > 0)
-        sl_n = sum(1 for r in rows if r["exit_reason"] in ("SL", "HARD_SL"))
+        sl_n = sum(1 for r in rows if r["exit_reason"] in ("SL", "HARD_SL", "EQL_SL", "OWN_SL"))
         return {
             "trades": n,
             "wr": round(wins / n * 100.0, 1) if n else 0.0,
@@ -1102,7 +1102,7 @@ class VikaJournal:
             n = len(rows)
             pnl = sum(float(r["pnl_usd"] or 0.0) for r in rows)
             wins = sum(1 for r in rows if float(r["pnl_usd"] or 0.0) > 0)
-            sl_n = sum(1 for r in rows if r["exit_reason"] in ("SL", "HARD_SL"))
+            sl_n = sum(1 for r in rows if r["exit_reason"] in ("SL", "HARD_SL", "EQL_SL", "OWN_SL"))
             be_n = sum(1 for r in rows if r["exit_reason"] == "BE")
             return {
                 "trades": n,

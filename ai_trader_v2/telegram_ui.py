@@ -814,7 +814,7 @@ class VikaTelegramUI:
             pnl = float(r.get("pnl_usd") or 0.0)
             pct = float(r.get("pnl_pct") or 0.0)
             reason = str(r.get("exit_reason") or "CLOSED")
-            if reason in ("SL", "HARD_SL"):
+            if reason in ("SL", "HARD_SL", "EQL_SL", "OWN_SL"):
                 icon = "❌"
             elif reason == "BE":
                 icon = "🛡"

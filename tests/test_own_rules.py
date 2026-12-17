@@ -151,3 +151,15 @@ def test_last_closed_signal_uses_closed_bars_only():
     c = np.full(n, 100.0)
     df = pd.DataFrame({"timestamp": ts, "open": c, "high": c, "low": c, "close": c, "volume": np.ones(n)})
     assert OWN.last_closed_signal(st, df, df, int(ts[-1]) + 1000) is None  # flat market, no signal; forming bar ignored
+
+
+def test_q4_only_with_btc15_direction():
+    from ai_trader_v2.vika_engine import CoinEvaluation
+    with tempfile.TemporaryDirectory() as tmp:
+        ex, journal, mock = _ex(tmp)
+        assert ex.q4_btc15_aligned_only
+        ex.last_btc_regime = _regime(allow_l=False, allow_s=True, in_storm=False)
+        mk = lambda sym, al: SimpleNamespace(symbol=sym, key="Q4_QUIET_SWING_TRAP", tier=2, bar_ts=int(time.time() * 1000) - M15,
+                                             close_price=100.0, final_signal="SHORT", raw_signal="SHORT", btc_15m_aligned=al)
+        assert ex.open_signal(mk("SOLUSDT", False)) is None and ex.last_skip_reason == "Q4_B15_CONTRA"
+        assert ex.open_signal(mk("SOLUSDT", True)) is not None, ex.last_skip_reason
