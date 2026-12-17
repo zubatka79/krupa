@@ -218,3 +218,24 @@ def test_skipped_replay_uses_step_locks():
     out_v7 = simulate_exit("SHORT", 100.0, hi, lo, cl, p, ((0.022, 0.007),))
     assert out_old[0] == "BE" and abs(out_old[1] - 0.3) < 1e-6
     assert out_v7[0] == "BE" and abs(out_v7[1] - 0.7) < 1e-6
+
+
+def test_mode_alerts_switches():
+    from types import SimpleNamespace
+
+    from ai_trader_v2 import mode_alerts as MA
+    from ai_trader_v2.btc_rsi_filter import R3Config
+
+    r3 = R3Config(enabled=True, period=56, threshold=48.98, bars=200) if "bars" in R3Config.__dataclass_fields__ \
+        else R3Config(enabled=True, threshold=48.98)
+    j, sent = _J(), []
+    reg = lambda l, s, st: SimpleNamespace(allow_long=l, allow_short=s, in_storm=st, atr1d_pct=7.3, storm_thr=6.0)
+    assert MA.check_and_notify(j, sent.append, reg(False, True, True), 57.3, r3) is None  # first run: store only
+    assert MA.check_and_notify(j, sent.append, reg(False, True, True), 57.0, r3) is None  # nothing changed
+    msg = MA.check_and_notify(j, sent.append, reg(False, True, True), 50.2, r3)
+    assert "шорты <b>РАЗРЕШЕНЫ" in msg and "шорт ✅" in msg and "лонги" not in msg
+    msg = MA.check_and_notify(j, sent.append, reg(False, True, False), None, r3)  # RSI unknown -> keep R3 state
+    assert "Шторм <b>ВЫКЛЮЧЕН" in msg and "R3" not in msg
+    msg = MA.check_and_notify(j, sent.append, reg(False, False, False), 50.0, r3)
+    assert "нейтрально" in msg and "шорт ⛔" in msg
+    assert len(sent) == 3

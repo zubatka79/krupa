@@ -52,6 +52,7 @@ from ai_trader_v2.diagnostics import BotDiagnostics
 from ai_trader_v2 import quality_monitor as QM
 from ai_trader_v2 import news_watch as NW
 from ai_trader_v2 import variant7 as V7
+from ai_trader_v2 import mode_alerts as MA
 from ai_trader_v2.executor import VikaExecutor
 from ai_trader_v2.journal import VikaJournal, resolve_mode_db_path
 from ai_trader_v2.skipped_journal import SkippedJournal
@@ -1024,6 +1025,11 @@ class VikaRunner:
                     )
                     btc_regime, long_evals, short_evals = self.scan_all_coins()
                     last_scanned_bucket = cur_bucket
+                    if bool((self.cfg.get("mode_alerts") or {}).get("enabled", True)):
+                        MA.check_and_notify(
+                            self.journal, self._notify, btc_regime, self.last_r3_rsi, self.r3_cfg,
+                            include_r3=bool((self.cfg.get("mode_alerts") or {}).get("r3", True)),
+                        )
                     for k_b in list(self._scan_retry_counts.keys()):
                         if k_b <= cur_bucket:
                             self._scan_retry_counts.pop(k_b, None)
