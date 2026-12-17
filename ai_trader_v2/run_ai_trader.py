@@ -1108,6 +1108,10 @@ class VikaRunner:
                     )
                     btc_regime, long_evals, short_evals = self.scan_all_coins()
                     last_scanned_bucket = cur_bucket
+                    try:
+                        self.executor.check_dd_halt(self.executor.refresh_balance()[0])
+                    except Exception as exc:
+                        logger.warning("DD halt check failed (ignored): %s", exc)
                     if bool((self.cfg.get("mode_alerts") or {}).get("enabled", True)):
                         MA.check_and_notify(
                             self.journal, self._notify, btc_regime, self.last_r3_rsi, self.r3_cfg,

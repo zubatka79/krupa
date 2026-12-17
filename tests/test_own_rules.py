@@ -177,3 +177,28 @@ def test_own_entries_do_not_use_bot_antisalvo_budget():
 
 def test_k1_switched_off_in_live_config():
     assert "K1_EMA_TREND_PB" in _load_cfg()["filters"]["disabled_keys"]
+
+
+def test_dd_halt_stops_main_bot_only_and_resets():
+    from ai_trader_v2.vika_engine import CoinEvaluation
+    with tempfile.TemporaryDirectory() as tmp:
+        ex, journal, mock = _ex(tmp)
+        assert ex.dd_halt_enabled and ex.dd_halt_pct == 35.0
+        assert ex.check_dd_halt(2000.0) is False          # peak 2000
+        assert ex.check_dd_halt(1400.0) is False          # -30%
+        assert ex.check_dd_halt(1290.0) is True           # -35.5% -> halt
+        assert ex.check_dd_halt(2500.0) is True           # stays halted until reset
+        mock.wallet_balance = mock.equity = 1290.0
+        ex.last_btc_regime = _regime(allow_l=False, allow_s=True, in_storm=False)
+        ev_sol = CoinEvaluation(
+            symbol="SOLUSDT", key="K8_SUPERTREND_BO", bar_ts=int(time.time() * 1000) - M15, close_price=100.0, rvol=1.6,
+            adx15=22.0, bbw15=2.0, atr15_pct=0.4, funding_rate=0.0, funding_bps=0.0,
+            div4h_bear_strong=False, div4h_bull_strong=False, n2_blocked=False, slope4h_pct=-0.4,
+            raw_signal="SHORT", final_signal="SHORT",
+        )
+        assert ex.open_signal(ev_sol) is None and ex.last_skip_reason == "DD_HALT"
+        st = ex.own.by_key("OWN_AVAX_S")
+        assert ex.open_signal(_ev(st, int(time.time() * 1000) - M15), own=st) is not None   # own coins keep trading
+        ex.last_equity = 1290.0
+        ex.reset_dd_halt()
+        assert journal.get_kv("dd_halt") == "0" and abs(float(journal.get_kv("dd_peak")) - 1290.0) < 0.01
