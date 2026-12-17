@@ -35,6 +35,7 @@ from ai_trader_v2.macro_calendar import (
     fmt_warsaw_ts_ms,
 )
 from ai_trader_v2.vika_engine import CoinEvaluation, KEY_SHORT_NAMES, M15_MS
+from ai_trader_v2 import variant7 as V7
 from ai_trader_v2_long.long_engine import LONG_KEY_SHORT_NAMES
 from bot.bybit_client import BybitClient, InstrumentSpec, fmt_num, round_step_down, round_tick
 
@@ -129,6 +130,10 @@ class VikaExecutor:
         self.max_open = int(cfg.get("max_open_positions", 7))
         self.max_same_dir = int(cfg.get("max_same_direction", 5))
         self.max_same_key = int(cfg.get("max_same_key", 2))
+        # Variant 7 (night block / TP 3% / EQL BE + BTC pull / step locks), each with a Telegram switch.
+        self.v7 = V7.V7Config.from_cfg(cfg.get("variant7"))
+        self.v7_btc_flags: Optional[Tuple[int, bool, bool]] = None
+        self.kline_fetcher: Optional[Callable[[str, int], Any]] = None
         # Coins that do not open new positions while BTC is in storm (1D ATR > threshold).
         self.storm_blocked_symbols = {str(x).upper() for x in (cfg.get("storm_blocked_symbols") or [])}
         self.max_entries_per_bar_l = int(cfg.get("max_entries_per_bar_long", cfg.get("max_entries_per_bar", 2)))
@@ -1232,6 +1237,7 @@ class VikaExecutor:
                 dca_step = 0.0
                 sl_pct = self._safe_sl_pct(sym, self.dca_sl_pct)
                 tp_pct = self.dca_tp_pct
+            tp_pct = tp_pct * V7.tp_mult_for(self.v7, self.journal, str(ev.key))
 
             m1 = full_margin * leg1_frac
             m2 = full_margin * (1.0 - leg1_frac)
@@ -1290,7 +1296,7 @@ class VikaExecutor:
                 dca_margin_usd=dca_m_plan,
                 dca_status="PENDING" if dca_qty_plan > 0 else "NONE",
                 in_storm=in_storm,
-                tp_pct=round(tp_pct * 100.0, 2),
+                tp_pct=round(tp_pct * 100.0, 3),
             )
 
             # 1. Leg 1 Market IOC with atomic server-side Market SL
@@ -2222,6 +2228,80 @@ class VikaExecutor:
             self.journal.update_position_trailing(pos["id"], best_price=new_best)
         return False
 
+    # ------------------------------------------------------------------
+    # Variant 7: EQL stop at BE, BTC-reversal pull to the lock, step locks (closed 15m bars)
+    # ------------------------------------------------------------------
+    def _v7_eql_stop(
+        self, pos: Dict[str, Any], sym: str, is_l: bool, tick: float, closed_bar_ts: int, closed_price: float
+    ) -> Optional[float]:
+        """Stop price for BE when an equal-lows/highs shelf lies between price and TP; None -> normal +0.30% lock."""
+        if not V7.part_on(self.v7, self.journal, "eql") or self.kline_fetcher is None:
+            return None
+        try:
+            df15 = self.kline_fetcher(sym, self.v7.eql_fetch_bars)
+            side = "LONG" if is_l else "SHORT"
+            lvl = V7.equal_level(
+                df15, side, int(closed_bar_ts),
+                tol=self.v7.eql_tol, swing=self.v7.eql_swing, max_age_bars=self.v7.eql_max_age_bars,
+            )
+            if not V7.eql_between(lvl, side, float(closed_price), float(pos["tp_price"])):
+                return None
+            ep = float(pos["entry_price"])
+            px = round_tick(ep * (1.0 - self.v7.eql_stop_pct) if is_l else ep * (1.0 + self.v7.eql_stop_pct), tick)
+            cur_sl = float(pos["sl_price"])
+            # never loosen the current stop
+            if (is_l and px <= cur_sl) or ((not is_l) and px >= cur_sl):
+                return None
+            logger.info("V7 EQL: %s %s shelf %s between close %s and TP %s -> stop %s", sym, side, lvl, closed_price, pos["tp_price"], px)
+            return px
+        except Exception as exc:
+            logger.warning("V7 EQL check failed for %s (normal BE used): %s", sym, exc)
+            return None
+
+    def _v7_tighten(
+        self, pos: Dict[str, Any], sym: str, is_l: bool, tick: float, closed_bar_ts: int, closed_price: float
+    ) -> Tuple[Dict[str, Any], bool]:
+        """BTC closed beyond its last-hour high/low against the trade -> stop to the +0.30% lock; step locks.
+        Only tightens; returns (position with updated sl_price, moved)."""
+        use_btc = V7.part_on(self.v7, self.journal, "eql")
+        use_steps = V7.part_on(self.v7, self.journal, "steps")
+        if not (use_btc or use_steps) or int(pos.get("trail_active") or 0):
+            return pos, False
+        btc_against = False
+        fl = self.v7_btc_flags
+        if use_btc and fl is not None and int(fl[0]) == int(closed_bar_ts):
+            btc_against = bool(fl[2]) if is_l else bool(fl[1])
+        ep = float(pos["entry_price"])
+        cur_sl = float(pos["sl_price"])
+        best = float(pos.get("best_price") or 0.0) or ep
+        new_sl = V7.tightened_stop(
+            side="LONG" if is_l else "SHORT", entry=ep, cur_sl=cur_sl, close=float(closed_price), best=best,
+            be_lock=float(pos["be_lock_price"]), btc_against=btc_against,
+            steps=self.v7.steps if use_steps else (),
+        )
+        new_sl = round_tick(new_sl, tick)
+        improves = (new_sl > cur_sl + tick * 0.5) if is_l else (new_sl < cur_sl - tick * 0.5)
+        if not improves:
+            return pos, False
+        if not self.dry_run and self.client.has_credentials:
+            try:
+                self.client.set_trading_stop(sym, new_sl)
+            except Exception as exc:
+                logger.error("V7: failed moving SL to %s for %s: %s", new_sl, sym, exc)
+                return pos, False
+        self.journal.update_position_trailing(pos["id"], best_price=float(pos.get("best_price") or ep), new_sl=new_sl)
+        pos = dict(pos)
+        pos["sl_price"] = new_sl
+        lock_pct = ((new_sl / ep - 1.0) if is_l else (1.0 - new_sl / ep)) * 100.0
+        why = "BTC развернулся против сделки" if (btc_against and abs(new_sl - float(pos["be_lock_price"])) < tick * 0.5) else "ступень"
+        badge = "🟢 LONG" if is_l else "🔴 SHORT"
+        logger.info("V7 stop moved for %s %s -> %s (%+.2f%%, %s)", sym, pos["side"], new_sl, lock_pct, why)
+        self.notify(
+            f"🪜 <b>СТОП ПОДТЯНУТ | {sym.replace('USDT', '')} {badge}</b>\n"
+            f"<code>{new_sl}</code> ({lock_pct:+.2f}% от входа), причина: {why}"
+        )
+        return pos, True
+
     def check_breakeven_on_closed_bar(self, sym: str, closed_bar_ts: int, closed_price: float) -> bool:
         """
         On closed 15m candle:
@@ -2247,6 +2327,9 @@ class VikaExecutor:
                 eps_qty = max(step * 0.5, float(pos["qty"]) * 1e-6, 1e-9)
 
                 if pos["be_active"]:
+                    pos, v7_moved = self._v7_tighten(pos, sym, is_l, tick, closed_bar_ts, closed_price)
+                    if v7_moved:
+                        moved_any = True
                     if self._apply_closed_bar_trailing(pos, sym, is_l, tick, closed_price):
                         moved_any = True
                     continue
@@ -2378,6 +2461,9 @@ class VikaExecutor:
                         freed_margin = max(0.0, old_reserved - float(pos["margin_usd"]))
 
                 lock_px = float(pos["be_lock_price"])
+                eql_px = self._v7_eql_stop(pos, sym, is_l, tick, closed_bar_ts, closed_price)
+                if eql_px is not None:
+                    lock_px = eql_px
                 if not self.dry_run and self.client.has_credentials:
                     try:
                         self.client.set_trading_stop(sym, lock_px)
@@ -2401,10 +2487,17 @@ class VikaExecutor:
                     if dca_cancelled
                     else ""
                 )
-                msg = (
-                    f"🛡 <b>БЕЗУБЫТОК | {sym.replace('USDT', '')} {badge}</b>\n"
-                    f"Стоп перенесён: <code>{lock_px}</code> (+{self.be_lock_pct * 100:.2f}% от входа)"
-                )
+                if eql_px is not None:
+                    msg = (
+                        f"🧲 <b>+1% | {sym.replace('USDT', '')} {badge}</b>\n"
+                        f"Впереди полка равных {'минимумов' if not is_l else 'максимумов'}: стоп <code>{lock_px}</code> "
+                        f"(−{self.v7.eql_stop_pct * 100:.1f}% от входа). При развороте BTC стоп сразу на +{self.be_lock_pct * 100:.2f}%."
+                    )
+                else:
+                    msg = (
+                        f"🛡 <b>БЕЗУБЫТОК | {sym.replace('USDT', '')} {badge}</b>\n"
+                        f"Стоп перенесён: <code>{lock_px}</code> (+{self.be_lock_pct * 100:.2f}% от входа)"
+                    )
                 logger.info("Moved %s %s SL to BE +0.30%% (%s), dca_cancelled=%s", sym, pos["side"], lock_px, dca_cancelled)
                 self.notify(msg)
 
@@ -2412,6 +2505,7 @@ class VikaExecutor:
                 pos_after_be = dict(pos)
                 pos_after_be["be_active"] = 1
                 pos_after_be["sl_price"] = lock_px
+                pos_after_be, _ = self._v7_tighten(pos_after_be, sym, is_l, tick, closed_bar_ts, closed_price)
                 self._apply_closed_bar_trailing(pos_after_be, sym, is_l, tick, closed_price)
             return moved_any
 

@@ -792,7 +792,7 @@ def test_variant5_telegram_ui_storm_slot_toggle_and_2step_lock_reset() -> None:
         pos_100 = journal2.get_position_by_id(pid_100)
         assert abs(float(pos_100["margin_usd"]) - 300.0) < 1.0
         assert abs(float(pos_100["sl_price"]) - 105.0) < 0.05
-        assert abs(float(pos_100["tp_price"]) - 95.5) < 0.05
+        assert abs(float(pos_100["tp_price"]) - 96.625) < 0.05  # K6 = variant 7 TP 3% key: storm 4.5% x 0.75
 
         # 3. 2-step Lock Reset: set daily stop, AC 6h, Probation, cooldown, AntiSalvo; cancel -> intact; confirm -> cleared
         now_ms = int(time.time() * 1000)
