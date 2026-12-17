@@ -18,7 +18,7 @@ M15 = 15 * 60 * 1000
 def test_config_six_strategies_and_all_rules_parse():
     cfg = _load_cfg()
     oc = OWN.OwnConfig.from_cfg(cfg["own_coins"])
-    assert oc.enabled and len(oc.strategies) == 6 and abs(oc.margin_pct - 0.10) < 1e-9 and oc.max_hold_hours == 72
+    assert oc.enabled and len(oc.strategies) == 6 and abs(oc.margin_pct - 0.15) < 1e-9 and oc.max_hold_hours == 72
     keys = {s.key for s in oc.strategies}
     assert keys == {"OWN_XLM_L", "OWN_AAVE_L", "OWN_AVAX_S", "OWN_ETC_S", "OWN_GALA_S", "OWN_XLM_S"}
     rng = np.random.default_rng(1)
@@ -62,7 +62,7 @@ def test_own_entry_sizes_levels_and_bypasses_bot_filters():
         assert pid is not None, ex.last_skip_reason
         p = journal.get_position_by_id(pid)
         assert p["key_name"] == "OWN_AVAX_S"
-        assert abs(float(p["margin_usd"]) - 200.0) < 1.0             # 10% of $2000, no storm x0.55
+        assert abs(float(p["margin_usd"]) - 300.0) < 1.0             # 15% of $2000, no storm x0.55
         ep = float(p["entry_price"])
         assert abs(float(p["tp_price"]) - ep * 0.98) < 0.02            # TP 2% short
         assert abs(float(p["sl_price"]) - ep * 1.06) < 0.02            # SL 6% short
