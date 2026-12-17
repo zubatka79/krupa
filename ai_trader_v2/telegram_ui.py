@@ -153,6 +153,10 @@ class VikaTelegramUI:
         self._out_thread: Optional[threading.Thread] = None
         self._out_thread_lock = threading.Lock()
 
+    def _exchange_name(self) -> str:
+        client = getattr(self.executor, "client", None)
+        return "Binance" if getattr(client, "exchange", "bybit") == "binance" else "Bybit"
+
     def is_authorized(self, chat: Dict[str, Any], user: Dict[str, Any]) -> bool:
         cid = str(chat.get("id", ""))
         uid = str(user.get("id", ""))
@@ -530,7 +534,7 @@ class VikaTelegramUI:
         limit_lbl = f"-{self.executor.daily_loss_limit_pct:.0f}%" if self.executor.daily_loss_limit_pct > 0 else "выкл"
         macro_line = macro_st.short_label if macro_st else "⚪ календарь не подключён"
 
-        lines = [f"📊 <b>Vika Hybrid | Bybit {self.executor.mode.upper()} | {run_state}</b>"]
+        lines = [f"📊 <b>Vika Hybrid | {self._exchange_name()} {self.executor.mode.upper()} | {run_state}</b>"]
         if getattr(self.executor, "dd_halt_enabled", False) and self.journal.get_kv("dd_halt", "0") == "1":
             lines.append(f"🛑 <b>Основной бот остановлен (просадка −{self.executor.dd_halt_pct:.0f}%)</b> — свои монеты торгуют")
         if not self.executor.margin_mode_verified:
@@ -606,7 +610,7 @@ class VikaTelegramUI:
             f"🔎 Фильтры H2.3: <code>ADX15 ≥ {min_adx15:g}</code> | <code>LONG RVOL ≥ {min_rvol_l:g}</code> (при BTC15▲/▼: 14 / 0.95)",
             f"🎯 Добор Q4 (Swing Trap): {q4_state}",
             self._btc_filters_line(),
-            f"💼 Кап слота: <code>{cap_tag}</code> | Резерв Bybit: <b>{snap['reserve_pct']:.1f}% / {snap['limit_pct']:.0f}%</b> (<code>${snap['reserved_usd']:,.1f}</code>)",
+            f"💼 Кап слота: <code>{cap_tag}</code> | Резерв {self._exchange_name()}: <b>{snap['reserve_pct']:.1f}% / {snap['limit_pct']:.0f}%</b> (<code>${snap['reserved_usd']:,.1f}</code>)",
             f"🧊 Паузы после Hard SL: AC {self.executor.ac_pause_hours}ч | SL-кулдаун монеты <code>{self.executor.coin_sl_cooldown_hours}ч</code> | Probation ({self.executor.probation_pause_days}д)",
             "🗓 Макрокалендарь: Europe/Warsaw, пауза входов [-60м..+45м) вокруг FOMC/CPI/NFP",
         ])
@@ -1114,7 +1118,7 @@ class VikaTelegramUI:
         else:
             lines.append("Состояние: <b>▶️ В РАБОТЕ (поиск сделок активен)</b>")
         lines.extend([
-            f"Биржа: <code>Bybit {self.executor.mode.upper()} | {self.executor.leverage}x {self.executor.margin_mode} ({ok_cnt}/{n_uniq})</code>",
+            f"Биржа: <code>{self._exchange_name()} {self.executor.mode.upper()} | {self.executor.leverage}x {self.executor.margin_mode} ({ok_cnt}/{n_uniq})</code>",
             f"Пул: <b>{self.n_long} LONG + {self.n_short} SHORT</b> | Добор <code>Q4 (Swing Trap)</code>: <b>{q4_txt}</b> | Retail L/S: <code>z &gt; +{ls_max_z:.1f}</code> (LONG), <code>z &lt; -{ls_max_z:.1f}</code> (SHORT)",
             f"Фильтры H2.3: <code>ADX15 ≥ {min_adx15:g}</code> | <code>LONG RVOL ≥ {min_rvol_l:g}</code> (при BTC15▲/▼: 14 / 0.95)",
             self._btc_filters_line(),

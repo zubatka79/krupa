@@ -18,6 +18,30 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  # Binance version (separate journal/cache/logs). Not started by default:
+  #   docker compose --profile binance up -d ai-trader-binance
+  # Uses its own Telegram bot token, so it never fights the Bybit bot for Telegram updates.
+  ai-trader-binance:
+    profiles: ["binance"]
+    build: .
+    image: krupa-bot:latest
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    env_file: .env
+    environment:
+      TELEGRAM_BOT_TOKEN: ${BINANCE_TELEGRAM_BOT_TOKEN:-}
+    command: ["python", "-u", "ai_trader_v2/run_ai_trader.py", "--config", "ai_trader_v2/config_ai_trader_binance.json"]
+    volumes:
+      - krupa-data:/app/data
+      - krupa-logs:/app/logs
+      - ./.git:/app/.git:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
 volumes:
   krupa-data:
   krupa-logs:
