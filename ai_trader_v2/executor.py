@@ -134,6 +134,8 @@ class VikaExecutor:
         self.v7 = V7.V7Config.from_cfg(cfg.get("variant7"))
         self.v7_btc_flags: Optional[Tuple[int, bool, bool]] = None
         self.kline_fetcher: Optional[Callable[[str, int], Any]] = None
+        # called after a position closes when variant 7 touched it (skipped journal: 'what if without variant 7')
+        self.on_v7_close: Optional[Callable[[Dict[str, Any], str, float, List[str]], None]] = None
         # Coins that do not open new positions while BTC is in storm (1D ATR > threshold).
         self.storm_blocked_symbols = {str(x).upper() for x in (cfg.get("storm_blocked_symbols") or [])}
         self.max_entries_per_bar_l = int(cfg.get("max_entries_per_bar_long", cfg.get("max_entries_per_bar", 2)))
@@ -1298,6 +1300,8 @@ class VikaExecutor:
                 in_storm=in_storm,
                 tp_pct=round(tp_pct * 100.0, 3),
             )
+            if V7.tp_mult_for(self.v7, self.journal, str(ev.key)) < 1.0:
+                V7.add_mark(self.journal, pos_id, "tp3")
 
             # 1. Leg 1 Market IOC with atomic server-side Market SL
             mkt_oid = ""
@@ -2123,6 +2127,14 @@ class VikaExecutor:
             f"Итог: <b>{pnl_usd:+,.2f}$</b> ({pnl_pct:+.2f}% к марже)"
             f"{pause_note}"
         )
+        v7_marks = V7.get_marks(self.journal, pos_id)
+        if v7_marks and reason != "SYNC_MISSING":
+            msg += f"\n🧩 Вариант 7: {V7.marks_text(v7_marks)}\n<i>Что было бы без него — в «Отсечённых сигналах» (появится после расчёта).</i>"
+            if self.on_v7_close is not None:
+                try:
+                    self.on_v7_close(dict(pos), str(reason), float(exit_px), list(v7_marks))
+                except Exception as exc:
+                    logger.warning("V7 close hook failed (ignored): %s", exc)
         logger.info("Closed %s %s (%s): pnl=%.2f USDT hard_sl=%s", sym, side, reason, pnl_usd, is_hard_sl)
         self.notify(msg)
 
@@ -2253,6 +2265,7 @@ class VikaExecutor:
             if (is_l and px <= cur_sl) or ((not is_l) and px >= cur_sl):
                 return None
             logger.info("V7 EQL: %s %s shelf %s between close %s and TP %s -> stop %s", sym, side, lvl, closed_price, pos["tp_price"], px)
+            V7.add_mark(self.journal, pos["id"], "eql")
             return px
         except Exception as exc:
             logger.warning("V7 EQL check failed for %s (normal BE used): %s", sym, exc)
@@ -2293,7 +2306,9 @@ class VikaExecutor:
         pos = dict(pos)
         pos["sl_price"] = new_sl
         lock_pct = ((new_sl / ep - 1.0) if is_l else (1.0 - new_sl / ep)) * 100.0
-        why = "BTC развернулся против сделки" if (btc_against and abs(new_sl - float(pos["be_lock_price"])) < tick * 0.5) else "ступень"
+        is_btc = btc_against and abs(new_sl - float(pos["be_lock_price"])) < tick * 0.5
+        why = "BTC развернулся против сделки" if is_btc else "ступень"
+        V7.add_mark(self.journal, pos["id"], "btc" if is_btc else "step")
         badge = "🟢 LONG" if is_l else "🔴 SHORT"
         logger.info("V7 stop moved for %s %s -> %s (%+.2f%%, %s)", sym, pos["side"], new_sl, lock_pct, why)
         self.notify(

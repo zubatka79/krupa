@@ -166,3 +166,55 @@ def test_executor_eql_be_btc_pull_and_steps_end_to_end():
         pos = journal.get_position_by_id(pid)
         assert abs(float(pos["sl_price"]) - ep * 0.993) < 0.02
         assert int(pos["trail_active"] or 0) == 0
+        assert V7.get_marks(journal, pid) == ["eql", "btc", "step"]
+        assert "полка EQL" in V7.marks_text(V7.get_marks(journal, pid))
+
+
+def test_info_line_and_night_skip_label():
+    from ai_trader_v2.diagnostics import classify_and_humanize_reason
+
+    cfg, j = _cfg(), _J()
+    V7.set_part(j, "steps", False)
+    line = V7.info_line(cfg, j)
+    assert "Вариант 7" in line and "21–24 UTC" in line and "⛔ ступени" in line
+    cat, det = classify_and_humanize_reason("V7_NIGHT_21_24", ev=None, side="SHORT", cfg_filters={})
+    assert "21-24" in cat
+
+
+def test_v7_trade_what_if_in_skipped_report():
+    import tempfile
+    from pathlib import Path
+
+    from ai_trader_v2.skipped_journal import SkippedJournal
+
+    cfg = {"dca": {"sl_pct": 4.0, "tp_pct": 4.0, "be_trigger_pct": 1.0, "be_lock_pct": 0.3,
+                   "trail_trigger_pct": 3.0, "trail_distance_pct": 0.8, "default_slot_entry_mode": "100"}}
+    with tempfile.TemporaryDirectory() as tmp:
+        sj = SkippedJournal(Path(tmp) / "s.db", cfg)
+        t0 = 1_798_761_600_000
+        pos = {"id": 7, "symbol": "SOLUSDT", "side": "SHORT", "key_name": "T3_RSI7_OVERSOLD",
+               "entry_price": 100.0, "entry_bar_ts": t0, "in_storm": 0}
+        now = t0 + 20 * M15
+        sj.record_v7_trade(pos, "TP", 97.0, ["tp3"], now_ms=now)  # real: TP 3% hit
+        # afterwards price goes on to -4.2% -> old rules: TP 4%
+        closes = [99.5, 98.8, 98.0, 97.0, 96.5, 95.8] + [96.0] * 10
+        df = pd.DataFrame({"timestamp": t0 + np.arange(1, 17) * M15, "high": [c + 0.2 for c in closes],
+                           "low": [c - 0.2 for c in closes], "close": closes})
+        assert sj.resolve_pending(lambda s, n: df, now_ms=now) >= 1
+        r = sj.v7_rows(48, now_ms=now)[0]
+        assert r["alt_outcome"] == "TP" and abs(float(r["alt_pct"]) - 4.0) < 1e-6 and abs(float(r["real_pct"]) - 3.0) < 1e-6
+        txt = sj.format_report(hours=48, now_ms=now)
+        assert "Вариант 7 сработал" in txt and "без В7" in txt and "тейк 3%" in txt
+
+
+def test_skipped_replay_uses_step_locks():
+    from ai_trader_v2.skipped_journal import ExitParams, simulate_exit
+
+    p = ExitParams(0.04, 0.04, 0.01, 0.003, 0.03, 0.008, 1.0, 0.015)
+    hi = [100.2, 98.0, 99.8]
+    lo = [99.0, 97.6, 97.9]
+    cl = [99.0, 97.8, 99.5]
+    out_old = simulate_exit("SHORT", 100.0, hi, lo, cl, p)
+    out_v7 = simulate_exit("SHORT", 100.0, hi, lo, cl, p, ((0.022, 0.007),))
+    assert out_old[0] == "BE" and abs(out_old[1] - 0.3) < 1e-6
+    assert out_v7[0] == "BE" and abs(out_v7[1] - 0.7) < 1e-6

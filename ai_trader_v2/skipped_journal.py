@@ -75,6 +75,7 @@ def simulate_exit(
     lows: Sequence[float],
     closes: Sequence[float],
     p: ExitParams,
+    steps: Sequence[Tuple[float, float]] = (),
 ) -> Tuple[str, float, int]:
     """Play a trade forward on the candles AFTER the signal bar.
 
@@ -117,6 +118,11 @@ def simulate_exit(
             be_on = True
             new = A * (1.0 + d * p.be_lock_pct)
             stop = max(stop, new) if d > 0 else min(stop, new)
+        if be_on:
+            for trg, lck in steps:
+                if fav >= trg:
+                    new = A * (1.0 + d * lck)
+                    stop = max(stop, new) if d > 0 else min(stop, new)
         if (not trail_on) and p.trail_trigger_pct > 0 and fav >= p.trail_trigger_pct:
             trail_on = True
         if trail_on and p.trail_distance_pct > 0:
@@ -151,6 +157,22 @@ CREATE TABLE IF NOT EXISTS skipped_signals (
 );
 CREATE INDEX IF NOT EXISTS idx_skipped_bar ON skipped_signals(bar_ts);
 CREATE INDEX IF NOT EXISTS idx_skipped_open ON skipped_signals(resolved, symbol);
+CREATE TABLE IF NOT EXISTS v7_trades (
+    pos_id INTEGER PRIMARY KEY,
+    entry_bar_ts INTEGER NOT NULL,
+    closed_ms INTEGER,
+    symbol TEXT NOT NULL,
+    side TEXT NOT NULL,
+    key TEXT,
+    entry REAL,
+    in_storm INTEGER DEFAULT 0,
+    marks TEXT,
+    reason TEXT,
+    real_pct REAL,
+    alt_outcome TEXT,
+    alt_pct REAL,
+    resolved INTEGER DEFAULT 0
+);
 """
 
 _OUTCOME_ICON = {"TP": "✅", "Trail": "✅", "BE": "➖", "SL": "❌", "TIMEOUT": "⌛", "open": "⏳"}
@@ -174,6 +196,8 @@ class SkippedJournal:
         self.keep_days = float(sj.get("keep_days", 90.0))
         self.cfg = cfg or {}
         self.entry_mode_fn = entry_mode_fn
+        # variant 7 parts that change the "what if entered" replay: () -> (tp multiplier fn(key), step locks)
+        self.v7_exit_fn: Optional[Callable[[str], Tuple[float, Sequence[Tuple[float, float]]]]] = None
         self._lock = threading.Lock()
         self._busy = threading.Event()
         self._last_prune_ms = 0
@@ -338,8 +362,17 @@ class SkippedJournal:
                     params = exit_params_from_cfg(
                         self.cfg, in_storm=bool(r["in_storm"]), entry_mode=str(r["entry_mode"] or "100")
                     )
+                    steps: Sequence[Tuple[float, float]] = ()
+                    if self.v7_exit_fn is not None:
+                        try:
+                            tpm, steps = self.v7_exit_fn(str(r["key"] or ""))
+                            if tpm != 1.0:
+                                from dataclasses import replace
+                                params = replace(params, tp_pct=params.tp_pct * float(tpm))
+                        except Exception:
+                            steps = ()
                     outcome, pnl, bars = simulate_exit(
-                        str(r["side"]), float(r["price"]), hi[after], lo[after], cl[after], params
+                        str(r["side"]), float(r["price"]), hi[after], lo[after], cl[after], params, steps
                     )
                     age_h = (now_ms - int(r["bar_ts"])) / 3_600_000.0
                     resolved = 1 if outcome in FINAL_OUTCOMES else 0
@@ -351,10 +384,72 @@ class SkippedJournal:
                             (outcome, round(float(pnl), 3), int(bars), resolved, now_ms, int(r["id"])),
                         )
                     done += 1
+            done += self._resolve_v7(fetch_15m, now_ms)
             self._prune(now_ms)
         except Exception as exc:
             logger.warning("SkippedJournal.resolve_pending failed: %s", exc)
         return done
+
+    # ------------------------------------------------------------------
+    # Variant 7: trades it touched -> how the same entry would have ended under the old rules
+    # ------------------------------------------------------------------
+    def record_v7_trade(self, pos: Dict[str, Any], reason: str, exit_px: float, marks: Sequence[str],
+                        now_ms: Optional[int] = None) -> None:
+        if not self.enabled:
+            return
+        try:
+            d = 1.0 if str(pos["side"]) == "LONG" else -1.0
+            ep = float(pos["entry_price"])
+            real = d * (float(exit_px) - ep) / ep * 100.0 if ep > 0 else 0.0
+            with self._lock, self._connect() as con:
+                con.execute(
+                    "INSERT OR REPLACE INTO v7_trades (pos_id,entry_bar_ts,closed_ms,symbol,side,key,entry,in_storm,marks,reason,real_pct,resolved) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,0)",
+                    (int(pos["id"]), int(pos.get("entry_bar_ts") or 0), int(now_ms or time.time() * 1000),
+                     str(pos["symbol"]), str(pos["side"]), str(pos.get("key_name") or ""), ep,
+                     1 if pos.get("in_storm") else 0, ",".join(marks), str(reason), round(real, 3)),
+                )
+        except Exception as exc:
+            logger.warning("SkippedJournal.record_v7_trade failed: %s", exc)
+
+    def _resolve_v7(self, fetch_15m: Callable[[str, int], pd.DataFrame], now_ms: int) -> int:
+        with self._lock, self._connect() as con:
+            rows = con.execute("SELECT * FROM v7_trades WHERE resolved=0").fetchall()
+        done = 0
+        for r in rows:
+            try:
+                start = int(r["entry_bar_ts"])
+                limit = int(min(1000, max(30, (now_ms - start) // M15_MS + 10)))
+                df = fetch_15m(str(r["symbol"]), limit)
+                if df is None or len(df) == 0:
+                    continue
+                df = df.drop_duplicates("timestamp").sort_values("timestamp")
+                df = df[(df["timestamp"].astype("int64") + M15_MS <= now_ms) & (df["timestamp"].astype("int64") > start)]
+                if len(df) == 0:
+                    continue
+                params = exit_params_from_cfg(self.cfg, in_storm=bool(r["in_storm"]), entry_mode="100")
+                outcome, pnl, _bars = simulate_exit(
+                    str(r["side"]), float(r["entry"]), df["high"].to_numpy(float), df["low"].to_numpy(float),
+                    df["close"].to_numpy(float), params,
+                )
+                resolved = 1 if outcome in FINAL_OUTCOMES else 0
+                if outcome == "open" and (now_ms - start) / 3_600_000.0 >= self.max_age_hours:
+                    outcome, resolved = "TIMEOUT", 1
+                with self._lock, self._connect() as con:
+                    con.execute("UPDATE v7_trades SET alt_outcome=?, alt_pct=?, resolved=? WHERE pos_id=?",
+                                (outcome, round(float(pnl), 3), resolved, int(r["pos_id"])))
+                done += 1
+            except Exception as exc:
+                logger.warning("V7 what-if replay failed for %s: %s", r["symbol"], exc)
+        return done
+
+    def v7_rows(self, hours: float = 24.0, now_ms: Optional[int] = None) -> List[sqlite3.Row]:
+        if not self.enabled:
+            return []
+        now_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+        with self._lock, self._connect() as con:
+            return con.execute("SELECT * FROM v7_trades WHERE closed_ms >= ? ORDER BY closed_ms DESC",
+                               (now_ms - int(hours * 3_600_000),)).fetchall()
 
     def resolve_async(self, fetch_15m: Callable[[str, int], pd.DataFrame]) -> None:
         """Run resolve_pending in a daemon thread (at most one at a time) so the scan loop never waits."""
@@ -377,6 +472,7 @@ class SkippedJournal:
         cutoff = now_ms - int(self.keep_days * 86_400_000)
         with self._lock, self._connect() as con:
             con.execute("DELETE FROM skipped_signals WHERE bar_ts < ?", (cutoff,))
+            con.execute("DELETE FROM v7_trades WHERE closed_ms < ?", (cutoff,))
 
     # ------------------------------------------------------------------
     def fetch_rows(self, hours: float = 24.0, now_ms: Optional[int] = None) -> List[sqlite3.Row]:
@@ -400,8 +496,9 @@ class SkippedJournal:
         except Exception:
             tz = timezone.utc
         rows = self.fetch_rows(hours, now_ms)
+        v7_txt = self._format_v7(hours, now_ms, tz)
         if not rows:
-            return f"🗂 <b>Отсечённые сигналы за {hours:g}ч</b>\nПока записей нет."
+            return (f"🗂 <b>Отсечённые сигналы за {hours:g}ч</b>\nПока записей нет." + v7_txt)[:4000]
         by_cat: Dict[str, List[sqlite3.Row]] = {}
         for r in rows:
             by_cat.setdefault(str(r["category"] or "Прочее"), []).append(r)
@@ -427,5 +524,33 @@ class SkippedJournal:
                 f"{_esc(r['category'])} → {res}"
             )
         lines.append("")
-        lines.append("<i>Результат = как закончился бы вход по цене, без комиссий, приблизительно (выходы по настройкам DCA).</i>")
-        return "\n".join(lines)[:4000]
+        lines.append("<i>Результат = как закончился бы вход по цене, без комиссий, приблизительно (выходы по правилам бота сейчас, вкл. тейк 3% и ступени варианта 7).</i>")
+        return ("\n".join(lines) + v7_txt)[:4000]
+
+    def _format_v7(self, hours: float, now_ms: Optional[int], tz: Any) -> str:
+        from datetime import datetime, timezone
+        try:
+            rows = self.v7_rows(hours, now_ms)
+        except Exception:
+            return ""
+        if not rows:
+            return ""
+        out = ["", f"🧩 <b>Вариант 7 сработал за {hours:g}ч:</b> {len(rows)} сделок"]
+        fin = [r for r in rows if r["alt_pct"] is not None]
+        if fin:
+            real = sum(float(r["real_pct"]) for r in fin)
+            alt = sum(float(r["alt_pct"]) for r in fin)
+            out.append(f"Сумма хода цены: с вариантом 7 <b>{real:+.2f}%</b>, без него было бы <b>{alt:+.2f}%</b> ({len(fin)} посчитано)")
+        names = {"tp3": "тейк 3%", "eql": "полка EQL", "btc": "BTC разворот", "step": "ступень"}
+        for r in rows[:8]:
+            t = datetime.fromtimestamp(int(r["closed_ms"]) / 1000.0, tz=timezone.utc).astimezone(tz)
+            sd = "L" if r["side"] == "LONG" else "S"
+            mk = ", ".join(names.get(m, m) for m in str(r["marks"] or "").split(",") if m)
+            oc = str(r["alt_outcome"] or "")
+            alt = f"{_OUTCOME_ICON.get(oc, '…')} {oc} {float(r['alt_pct']):+.2f}%" if r["alt_pct"] is not None else "… считается"
+            out.append(
+                f"<code>{t:%d.%m %H:%M} {str(r['symbol']).replace('USDT', '')} {sd}</code> [{_esc(mk)}] "
+                f"вышли {_esc(r['reason'])} {float(r['real_pct']):+.2f}% | без В7: {alt}"
+            )
+        out.append("<i>«Без В7» = та же сделка по старым правилам (тейк 4%, BE +0.30%, без полки и ступеней), без комиссий.</i>")
+        return "\n".join(out)
