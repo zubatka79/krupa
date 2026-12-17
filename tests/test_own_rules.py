@@ -164,3 +164,16 @@ def test_q4_only_with_btc15_direction():
                                              close_price=100.0, final_signal="SHORT", raw_signal="SHORT", btc_15m_aligned=al)
         assert ex.open_signal(mk("SOLUSDT", False)) is None and ex.last_skip_reason == "Q4_B15_CONTRA"
         assert ex.open_signal(mk("SOLUSDT", True)) is not None, ex.last_skip_reason
+
+
+def test_own_entries_do_not_use_bot_antisalvo_budget():
+    with tempfile.TemporaryDirectory() as tmp:
+        ex, journal, mock = _ex(tmp)
+        st = ex.own.by_key("OWN_AVAX_S")
+        bt = int(time.time() * 1000) - M15
+        assert ex.open_signal(_ev(st, bt), own=st) is not None
+        assert ex._bar_entry_counts.get((bt, "SHORT"), 0) == 0
+
+
+def test_k1_switched_off_in_live_config():
+    assert "K1_EMA_TREND_PB" in _load_cfg()["filters"]["disabled_keys"]

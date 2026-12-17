@@ -890,6 +890,9 @@ class VikaRunner:
                 if hit is None:
                     continue
                 _bar_ts, px = hit
+                if int(_bar_ts) + st.tf_min * 60_000 != int(bar_close_ms):
+                    logger.info("OWN %s: last closed %sm bar is not the one that just closed (exchange delay) - skip", st.symbol, st.tf_min)
+                    continue
                 ev = SimpleNamespace(symbol=st.symbol, key=st.key, bar_ts=int(bar_close_ms) - M15_MS, close_price=px,
                                      final_signal=st.side, raw_signal=st.side, tier=1, rvol=0.0, retail_ls_z=0.0, funding_bps=0.0)
                 pid = self.executor.open_signal(ev, own=st)

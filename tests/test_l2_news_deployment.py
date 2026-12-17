@@ -172,7 +172,8 @@ def test_1_configs_and_macro_calendar() -> None:
         assert c["daily_loss_limit_pct"] == 8.0  # 2026-12-11: tried 3%, back to 8% (bot must breathe)
         assert c["macro_timezone"] == "Europe/Warsaw"
         assert c["q4_idle_fill"]["short_enabled"] is True
-        assert c["filters"]["disabled_keys"] == ["K3_MACD_STOCH", "T13_MACD_HIST_TURN"]
+        assert [k for k in c["filters"]["disabled_keys"] if k != "K1_EMA_TREND_PB"] == ["K3_MACD_STOCH", "T13_MACD_HIST_TURN"]
+        assert c is not cfg_main or "K1_EMA_TREND_PB" in c["filters"]["disabled_keys"]  # 2026-12-17: K1 (SOL/WLD shorts) off
         assert c["filters"]["min_adx15"] == 18.0
         assert c["filters"]["min_rvol_long"] == 1.1
         assert c["dca"]["default_slot_entry_mode"] == "100"

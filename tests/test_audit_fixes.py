@@ -753,7 +753,8 @@ class TestAuditFixes(unittest.TestCase):
             cfg_tmp = dict(cfg)
             cfg_tmp["db_path"] = str(Path(tmp) / "scan.db")
             cfg_tmp["cache_dir"] = str(Path(tmp) / "cache")
-            cfg_tmp["filters"] = dict(cfg["filters"], retail_ls_enabled=False)
+            cfg_tmp["filters"] = dict(cfg["filters"], retail_ls_enabled=False,
+                                      disabled_keys=[k for k in cfg["filters"]["disabled_keys"] if k != "K1_EMA_TREND_PB"])  # test uses a K1 trigger
             with patch("ai_trader_v2.run_ai_trader.fetch_recent_klines", side_effect=_fake_fetch):
                 runner = VikaRunner(cfg_tmp, dry_run_override=True)
                 try:
@@ -792,6 +793,7 @@ class TestAuditFixes(unittest.TestCase):
         df4h = pd.DataFrame(rows4, columns=cols)
         fcfg = dict(
             cfg["filters"],
+            disabled_keys=[k for k in cfg["filters"]["disabled_keys"] if k != "K1_EMA_TREND_PB"],
             retail_ls_enabled=False,
             allowed_directions="only_short",
             div_4h_strong=False,
