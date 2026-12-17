@@ -159,6 +159,8 @@ class VikaExecutor:
         q4_cfg = cfg.get("q4_idle_fill") or {}
         self.q4_idle_enabled = bool(q4_cfg.get("enabled", False))
         self.q4_long_enabled = bool(q4_cfg.get("long_enabled", True))
+        # Q4 only when BTC 15m points the same way as the trade (no Q4 against the local BTC impulse)
+        self.q4_btc15_aligned_only = bool(q4_cfg.get("btc15_aligned_only", False))
         self.q4_short_enabled = bool(q4_cfg.get("short_enabled", True))
         self.q4_max_open_for_entry = int(q4_cfg.get("max_open_for_entry", 2))
 
@@ -1204,6 +1206,10 @@ class VikaExecutor:
             ev_b15 = getattr(ev, "btc_15m_aligned", None)
             if ev_b15 is None and regime is not None and getattr(regime, "btc_15m_up", None) is not None:
                 ev_b15 = bool(regime.btc_15m_up) if side == "LONG" else (not bool(regime.btc_15m_up))
+            if is_q4_tier2 and self.q4_btc15_aligned_only and ev_b15 is False:
+                self.last_skip_reason = "Q4_B15_CONTRA"
+                logger.info("Skip %s %s [Q4]: BTC 15m points against the trade", sym, side)
+                return None
             c_mult = self.btc15_contra_mult if (self.btc15_adaptive_enabled and ev_b15 is False) else 1.0
             taper_m = float(self.same_dir_taper[min(same_dir_cnt, len(self.same_dir_taper) - 1)])
             eff_cap = self.storm_max_margin_usd if in_storm else self.max_margin_usd
@@ -2112,6 +2118,11 @@ class VikaExecutor:
             is_hard_sl = False
         else:
             reason, is_hard_sl = self._exit_reason_for(pos, pnl_usd, exit_px)
+        if reason == "BE" and pnl_usd < 0 and "eql" in V7.get_marks(self.journal, pos_id):
+            ep_ = float(pos["entry_price"])
+            mv_ = ((exit_px - ep_) / ep_) if side == "LONG" else ((ep_ - exit_px) / ep_)
+            if mv_ < -0.01:
+                reason = "EQL_SL"  # stop at -2% (equal-lows shelf); like the backtest it does not pause the bot
         own_pos = OWN.is_own_key(pos.get("key_name"))
         if own_pos and reason != "SYNC_MISSING":
             # own-rules coins: their stops never pause the bot (no AC pause, SL-cooldown or probation)
@@ -2160,10 +2171,10 @@ class VikaExecutor:
 
         reason_ru = {"TP": "тейк", "HARD_SL": "стоп", "SL": "стоп", "BE": "безубыток", "TRAIL": "трейл",
                      "SYNC_MISSING": "не найдена на бирже", "OWN_SL": "стоп, свои правила",
-                     "OWN_TIME": "по времени, свои правила"}.get(str(reason), str(reason))
+                     "OWN_TIME": "по времени, свои правила", "EQL_SL": "стоп по полке −2%"}.get(str(reason), str(reason))
         if own_pos and reason in ("TP", "BE"):
             reason_ru += ", свои правила"
-        icon = "❌" if (is_hard_sl or reason == "OWN_SL") else ("⚠️" if reason == "SYNC_MISSING" else ("🛡" if reason in ("BE", "TRAIL") else "✅"))
+        icon = "❌" if (is_hard_sl or reason in ("OWN_SL", "EQL_SL")) else ("⚠️" if reason == "SYNC_MISSING" else ("🛡" if reason in ("BE", "TRAIL") else "✅"))
         badge = "🟢 LONG" if side == "LONG" else "🔴 SHORT"
         msg = (
             f"{icon} <b>ВЫХОД | {sym.replace('USDT', '')} {badge}</b> ({reason_ru})\n"
@@ -2293,6 +2304,9 @@ class VikaExecutor:
         """Stop price for BE when an equal-lows/highs shelf lies between price and TP; None -> normal +0.30% lock."""
         if not V7.part_on(self.v7, self.journal, "eql") or self.kline_fetcher is None:
             return None
+        fl = self.v7_btc_flags
+        if fl is not None and int(fl[0]) == int(closed_bar_ts) and (bool(fl[2]) if is_l else bool(fl[1])):
+            return None  # BTC already turned against the trade on this bar -> plain +0.30% lock (same final stop as the backtest)
         try:
             df15 = self.kline_fetcher(sym, self.v7.eql_fetch_bars)
             side = "LONG" if is_l else "SHORT"
@@ -2346,9 +2360,11 @@ class VikaExecutor:
             except Exception as exc:
                 logger.error("V7: failed moving SL to %s for %s: %s", new_sl, sym, exc)
                 return pos, False
-        self.journal.update_position_trailing(pos["id"], best_price=float(pos.get("best_price") or ep), new_sl=new_sl)
+        nb = max(best, float(closed_price)) if is_l else min(best, float(closed_price))
+        self.journal.update_position_trailing(pos["id"], best_price=nb, new_sl=new_sl)
         pos = dict(pos)
         pos["sl_price"] = new_sl
+        pos["best_price"] = nb
         lock_pct = ((new_sl / ep - 1.0) if is_l else (1.0 - new_sl / ep)) * 100.0
         is_btc = btc_against and abs(new_sl - float(pos["be_lock_price"])) < tick * 0.5
         why = "BTC развернулся против сделки" if is_btc else "ступень"
