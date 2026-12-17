@@ -141,7 +141,8 @@ class VikaExecutor:
         self.v7 = V7.V7Config.from_cfg(cfg.get("variant7"))
         # "Own-rules" coins (own entry / TP / SL / BE / 72h time exit; bot filters do not apply)
         self.own = OWN.OwnConfig.from_cfg(cfg.get("own_coins"))
-        # Main-bot halt: equity fell dd_halt.pct % from its peak -> no new MAIN-bot entries until reset in Telegram
+        # Main-bot halt: equity fell dd_halt.pct % from its peak -> no new MAIN-bot entries until reset in Telegram.
+        # By design it never stops the own-rules coins (they keep trading if the main bot breaks).
         _dh = cfg.get("dd_halt") or {}
         self.dd_halt_enabled = bool(_dh.get("enabled", False))
         self.dd_halt_pct = float(_dh.get("pct", 35.0))
@@ -912,8 +913,12 @@ class VikaExecutor:
 
     def reset_dd_halt(self) -> None:
         """Clear the halt and start counting the drawdown from the current equity."""
+        try:
+            eq = float(self.refresh_balance()[0])
+        except Exception:
+            eq = float(self.last_equity)
         self.journal.set_kv("dd_halt", "0")
-        self.journal.set_kv("dd_peak", f"{max(0.0, float(self.last_equity)):.2f}")
+        self.journal.set_kv("dd_peak", f"{max(0.0, eq):.2f}")
 
     def check_daily_stop(self) -> Dict[str, Any]:
         with self._lock:
