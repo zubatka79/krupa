@@ -199,6 +199,5 @@ def test_dd_halt_stops_main_bot_only_and_resets():
         assert ex.open_signal(ev_sol) is None and ex.last_skip_reason == "DD_HALT"
         st = ex.own.by_key("OWN_AVAX_S")
         assert ex.open_signal(_ev(st, int(time.time() * 1000) - M15), own=st) is not None   # own coins keep trading
-        ex.last_equity = 1290.0
-        ex.reset_dd_halt()
+        ex.reset_dd_halt()  # peak restarts from the fresh exchange balance
         assert journal.get_kv("dd_halt") == "0" and abs(float(journal.get_kv("dd_peak")) - 1290.0) < 0.01
