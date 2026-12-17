@@ -84,7 +84,7 @@
     "storm_tp_pct": 4.5
   },
   "q4_idle_fill": {
-    "enabled": true, "btc15_aligned_only": true,
+    "enabled": true, "btc15_aligned_only": false,
     "long_enabled": true,
     "short_enabled": true,
     "max_open_for_entry": 2,

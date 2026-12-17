@@ -157,7 +157,8 @@ def test_q4_only_with_btc15_direction():
     from ai_trader_v2.vika_engine import CoinEvaluation
     with tempfile.TemporaryDirectory() as tmp:
         ex, journal, mock = _ex(tmp)
-        assert ex.q4_btc15_aligned_only
+        assert not ex.q4_btc15_aligned_only  # live config: Q4 as before
+        ex.q4_btc15_aligned_only = True  # the switch itself still works
         ex.last_btc_regime = _regime(allow_l=False, allow_s=True, in_storm=False)
         mk = lambda sym, al: SimpleNamespace(symbol=sym, key="Q4_QUIET_SWING_TRAP", tier=2, bar_ts=int(time.time() * 1000) - M15,
                                              close_price=100.0, final_signal="SHORT", raw_signal="SHORT", btc_15m_aligned=al)
