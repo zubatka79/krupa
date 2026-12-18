@@ -269,6 +269,8 @@ class SkippedJournal:
                 raw = getattr(ev, "raw_signal", None)
                 if raw not in ("LONG", "SHORT"):
                     continue
+                if raw != side:
+                    continue  # signal of the other direction (e.g. LONG seen by a short-list coin): not a tradable setup, not a real skip
                 sym = str(getattr(ev, "symbol", ""))
                 if (sym, side) in opened:
                     continue

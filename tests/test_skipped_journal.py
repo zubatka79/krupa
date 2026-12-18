@@ -118,3 +118,17 @@ def test_only_working_coins_and_side_recorded(tmp_path):
     # old rows of a now-hidden coin are purged on the next scan
     sj.record_scan(**{**kw, "storm_hidden": ["AAAUSDT"]})
     assert {r["symbol"] for r in sj.fetch_rows(24, now_ms=T0 + M15_MS)} == {"ETHUSDT"}  # AAA purged, ETH now allowed
+
+
+def test_other_direction_signal_not_recorded(tmp_path):
+    sj = SkippedJournal(tmp_path / "skipped.db", CFG)
+    # short-list coin whose key produced a LONG raw signal (blocked by only_short): not a real skip
+    shorts = {
+        "AAAUSDT": _ev("AAAUSDT", "LONG", "LONG", None, "Direction Mode (only_short)"),
+        "BBBUSDT": _ev("BBBUSDT", "SHORT", "SHORT", None, "N2 Anti-Climax (ADX15=41.0>=40)"),
+    }
+    kw = dict(long_evals={}, short_evals=shorts, executor_skips={}, opened_pairs=[],
+              cfg_filters=CFG["filters"], in_storm=False, btc_move_pct=0.0,
+              disabled_keys=[], allow_long=False, allow_short=True)
+    assert sj.record_scan(**kw) == 1
+    assert {r["symbol"] for r in sj.fetch_rows(24, now_ms=T0 + M15_MS)} == {"BBBUSDT"}
