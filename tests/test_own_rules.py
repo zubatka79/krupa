@@ -15,12 +15,12 @@ from types import SimpleNamespace
 M15 = 15 * 60 * 1000
 
 
-def test_config_six_strategies_and_all_rules_parse():
+def test_config_eight_strategies_and_all_rules_parse():
     cfg = _load_cfg()
     oc = OWN.OwnConfig.from_cfg(cfg["own_coins"])
-    assert oc.enabled and len(oc.strategies) == 6 and abs(oc.margin_pct - 0.15) < 1e-9 and oc.max_hold_hours == 72
+    assert oc.enabled and len(oc.strategies) == 8 and abs(oc.margin_pct - 0.15) < 1e-9 and oc.max_hold_hours == 72
     keys = {s.key for s in oc.strategies}
-    assert keys == {"OWN_XLM_L", "OWN_AAVE_L", "OWN_AVAX_S", "OWN_ETC_S", "OWN_GALA_S", "OWN_XLM_S"}
+    assert keys == {"OWN_XLM_L", "OWN_AAVE_L", "OWN_AVAX_S", "OWN_ETC_S", "OWN_XLM_S", "OWN_SHIB1000_S", "OWN_LTC_S", "OWN_XMR_L"}
     rng = np.random.default_rng(1)
     n = 4000
     c = 100 * np.exp(np.cumsum(rng.normal(0, 0.004, n)))
@@ -28,7 +28,7 @@ def test_config_six_strategies_and_all_rules_parse():
     for st in oc.strategies:  # every trigger / filter name resolves and gives a boolean series
         sig = OWN.signal_series(st, B, c * 300)
         assert sig.dtype == bool and len(sig) == n
-    assert OWN.is_own_key("OWN_GALA_S") and not OWN.is_own_key("K8_SUPERTREND_BO")
+    assert OWN.is_own_key("OWN_LTC_S") and not OWN.is_own_key("K8_SUPERTREND_BO")
 
 
 def _ex(tmp):
@@ -134,11 +134,11 @@ def test_switches_and_texts():
     with tempfile.TemporaryDirectory() as tmp:
         ex, journal, mock = _ex(tmp)
         oc = ex.own
-        assert OWN.enabled(oc, journal) and "Свои монеты (6): ВКЛ" in OWN.status_rows(oc, journal)[0][0]["text"]
-        journal.set_kv("own_OWN_GALA_S", "0")
-        st = oc.by_key("OWN_GALA_S")
+        assert OWN.enabled(oc, journal) and "Свои монеты (8): ВКЛ" in OWN.status_rows(oc, journal)[0][0]["text"]
+        journal.set_kv("own_OWN_LTC_S", "0")
+        st = oc.by_key("OWN_LTC_S")
         assert not OWN.enabled(oc, journal, st) and OWN.enabled(oc, journal, oc.by_key("OWN_ETC_S"))
-        assert "⛔ GALA шорт 1ч" in OWN.info_line(oc, journal)
+        assert "⛔ LTC шорт 15м" in OWN.info_line(oc, journal)
         journal.set_kv("own_all", "0")
         assert not OWN.enabled(oc, journal, oc.by_key("OWN_ETC_S"))
 
