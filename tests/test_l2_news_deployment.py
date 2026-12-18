@@ -15,6 +15,7 @@ Verifies:
 from __future__ import annotations
 
 import json
+from tests._mech import mech as _mech
 import re
 import sys
 import tempfile
@@ -172,7 +173,8 @@ def test_1_configs_and_macro_calendar() -> None:
         assert c["daily_loss_limit_pct"] == 8.0  # 2026-12-11: tried 3%, back to 8% (bot must breathe)
         assert c["macro_timezone"] == "Europe/Warsaw"
         assert c["q4_idle_fill"]["short_enabled"] is True
-        assert [k for k in c["filters"]["disabled_keys"] if k != "K1_EMA_TREND_PB"] == ["K3_MACD_STOCH", "T13_MACD_HIST_TURN"]
+        assert [k for k in c["filters"]["disabled_keys"] if k not in ("K1_EMA_TREND_PB", "Q4_QUIET_SWING_TRAP")] == ["K3_MACD_STOCH", "T13_MACD_HIST_TURN"]
+        assert c is not cfg_main or "Q4_QUIET_SWING_TRAP" in c["filters"]["disabled_keys"]  # 2026-12-18 honest variant: Q4 off
         assert c is not cfg_main or "K1_EMA_TREND_PB" in c["filters"]["disabled_keys"]  # 2026-12-17: K1 (SOL/WLD shorts) off
         assert c["filters"]["min_adx15"] == 18.0
         assert c["filters"]["min_rvol_long"] == 1.1
@@ -195,16 +197,18 @@ def test_1_configs_and_macro_calendar() -> None:
     assert cfg_main["storm_blocked_symbols"] == ["XRPUSDT", "ETHUSDT", "DOTUSDT", "WLDUSDT", "XLMUSDT"]
     assert cfg_main["q4_idle_fill"]["long_enabled"] is True
 
-    assert len(cfg_main["long_coins"]) == 17 and len(cfg_main["short_coins"]) == 18
+    assert len(cfg_main["long_coins"]) == 16 and len(cfg_main["short_coins"]) == 18  # 2026-12-18: BNB long off
     assert len(cfg_long["coins"]) == 19
 
     # Verify Step23 V3 (12M) 9 exact key replacements
     l_map = {c["symbol"]: c["key"] for c in cfg_main["long_coins"]}
     s_map = {c["symbol"]: c["key"] for c in cfg_main["short_coins"]}
-    assert l_map["TRXUSDT"] == "T10_2RED_ENGULF"
-    assert l_map["LTCUSDT"] == "N2_BB_SQZ_REJECT_L" and l_map["PENGUUSDT"] == "N2_BB_SQZ_REJECT_L"
+    # 2026-12-18 honest variant (checked on Bybit and Binance candles): TRX T11, LTC T4, PEPE long T14, SUI/WLD short S3
+    assert l_map["TRXUSDT"] == "T11_HL_PIVOT_BREAK" and l_map["1000PEPEUSDT"] == "T14_DONCHIAN_BO"
+    assert l_map["LTCUSDT"] == "T4_STOCH_CROSS_LOW" and l_map["PENGUUSDT"] == "N2_BB_SQZ_REJECT_L"
+    assert s_map["SUIUSDT"] == "S3_RSI7_OVERBOUGHT" and s_map["WLDUSDT"] == "S3_RSI7_OVERBOUGHT"
     assert s_map["HBARUSDT"] == "N2_BB_SQZ_REJECT_S"
-    for sym in ("XRPUSDT", "SUIUSDT", "APTUSDT", "OPUSDT"):
+    for sym in ("XRPUSDT", "APTUSDT", "OPUSDT"):
         assert s_map[sym] == "N1_EMA20_RECLAIM_S", f"{sym} expected N1_EMA20_RECLAIM_S"
     assert s_map["AAVEUSDT"] == "K8_SUPERTREND_BO"  # 2026-12-11: N1 -> K8 (backtest: AAVE +$11.0k/yr vs -$1.0k)
     # 2026-12-11 variant B: ETH N1->K8, 1000PEPE K6->K8, DOT K1->N2, OP K3(disabled)->N1
@@ -277,7 +281,7 @@ def test_2_strict_closed_1d_causality() -> None:
 
 
 def test_3_executor_dca_be_hard_sl_antisalvo_and_telegram() -> None:
-    cfg = json.loads((ROOT / "ai_trader_v2" / "config_ai_trader.json").read_text(encoding="utf-8"))
+    cfg = _mech(json.loads((ROOT / "ai_trader_v2" / "config_ai_trader.json").read_text(encoding="utf-8")))
     cfg["mode"] = "demo"
     cfg["dry_run"] = False
     cfg["entry_confirm_grace_ms"] = 0
@@ -462,7 +466,7 @@ def test_4_secret_hygiene() -> None:
 
 
 def test_5_m2_slot12_migration_and_storm_sizing() -> None:
-    cfg = json.loads((ROOT / "ai_trader_v2" / "config_ai_trader.json").read_text(encoding="utf-8"))
+    cfg = _mech(json.loads((ROOT / "ai_trader_v2" / "config_ai_trader.json").read_text(encoding="utf-8")))
     cfg["mode"] = "demo"
     cfg["dry_run"] = False
 

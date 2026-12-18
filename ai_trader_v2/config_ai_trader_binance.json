@@ -29,21 +29,13 @@
   "btc_chase_filter": {"enabled": true, "bars": 4, "max_move_pct": 0.7},
   "btc_oversold_long": {"enabled": true, "period": 14, "k_max": 26.05},
   "mode_alerts": {"enabled": true, "r3": true},
-  "own_coins": {"enabled": true, "margin_pct": 10.0, "max_hold_hours": 72, "strategies": [
+  "own_coins": {"enabled": true, "margin_pct": 15.0, "max_hold_hours": 72, "strategies": [
     {"symbol": "XLMUSDT", "side": "LONG", "tf_min": 15, "trig": "dz4.0", "filt": "below800", "sl_pct": 6.0, "tp_pct": 1.5, "be_pct": [1.0, 0.3]},
     {"symbol": "AAVEUSDT", "side": "LONG", "tf_min": 60, "trig": "bb_ext2.5&pump16_0.03", "filt": "below800", "sl_pct": 6.0, "tp_pct": 1.5, "be_pct": [0, 0]},
     {"symbol": "AVAXUSDT", "side": "SHORT", "tf_min": 60, "trig": "stoch_x80&sfp48", "filt": "below800+vz_min0.6", "sl_pct": 6.0, "tp_pct": 2.0, "be_pct": [1.0, 0.3]},
     {"symbol": "ETCUSDT", "side": "SHORT", "tf_min": 60, "trig": "run4", "filt": "trend_against+vol_lo", "sl_pct": 6.0, "tp_pct": 1.0, "be_pct": [0, 0]},
     {"symbol": "XLMUSDT", "side": "SHORT", "tf_min": 60, "trig": "bo20&vspike5.0", "filt": "trend_with", "sl_pct": 6.0, "tp_pct": 1.0, "be_pct": [0, 0]},
-    {"symbol": "1000SHIBUSDT", "side": "SHORT", "tf_min": 15, "trig": "rsi7_x80", "filt": "below800+vol_hi", "sl_pct": 6.0, "tp_pct": 0.6, "be_pct": [0, 0], "tag": "15"},
-    {"symbol": "1000SHIBUSDT", "side": "SHORT", "tf_min": 60, "trig": "rsi7_x80&kelt_back2.0", "filt": "vol_hi", "sl_pct": 4.0, "tp_pct": 1.0, "be_pct": [0, 0]},
-    {"symbol": "AAVEUSDT", "side": "LONG", "tf_min": 15, "trig": "rsi7_ext70_c&rsi14_x65", "filt": "trend_against", "sl_pct": 6.0, "tp_pct": 3.0, "be_pct": [1.0, 0.3], "tag": "15"},
-    {"symbol": "AVAXUSDT", "side": "LONG", "tf_min": 60, "trig": "wr_x10&kelt_back2.0", "filt": "trend_with", "sl_pct": 5.0, "tp_pct": 0.8, "be_pct": [0, 0]},
-    {"symbol": "AXSUSDT", "side": "SHORT", "tf_min": 60, "trig": "engulf", "filt": "trend_against+vol_lo", "sl_pct": 6.0, "tp_pct": 1.0, "be_pct": [0.6, 0.15]},
-    {"symbol": "DOTUSDT", "side": "SHORT", "tf_min": 15, "trig": "bb_ext2.0&cci_x200", "filt": "vol_lo", "sl_pct": 6.0, "tp_pct": 2.0, "be_pct": [1.0, 0.3]},
-    {"symbol": "EGLDUSDT", "side": "SHORT", "tf_min": 15, "trig": "bb_ext2.0&pump96_0.12", "filt": "btc_calm", "sl_pct": 6.0, "tp_pct": 2.0, "be_pct": [1.0, 0.3]},
-    {"symbol": "LTCUSDT", "side": "SHORT", "tf_min": 15, "trig": "kelt_back2.0", "filt": "trend_against+btc_with", "sl_pct": 5.0, "tp_pct": 0.6, "be_pct": [0, 0]},
-    {"symbol": "XMRUSDT", "side": "LONG", "tf_min": 15, "trig": "run6", "filt": "below800+vol_hi+atrm_max1.35", "sl_pct": 6.0, "tp_pct": 0.8, "be_pct": [0.6, 0.15]}
+    {"symbol": "LTCUSDT", "side": "SHORT", "tf_min": 15, "trig": "kelt_back2.0", "filt": "trend_against+btc_with", "sl_pct": 5.0, "tp_pct": 0.6, "be_pct": [0, 0]}
   ]},
   "variant7": {
     "enabled": true,

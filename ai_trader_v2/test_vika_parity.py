@@ -13,6 +13,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import sys as _sys
+_sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
+from tests._mech import mech as _mech
 import sys
 import tempfile
 import time
@@ -50,6 +53,7 @@ def test_parity_with_research() -> None:
 
     with open(ROOT / "ai_trader_v2" / "config_ai_trader.json", "r", encoding="utf-8") as f:
         cfg = json.load(f)
+        cfg = _mech(cfg)
     filters_cfg = dict(cfg["filters"])
     filters_cfg["allowed_directions"] = "long_short"
     filters_cfg["k7_require_candle_dir"] = False
@@ -114,6 +118,7 @@ def test_parity_with_research() -> None:
 def test_journal_executor_and_telegram() -> None:
     with open(ROOT / "ai_trader_v2" / "config_ai_trader.json", "r", encoding="utf-8") as f:
         cfg = json.load(f)
+        cfg = _mech(cfg)
     cfg["mode"] = "paper"
     cfg["dry_run"] = True
     cfg["allowed_directions"] = "long_short"
@@ -205,6 +210,7 @@ def test_startup_stale_entry_order_cleanup_preserves_dca_and_tpsl() -> None:
     """Startup guard cancels >45m untracked opening Limit, preserves <45m Limit, active DCA & all TP/SL."""
     with open(ROOT / "ai_trader_v2" / "config_ai_trader.json", "r", encoding="utf-8") as f:
         cfg = json.load(f)
+        cfg = _mech(cfg)
     cfg["mode"] = "demo"
     cfg["dry_run"] = False
 
@@ -269,6 +275,7 @@ def test_market_entry_dca_and_limit_maker_tp() -> None:
     """Verify Market IOC entry (positionIdx=0) + atomic Market SL + Limit Maker TP + tagged Leg-2 DCA Limit."""
     with open(ROOT / "ai_trader_v2" / "config_ai_trader.json", "r", encoding="utf-8") as f:
         cfg = json.load(f)
+        cfg = _mech(cfg)
     assert cfg["entry_order_type"] == "Market"
     assert cfg["tp_order_type"] == "Limit"
     cfg["mode"] = "demo"
@@ -393,6 +400,7 @@ def test_only_short_override_and_fmt_num() -> None:
     """Verify allowed_directions=only_short blocks LONG, allows SHORT, and fmt_num handles micro/large values."""
     with open(ROOT / "ai_trader_v2" / "config_ai_trader.json", "r", encoding="utf-8") as f:
         cfg = json.load(f)
+        cfg = _mech(cfg)
     assert cfg["mode"] == "mainnet"
     assert cfg["dca"]["default_slot_entry_mode"] == "100"
     assert cfg["filters"]["min_adx15"] == 18.0 and cfg["filters"]["min_rvol_long"] == 1.1
