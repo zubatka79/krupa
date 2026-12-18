@@ -280,7 +280,7 @@ def status_rows(cfg: OwnConfig, journal: Any) -> List[List[Dict[str, str]]]:
     if not cfg.enabled or not cfg.strategies:
         return []
     on = enabled(cfg, journal)
-    return [[{"text": f"🧩 Свои монеты ({len(cfg.strategies)}): {'ВКЛ' if on else 'ВЫКЛ'}", "callback_data": "own_all"},
+    return [[{"text": f"🧩 Монеты ({len(cfg.strategies)}): {'ВКЛ' if on else 'ВЫКЛ'}", "callback_data": "own_all"},
              {"text": "⚙️ По монетам", "callback_data": "own_list"}]]
 
 
