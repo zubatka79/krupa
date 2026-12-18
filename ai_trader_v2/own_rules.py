@@ -220,6 +220,11 @@ def _one_filter(name: str, F, c, s: int) -> np.ndarray:
 
 def signal_series(strat: OwnStrategy, B: Dict[str, np.ndarray], btc_c: np.ndarray, ts: Optional[np.ndarray] = None) -> np.ndarray:
     """Boolean signal for every bar of B (closed bars only)."""
+    if strat.trig.startswith("conf:"):
+        from ai_trader_v2 import own_conf
+        if ts is None:
+            ts = np.arange(len(B["close"]), dtype="int64") * strat.tf_min * 60_000
+        return own_conf.signal(strat.trig[5:], strat.filt, strat.side, B, btc_c, ts, strat.tf_min)
     if strat.trig.startswith("ag:"):
         from ai_trader_v2 import own_ag
         if ts is None:
@@ -267,7 +272,8 @@ _TF_TXT = {15: "15м", 60: "1ч", 240: "4ч"}
 
 def label(st: OwnStrategy) -> str:
     tf = st.show_tf or st.tf_min
-    return f"{st.symbol.replace('USDT', '')} {'лонг' if st.side == 'LONG' else 'шорт'} {_TF_TXT.get(tf, tf)}"
+    two = " (2 инд.)" if st.trig.startswith("conf:") else ""
+    return f"{st.symbol.replace('USDT', '')} {'лонг' if st.side == 'LONG' else 'шорт'} {_TF_TXT.get(tf, tf)}{two}"
 
 
 def status_rows(cfg: OwnConfig, journal: Any) -> List[List[Dict[str, str]]]:
