@@ -171,8 +171,9 @@ class MacroCalendarGuard:
     def _parse_file(self, fp: Path) -> Tuple[List[MacroEvent], int, int, str]:
         raw = json.loads(fp.read_text(encoding="utf-8"))
         bw = raw.get("blackout_window") or {}
-        pre_m = int(bw.get("pre_minutes", self.default_pre))
-        post_m = int(bw.get("post_minutes", self.default_post))
+        # the bot config is the floor: a calendar file with a shorter window can't shrink it
+        pre_m = max(int(bw.get("pre_minutes", self.default_pre)), self.default_pre)
+        post_m = max(int(bw.get("post_minutes", self.default_post)), self.default_post)
         parsed: List[MacroEvent] = []
         for item in raw.get("events", []):
             ev_type = str(item.get("type", "")).strip().upper()

@@ -165,9 +165,9 @@ def validate_calendar_payload(
 
     cleaned.sort(key=lambda x: x["utc"])
     bw = payload.get("blackout_window") or {}
-    pre_m = int(bw.get("pre_minutes", 60))
-    post_m = int(bw.get("post_minutes", 45))
-    if not (5 <= pre_m <= 240 and 5 <= post_m <= 240):
+    pre_m = int(bw.get("pre_minutes", 300))
+    post_m = int(bw.get("post_minutes", 60))
+    if not (5 <= pre_m <= 360 and 5 <= post_m <= 240):
         raise ValueError(f"blackout_window out of bounds: pre={pre_m}, post={post_m}")
 
     now_pl = now.astimezone(WARSAW_TZ)
@@ -219,7 +219,7 @@ def fetch_events_from_claude(
         f"Return STRICTLY a valid JSON object with NO commentary (our Python IANA ZoneInfo converts `ny_et` "
         f"to exact Europe/Warsaw CET/CEST and UTC automatically):\n"
         f'{{"source": "Claude API (Federal Reserve / BLS)", '
-        f'"blackout_window": {{"pre_minutes": 60, "post_minutes": 45}}, '
+        f'"blackout_window": {{"pre_minutes": 300, "post_minutes": 60}}, '
         f'"events": [{{"type": "NFP", "title": "US Non-Farm Payrolls (...)", "ny_et": "YYYY-MM-DDT08:30:00"}}]}}'
     )
 

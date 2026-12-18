@@ -628,37 +628,37 @@ def test_variant5_adx15_rvol_100pct_slot_and_warsaw_dst_news_filter() -> None:
         assert tg._positions_inline_keyboard() is None, "100%-slot position must not show manual Leg-2 DCA button"
 
         # 2. Polish (Europe/Warsaw) winter/summer & US/EU DST-gap calendar verification
-        # Case A (Winter CET +01:00): FOMC 2026-12-09 20:00 CET -> pause [19:00:00 CET, 20:45:00 CET)
-        assert guard.evaluate(datetime(2026, 12, 9, 18, 59, 59, tzinfo=WARSAW_TZ)).in_blackout is False
-        st_w = guard.evaluate(datetime(2026, 12, 9, 19, 0, 0, tzinfo=WARSAW_TZ))
-        assert st_w.in_blackout is True and "20:45 CET" in st_w.short_label
-        assert guard.evaluate(datetime(2026, 12, 9, 20, 44, 59, tzinfo=WARSAW_TZ)).in_blackout is True
-        assert guard.evaluate(datetime(2026, 12, 9, 20, 45, 0, tzinfo=WARSAW_TZ)).in_blackout is False
+        # Case A (Winter CET +01:00): FOMC 2026-12-09 20:00 CET -> pause [15:00:00 CET, 21:00:00 CET)
+        assert guard.evaluate(datetime(2026, 12, 9, 14, 59, 59, tzinfo=WARSAW_TZ)).in_blackout is False
+        st_w = guard.evaluate(datetime(2026, 12, 9, 15, 0, 0, tzinfo=WARSAW_TZ))
+        assert st_w.in_blackout is True and "21:00 CET" in st_w.short_label
+        assert guard.evaluate(datetime(2026, 12, 9, 20, 59, 59, tzinfo=WARSAW_TZ)).in_blackout is True
+        assert guard.evaluate(datetime(2026, 12, 9, 21, 0, 0, tzinfo=WARSAW_TZ)).in_blackout is False
 
         # Case B (March US->EU DST gap: US on EDT, Poland still on CET!): FOMC 2027-03-17 14:00 EDT == 19:00 CET!
-        assert guard.evaluate(datetime(2027, 3, 17, 17, 59, 59, tzinfo=WARSAW_TZ)).in_blackout is False
-        st_mar = guard.evaluate(datetime(2027, 3, 17, 18, 0, 0, tzinfo=WARSAW_TZ))
-        assert st_mar.in_blackout is True and "19:45 CET" in st_mar.short_label
-        assert guard.evaluate(datetime(2027, 3, 17, 19, 45, 0, tzinfo=WARSAW_TZ)).in_blackout is False
+        assert guard.evaluate(datetime(2027, 3, 17, 13, 59, 59, tzinfo=WARSAW_TZ)).in_blackout is False
+        st_mar = guard.evaluate(datetime(2027, 3, 17, 14, 0, 0, tzinfo=WARSAW_TZ))
+        assert st_mar.in_blackout is True and "20:00 CET" in st_mar.short_label
+        assert guard.evaluate(datetime(2027, 3, 17, 20, 0, 0, tzinfo=WARSAW_TZ)).in_blackout is False
 
         # Case C (Summer CEST +02:00): NFP 2027-04-02 08:30 EDT == 14:30 CEST!
-        assert guard.evaluate(datetime(2027, 4, 2, 13, 29, 59, tzinfo=WARSAW_TZ)).in_blackout is False
-        st_sum = guard.evaluate(datetime(2027, 4, 2, 13, 30, 0, tzinfo=WARSAW_TZ))
-        assert st_sum.in_blackout is True and "15:15 CEST" in st_sum.short_label
-        assert guard.evaluate(datetime(2027, 4, 2, 15, 15, 0, tzinfo=WARSAW_TZ)).in_blackout is False
+        assert guard.evaluate(datetime(2027, 4, 2, 9, 29, 59, tzinfo=WARSAW_TZ)).in_blackout is False
+        st_sum = guard.evaluate(datetime(2027, 4, 2, 9, 30, 0, tzinfo=WARSAW_TZ))
+        assert st_sum.in_blackout is True and "15:30 CEST" in st_sum.short_label
+        assert guard.evaluate(datetime(2027, 4, 2, 15, 30, 0, tzinfo=WARSAW_TZ)).in_blackout is False
 
         # Case D (November EU->US DST gap: Poland back on CET, US still on EDT!): NFP 2027-11-05 08:30 EDT == 13:30 CET!
-        assert guard.evaluate(datetime(2027, 11, 5, 12, 29, 59, tzinfo=WARSAW_TZ)).in_blackout is False
-        st_nov = guard.evaluate(datetime(2027, 11, 5, 12, 30, 0, tzinfo=WARSAW_TZ))
-        assert st_nov.in_blackout is True and "14:15 CET" in st_nov.short_label
-        assert guard.evaluate(datetime(2027, 11, 5, 14, 15, 0, tzinfo=WARSAW_TZ)).in_blackout is False
+        assert guard.evaluate(datetime(2027, 11, 5, 8, 29, 59, tzinfo=WARSAW_TZ)).in_blackout is False
+        st_nov = guard.evaluate(datetime(2027, 11, 5, 8, 30, 0, tzinfo=WARSAW_TZ))
+        assert st_nov.in_blackout is True and "14:30 CET" in st_nov.short_label
+        assert guard.evaluate(datetime(2027, 11, 5, 14, 30, 0, tzinfo=WARSAW_TZ)).in_blackout is False
 
         # Verify pause start AND return-to-work Telegram notifications in Polish time
         sent.clear()
-        ex.check_macro_calendar(notify_events=True, now_utc=datetime(2027, 4, 2, 13, 30, 0, tzinfo=WARSAW_TZ))
-        assert any("МАКРО-ПАУЗА [NFP]" in m and "14:30 CEST" in m and "15:15 CEST" in m for m in sent)
-        ex.check_macro_calendar(notify_events=True, now_utc=datetime(2027, 4, 2, 15, 15, 0, tzinfo=WARSAW_TZ))
-        assert any("МАКРО-ПАУЗА ЗАВЕРШЕНА [NFP]" in m and "15:15 CEST" in m for m in sent)
+        ex.check_macro_calendar(notify_events=True, now_utc=datetime(2027, 4, 2, 9, 30, 0, tzinfo=WARSAW_TZ))
+        assert any("МАКРО-ПАУЗА [NFP]" in m and "14:30 CEST" in m and "15:30 CEST" in m for m in sent)
+        ex.check_macro_calendar(notify_events=True, now_utc=datetime(2027, 4, 2, 15, 30, 0, tzinfo=WARSAW_TZ))
+        assert any("МАКРО-ПАУЗА ЗАВЕРШЕНА [NFP]" in m and "15:30 CEST" in m for m in sent)
 
         # Verify mismatch between warsaw and utc in JSON raises ValueError
         with pytest.raises(ValueError):

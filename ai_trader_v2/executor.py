@@ -1149,11 +1149,11 @@ class VikaExecutor:
                     logger.info("Skip %s SHORT: BTC 4H+1D regime blocks SHORT (%s)", sym, regime.mode_label)
                     return None
 
-            # Macro calendar blackout [T-60m .. T+45m) anchored to closed 15m candle close + wall clock
+            # Macro calendar blackout [T-5h .. T+1h), own coins too, anchored to closed 15m candle close + wall clock
             bar_close_utc = datetime.fromtimestamp((int(ev.bar_ts) + M15_MS) / 1000.0, tz=timezone.utc)
             eval_macro_utc = max(datetime.now(WARSAW_TZ).astimezone(timezone.utc), bar_close_utc)
             macro_st = self.check_macro_calendar(notify_events=True, now_utc=eval_macro_utc)
-            if macro_st is not None and macro_st.in_blackout and not is_own:
+            if macro_st is not None and macro_st.in_blackout:
                 self.last_skip_reason = "MACRO_BLACKOUT"
                 ev_t = macro_st.active_event.event_type if macro_st.active_event else "MACRO"
                 logger.info("Skip %s %s: US macro blackout active [%s]", sym, side, ev_t)
