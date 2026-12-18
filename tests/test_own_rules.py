@@ -134,7 +134,7 @@ def test_switches_and_texts():
     with tempfile.TemporaryDirectory() as tmp:
         ex, journal, mock = _ex(tmp)
         oc = ex.own
-        assert OWN.enabled(oc, journal) and "Свои монеты (22): ВКЛ" in OWN.status_rows(oc, journal)[0][0]["text"]
+        assert OWN.enabled(oc, journal) and "Монеты (22): ВКЛ" in OWN.status_rows(oc, journal)[0][0]["text"]
         journal.set_kv("own_OWN_LTC_S", "0")
         st = oc.by_key("OWN_LTC_S")
         assert not OWN.enabled(oc, journal, st) and OWN.enabled(oc, journal, oc.by_key("OWN_ETC_S"))
