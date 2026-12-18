@@ -6,8 +6,9 @@ Rules were found per coin from scratch: chosen on 2022-2024, checked blind on 20
 Features below are a 1:1 copy of the research code; signals are evaluated on the LAST CLOSED bar of the
 strategy timeframe (15m or 1h). Needs ~4000 bars of history so the slow EMA800 / 30-day median are settled.
 
-Backtest 2026 (bot + these 6 coins at 15% margin each, one account, price 0.05% worse, Bybit fees):
-  7m  $24,675 -> $63,273 (DD -20.5%) | blind 5m $11,603 -> $19,273 (DD -24.9%) | year $160,771 -> $223,600 (DD -20.5%).
+Bybit set (2026-12-18): 8 strategies - XLM L, XLM S, AAVE L, AVAX S, ETC S + SHIB1000 S 15m, LTC S 15m, XMR L 15m (GALA S out).
+Backtest 2026, bot + own at 15% (price 0.05% worse, Bybit fees): 7m $62,345 / 32 stops / DD -17.2% | blind 5m $18,094 / 27 stops |
+year $216,701 / 59 stops / DD -17.2% (with GALA set: $65,791 / $16,573 / $217,688, DD -19.7%).
 """
 from __future__ import annotations
 
@@ -32,10 +33,13 @@ class OwnStrategy:
     tp: float
     be_trig: float
     be_lock: float
+    trail_trig: float = 0.0  # after the best close is this far in profit, the stop follows best close at trail_dist
+    trail_dist: float = 0.0
+    tag: str = ""            # tells apart two strategies on the same coin and side (e.g. "15" for the 15m one)
 
     @property
     def key(self) -> str:
-        return f"OWN_{self.symbol.replace('USDT', '')}_{'L' if self.side == 'LONG' else 'S'}"
+        return f"OWN_{self.symbol.replace('USDT', '')}_{'L' if self.side == 'LONG' else 'S'}{self.tag}"
 
 
 @dataclass(frozen=True)
@@ -51,11 +55,13 @@ class OwnConfig:
         st = []
         for s in cfg.get("strategies") or []:
             be = s.get("be_pct") or [0, 0]
+            tr = s.get("trail_pct") or [0, 0]
             st.append(OwnStrategy(
                 name=str(s.get("name") or f"{s['symbol']} {s['side']}"), symbol=str(s["symbol"]), side=str(s["side"]).upper(),
                 tf_min=int(s.get("tf_min", 60)), trig=str(s["trig"]), filt=str(s["filt"]),
                 sl=float(s["sl_pct"]) / 100.0, tp=float(s["tp_pct"]) / 100.0,
                 be_trig=float(be[0]) / 100.0, be_lock=float(be[1]) / 100.0,
+                trail_trig=float(tr[0]) / 100.0, trail_dist=float(tr[1]) / 100.0, tag=str(s.get("tag") or ""),
             ))
         return OwnConfig(bool(cfg.get("enabled", False)), float(cfg.get("margin_pct", 10.0)) / 100.0,
                          float(cfg.get("max_hold_hours", 72.0)), tuple(st))
@@ -122,6 +128,16 @@ def features(B: Dict[str, np.ndarray], btc_c: np.ndarray) -> Dict[str, np.ndarra
     F["dz50"] = (c - F["e50"]) / F["atr"]
     F["btc_tr"] = np.sign(btc_c - _ema(btc_c, 800)); F["btc_r4"] = btc_c / _lag(btc_c, 4) - 1
     med = pd.Series(F["atrp"]).rolling(96 * 30, min_periods=96 * 5).median().to_numpy(); F["volreg"] = F["atrp"] > med
+    # extra families (research EXTRA=1)
+    tp_ = (h + l + c) / 3; sma = pd.Series(tp_).rolling(20).mean()
+    mdv = pd.Series(tp_).rolling(20).apply(lambda x: np.mean(np.abs(x - x.mean())), raw=True)
+    F["cci"] = ((tp_ - sma) / (0.015 * mdv)).to_numpy()
+    hh14 = pd.Series(h).rolling(14).max().to_numpy(); ll14 = pd.Series(l).rolling(14).min().to_numpy()
+    F["wr"] = -100 * (hh14 - c) / (hh14 - ll14)
+    F["kz"] = (c - F["e20"]) / F["atr"]
+    # calm/storm gauge for filters: simple ATR14 vs its 96-bar median
+    atr_s = pd.Series(np.where(np.isfinite(tr), tr, h - l)).rolling(14).mean()
+    F["atrm"] = (atr_s / atr_s.rolling(96).median()).to_numpy()
     return F
 
 
@@ -166,6 +182,18 @@ def _one_trigger(name: str, F, c, o, h, l, s: int) -> np.ndarray:
         z = float(name[2:]); return (F["dz50"] >= z) if s < 0 else (F["dz50"] <= -z)
     if name.startswith("vspike"):
         vz = float(name[6:]); return (F["vz"] >= vz) & ((c < o) if s < 0 else (c > o))
+    if name.startswith("cci_x"):
+        lv = float(name[5:]); cc = F["cci"]
+        return ((_lag(cc) >= lv) & (cc < lv)) if s < 0 else ((_lag(cc) <= -lv) & (cc > -lv))
+    if name.startswith("wr_x"):
+        lv = float(name[4:]); w = F["wr"]
+        return ((_lag(w) >= -lv) & (w < -lv)) if s < 0 else ((_lag(w) <= -100 + lv) & (w > -100 + lv))
+    if name.startswith("kelt_back"):
+        kk = float(name[9:]); kz = F["kz"]
+        return ((_lag(kz) >= kk) & (kz < kk)) if s < 0 else ((_lag(kz) <= -kk) & (kz > -kk))
+    if name == "engulf":
+        pc, po = _lag(c), _lag(o)
+        return ((pc > po) & (c < o) & (o >= pc) & (c <= po)) if s < 0 else ((pc < po) & (c > o) & (o <= pc) & (c >= po))
     raise ValueError(f"unknown trigger {name}")
 
 
@@ -178,6 +206,8 @@ def _one_filter(name: str, F, c, s: int) -> np.ndarray:
     if name == "btc_calm": return np.abs(np.nan_to_num(F["btc_r4"])) < 0.007
     if name == "vol_hi": return F["volreg"].astype(bool)
     if name == "vol_lo": return ~F["volreg"].astype(bool)
+    if name.startswith("vz_min"): return np.nan_to_num(F["vz"], nan=0.0) >= float(name[6:])        # no entry in dead volume
+    if name.startswith("atrm_max"): return np.nan_to_num(F["atrm"], nan=99.0) < float(name[8:])   # no entry in a volatility burst
     raise ValueError(f"unknown filter {name}")
 
 
@@ -251,6 +281,8 @@ def info_line(cfg: OwnConfig, journal: Any) -> Optional[str]:
     for st in cfg.strategies:
         mk = "✅" if (on and enabled(cfg, journal, st)) else "⛔"
         be = f", BE +{st.be_trig * 100:g}%→+{st.be_lock * 100:.2f}%" if st.be_trig > 0 else ""
+        if st.trail_trig > 0:
+            be += f", трейл с +{st.trail_trig * 100:g}% на {st.trail_dist * 100:g}%"
         parts.append(f"{mk} {label(st)} (тейк +{st.tp * 100:g}% / стоп −{st.sl * 100:g}%{be})")
     return (f"🧩 Свои монеты ({'ВКЛ' if on else 'ВЫКЛ'}, {cfg.margin_pct * 100:g}% депозита, выход через {cfg.max_hold_hours:g}ч, "
             f"фильтры бота не действуют): " + "; ".join(parts))
