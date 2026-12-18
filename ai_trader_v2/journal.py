@@ -723,6 +723,15 @@ class VikaJournal:
                     (float(new_qty), float(new_margin_usd), float(new_margin_usd), int(pos_id)),
                 )
 
+    def get_last_closed_by_key(self, key_name: str) -> Optional[Dict[str, Any]]:
+        """Last closed position with this key (own-rules cooldown after a stop)."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM positions WHERE key_name = ? AND status = 'CLOSED' AND closed_at IS NOT NULL ORDER BY closed_at DESC LIMIT 1",
+                (str(key_name),),
+            ).fetchone()
+        return dict(row) if row else None
+
     def get_last_closed_at_ms(self, symbol: str, exclude_pos_id: Optional[int] = None) -> int:
         with self._lock, self._connect() as conn:
             if exclude_pos_id is not None:
