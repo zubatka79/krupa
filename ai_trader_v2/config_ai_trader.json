@@ -57,6 +57,7 @@
     {"symbol": "LTCUSDT", "side": "LONG", "tf_min": 15, "tag": "c15", "only": "bybit", "note": "слабый ключ, пересмотреть", "trig": "conf:vspike3.0~e20_50_x", "filt": "trend_with", "sl_pct": 6.0, "tp_pct": 0.8, "be_pct": [0, 0]},
     {"symbol": "HBARUSDT", "side": "SHORT", "tf_min": 15, "tag": "c15", "only": "bybit", "trig": "conf:ema20_x~bb_ext2.0", "filt": "trend_with+btc_with", "sl_pct": 6.0, "tp_pct": 2.0, "be_pct": [0, 0]},
     {"symbol": "HBARUSDT", "side": "LONG", "tf_min": 15, "tag": "c15", "only": "bybit", "trig": "conf:pump4_0.015~uo_x65", "filt": "trend_with+btc_calm", "sl_pct": 6.0, "tp_pct": 0.6, "be_pct": [0, 0]},
+    {"symbol": "SHIB1000USDT", "side": "LONG", "tf_min": 15, "tag": "c15", "only": "bybit", "trig": "conf:pump16_0.05~rsi7_ext70_c", "filt": "none", "sl_pct": 6.0, "tp_pct": 0.6, "be_pct": [0, 0]},
     {"symbol": "XMRUSDT", "side": "SHORT", "tf_min": 15, "tag": "c15", "only": "bybit", "trig": "conf:cci_x150~rsi7_x85", "filt": "trend_with+btc_with", "sl_pct": 6.0, "tp_pct": 1.0, "be_pct": [0, 0]}
   ]},
   "variant7": {
