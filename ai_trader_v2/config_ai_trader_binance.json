@@ -44,7 +44,6 @@
     {"symbol": "HBARUSDT", "side": "LONG", "tf_min": 60, "tag": "c", "trig": "conf:bo20~e20_50_x", "filt": "st_with", "sl_pct": 6.0, "tp_pct": 0.6, "be_pct": [0, 0]},
     {"symbol": "LTCUSDT", "side": "SHORT", "tf_min": 60, "tag": "c", "trig": "conf:rsi7_ext70_c~vwap_rej", "filt": "trend_with", "sl_pct": 5.0, "tp_pct": 1.0, "be_pct": [0, 0]},
     {"symbol": "NEARUSDT", "side": "LONG", "tf_min": 15, "tag": "c", "trig": "conf:macd_turn~pump96_0.08", "filt": "trend_with+btc_calm", "sl_pct": 6.0, "tp_pct": 0.8, "be_pct": [0, 0]},
-    {"symbol": "1000SHIBUSDT", "side": "LONG", "tf_min": 15, "tag": "c", "trig": "conf:pump16_0.05~rsi7_ext70_c", "filt": "none", "sl_pct": 6.0, "tp_pct": 0.6, "be_pct": [0, 0]},
     {"symbol": "1000SHIBUSDT", "side": "SHORT", "tf_min": 15, "tag": "c", "trig": "conf:bb_ext2.5~kelt_back3.0", "filt": "trend_with+btc_calm", "sl_pct": 6.0, "tp_pct": 1.0, "be_pct": [0, 0]},
     {"symbol": "UNIUSDT", "side": "SHORT", "tf_min": 60, "tag": "c", "trig": "conf:dz2.0~stoch_x90", "filt": "trend_with+btc_calm", "sl_pct": 5.0, "tp_pct": 1.0, "be_pct": [0, 0]},
     {"symbol": "XMRUSDT", "side": "LONG", "tf_min": 60, "tag": "c", "trig": "conf:pp_rej~srsi_kd80", "filt": "btc_with", "sl_pct": 5.0, "tp_pct": 1.0, "be_pct": [0, 0]},
