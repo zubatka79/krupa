@@ -1,7 +1,7 @@
 {
   "strategy_name": "Vika Hybrid",
   "exchange": "binance",
-  "mode": "demo",
+  "mode": "live",
   "dry_run": false,
   "allowed_directions": "long_short",
   "margin_mode": "ISOLATED",

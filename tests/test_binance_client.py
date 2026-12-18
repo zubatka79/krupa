@@ -305,7 +305,7 @@ def test_binance_config_is_complete():
     root = Path(__file__).resolve().parents[1] / "ai_trader_v2"
     bz = json.load(open(root / "config_ai_trader.json", encoding="utf-8"))
     bn = json.load(open(root / "config_ai_trader_binance.json", encoding="utf-8"))
-    assert bz.get("exchange", "bybit") == "bybit" and bn["exchange"] == "binance" and bn["mode"] == "demo"
+    assert bz.get("exchange", "bybit") == "bybit" and bn["exchange"] == "binance" and bn["mode"] == "live"
     syms = {c["symbol"] for b in ("long_coins", "short_coins", "coins") for c in bn[b]}
     assert "MNTUSDT" not in syms and "PUMPFUNUSDT" not in syms and "PUMPUSDT" in syms
     assert bn["db_path"] != bz["db_path"] and bn["cache_dir"] != bz["cache_dir"]

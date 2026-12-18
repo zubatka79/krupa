@@ -18,9 +18,11 @@ services:
         max-size: "10m"
         max-file: "3"
 
-  # Binance version (separate journal/cache/logs). Not started by default:
-  #   docker compose --profile binance up -d ai-trader-binance
-  # Uses its own Telegram bot token, so it never fights the Bybit bot for Telegram updates.
+  # Binance version, REAL money (separate journal/cache/logs). Not started by default.
+  # Only ONE bot may run at a time (same Telegram bot). Switch Bybit -> Binance:
+  #   docker compose stop ai-trader-v2
+  #   docker compose --profile binance up -d --build ai-trader-binance
+  # Needs BINANCE_API_KEY / BINANCE_API_SECRET in .env (Futures ON, Withdrawals OFF, IP-restricted to this server).
   ai-trader-binance:
     profiles: ["binance"]
     build: .
@@ -30,8 +32,9 @@ services:
     stop_grace_period: 30s
     env_file: .env
     environment:
-      TELEGRAM_BOT_TOKEN: ${BINANCE_TELEGRAM_BOT_TOKEN:-}
-    command: ["python", "-u", "ai_trader_v2/run_ai_trader.py", "--config", "ai_trader_v2/config_ai_trader_binance.json"]
+      EXCHANGE: binance
+      BINANCE_MODE: live
+    command: ["python", "-u", "ai_trader_v2/run_ai_trader.py", "--config", "ai_trader_v2/config_ai_trader_binance.json", "--live"]
     volumes:
       - krupa-data:/app/data
       - krupa-logs:/app/logs
