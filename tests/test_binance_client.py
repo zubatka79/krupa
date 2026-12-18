@@ -323,7 +323,7 @@ def test_binance_config_is_complete():
     own = bn["own_coins"]
     assert own["margin_pct"] == 15.0 and len(own["strategies"]) == 20
     norm = lambda L: [dict(x, symbol=x["symbol"].replace("1000SHIBUSDT", "SHIB1000USDT")) for x in L]
-    assert norm(own["strategies"]) == norm(bz["own_coins"]["strategies"])  # same own rules on both exchanges
+    assert norm(own["strategies"]) == norm([x for x in bz["own_coins"]["strategies"] if x.get("only") != "bybit"])  # same own rules on both exchanges (except Bybit-only keys)
     assert not any(s_["symbol"] == "GALAUSDT" and not s_["trig"].startswith("conf:") for s_ in own["strategies"])  # old GALA rules out
 
 

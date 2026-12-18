@@ -18,9 +18,9 @@ M15 = 15 * 60 * 1000
 def test_config_six_strategies_and_all_rules_parse():
     cfg = _load_cfg()
     oc = OWN.OwnConfig.from_cfg(cfg["own_coins"])
-    assert oc.enabled and len(oc.strategies) == 20 and abs(oc.margin_pct - 0.15) < 1e-9 and oc.max_hold_hours == 72
+    assert oc.enabled and len(oc.strategies) == 22 and abs(oc.margin_pct - 0.15) < 1e-9 and oc.max_hold_hours == 72
     keys = {s.key for s in oc.strategies}
-    assert {"OWN_XLM_L", "OWN_AAVE_L", "OWN_AVAX_S", "OWN_ETC_S", "OWN_XLM_S", "OWN_LTC_S", "OWN_GALA_Sc", "OWN_XMR_Lc", "OWN_XMR_Sc", "OWN_GALA_Sc15", "OWN_GALA_Lc"} <= keys and len(keys) == 20
+    assert {"OWN_XLM_L", "OWN_AAVE_L", "OWN_AVAX_S", "OWN_ETC_S", "OWN_XLM_S", "OWN_LTC_S", "OWN_GALA_Sc", "OWN_XMR_Lc", "OWN_XMR_Sc", "OWN_GALA_Sc15", "OWN_GALA_Lc", "OWN_NEAR_Sc", "OWN_NEAR_Lc60"} <= keys and len(keys) == 22
     rng = np.random.default_rng(1)
     n = 4000
     c = 100 * np.exp(np.cumsum(rng.normal(0, 0.004, n)))
@@ -134,7 +134,7 @@ def test_switches_and_texts():
     with tempfile.TemporaryDirectory() as tmp:
         ex, journal, mock = _ex(tmp)
         oc = ex.own
-        assert OWN.enabled(oc, journal) and "Свои монеты (20): ВКЛ" in OWN.status_rows(oc, journal)[0][0]["text"]
+        assert OWN.enabled(oc, journal) and "Свои монеты (22): ВКЛ" in OWN.status_rows(oc, journal)[0][0]["text"]
         journal.set_kv("own_OWN_LTC_S", "0")
         st = oc.by_key("OWN_LTC_S")
         assert not OWN.enabled(oc, journal, st) and OWN.enabled(oc, journal, oc.by_key("OWN_ETC_S"))
