@@ -5,8 +5,8 @@
   "updated_at_utc": "2026-12-07T00:35:00Z",
   "source": "Official Federal Reserve (federalreserve.gov) & US BLS (bls.gov) 2026-2027 schedules (Europe/Warsaw CET/CEST)",
   "blackout_window": {
-    "pre_minutes": 60,
-    "post_minutes": 45
+    "pre_minutes": 300,
+    "post_minutes": 60
   },
   "events": [
     {

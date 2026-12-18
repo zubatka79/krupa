@@ -215,19 +215,24 @@ def test_1_configs_and_macro_calendar() -> None:
     assert s_map["ETHUSDT"] == "K8_SUPERTREND_BO" and s_map["1000PEPEUSDT"] == "K8_SUPERTREND_BO"
     assert s_map["DOTUSDT"] == "N2_BB_SQZ_REJECT_S"
 
-    # Validate Europe/Warsaw calendar payload & exact half-open [T-60m, T+45m) boundaries on FOMC 2026-12-09 20:00 CET (19:00Z)
+    # Validate Europe/Warsaw calendar payload & exact half-open [T-5h, T+1h) boundaries on FOMC 2026-12-09 20:00 CET (19:00Z)
     assert cal["timezone"] == "Europe/Warsaw"
+    assert cal["blackout_window"] == {"pre_minutes": 300, "post_minutes": 60}
+    assert cfg_main["macro_pre_minutes"] == 300 and cfg_main["macro_post_minutes"] == 60
     now_ref = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
     validated = update_macro_calendar.validate_calendar_payload(cal, now_utc=now_ref, min_future_events=30)
     assert len(validated["events"]) == 34
 
     guard = MacroCalendarGuard(ROOT / "config" / "macro_events_utc.json")
-    assert guard.evaluate(datetime(2026, 12, 9, 17, 59, 59, tzinfo=timezone.utc)).in_blackout is False
-    st_in = guard.evaluate(datetime(2026, 12, 9, 18, 0, 0, tzinfo=timezone.utc))
+    assert guard.evaluate(datetime(2026, 12, 9, 13, 59, 59, tzinfo=timezone.utc)).in_blackout is False
+    st_in = guard.evaluate(datetime(2026, 12, 9, 14, 0, 0, tzinfo=timezone.utc))
     assert st_in.in_blackout is True and st_in.active_event is not None and st_in.active_event.event_type == "FOMC"
-    assert "20:45 CET" in st_in.short_label
-    assert guard.evaluate(datetime(2026, 12, 9, 19, 44, 59, tzinfo=timezone.utc)).in_blackout is True
-    assert guard.evaluate(datetime(2026, 12, 9, 19, 45, 0, tzinfo=timezone.utc)).in_blackout is False
+    assert "21:00 CET" in st_in.short_label
+    assert guard.evaluate(datetime(2026, 12, 9, 19, 59, 59, tzinfo=timezone.utc)).in_blackout is True
+    assert guard.evaluate(datetime(2026, 12, 9, 20, 0, 0, tzinfo=timezone.utc)).in_blackout is False
+    # a calendar file with a shorter window can't shrink the bot's window
+    g2 = MacroCalendarGuard(ROOT / "config" / "macro_events_utc.json", pre_minutes=300, post_minutes=60)
+    assert g2.evaluate(datetime(2026, 12, 9, 14, 0, 0, tzinfo=timezone.utc)).in_blackout is True
 
     # Horizon < 3d warning check near end of 2027 schedule (last event 2027-12-10T13:30:00Z)
     st_warn = guard.evaluate(datetime(2027, 12, 8, 12, 0, tzinfo=timezone.utc))
