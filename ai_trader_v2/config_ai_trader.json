@@ -52,9 +52,9 @@
     {"symbol": "SHIB1000USDT", "side": "SHORT", "tf_min": 15, "tag": "c", "trig": "conf:bb_ext2.5~kelt_back3.0", "filt": "trend_with+btc_calm", "sl_pct": 6.0, "tp_pct": 1.0, "be_pct": [0, 0]},
     {"symbol": "UNIUSDT", "side": "SHORT", "tf_min": 60, "tag": "c", "trig": "conf:dz2.0~stoch_x90", "filt": "trend_with+btc_calm", "sl_pct": 5.0, "tp_pct": 1.0, "be_pct": [0, 0]},
     {"symbol": "XMRUSDT", "side": "LONG", "tf_min": 60, "tag": "c", "trig": "conf:pp_rej~srsi_kd80", "filt": "btc_with", "sl_pct": 5.0, "tp_pct": 1.0, "be_pct": [0, 0]},
-    {"symbol": "XMRUSDT", "side": "SHORT", "tf_min": 60, "tag": "c", "trig": "conf:dz2.0~rsi7_x75", "filt": "trend_with+btc_with", "sl_pct": 6.0, "tp_pct": 0.6, "be_pct": [0, 0]}
+    {"symbol": "XMRUSDT", "side": "SHORT", "tf_min": 60, "tag": "c", "trig": "conf:dz2.0~rsi7_x75", "filt": "trend_with+btc_with", "sl_pct": 6.0, "tp_pct": 0.6, "be_pct": [0, 0]},
     {"symbol": "XMRUSDT", "side": "LONG", "tf_min": 15, "tag": "c15", "only": "bybit", "trig": "conf:tsi_x~cci_x100", "filt": "below800", "sl_pct": 6.0, "tp_pct": 1.5, "be_pct": [0, 0]},
-    {"symbol": "XMRUSDT", "side": "SHORT", "tf_min": 15, "tag": "c15", "only": "bybit", "trig": "conf:cci_x150~rsi7_x85", "filt": "trend_with+btc_with", "sl_pct": 6.0, "tp_pct": 1.0, "be_pct": [0, 0]},
+    {"symbol": "XMRUSDT", "side": "SHORT", "tf_min": 15, "tag": "c15", "only": "bybit", "trig": "conf:cci_x150~rsi7_x85", "filt": "trend_with+btc_with", "sl_pct": 6.0, "tp_pct": 1.0, "be_pct": [0, 0]}
   ]},
   "variant7": {
     "enabled": true,
