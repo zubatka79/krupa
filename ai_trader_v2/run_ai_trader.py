@@ -902,10 +902,11 @@ class VikaRunner:
         oc = self.executor.own
         if not oc.enabled or not oc.strategies:
             return
-        try:
-            now_ms = int(bar_close_ms) + 1000
-            btc = {}
-            for st in oc.strategies:
+        now_ms = int(bar_close_ms) + 1000
+        btc = {}
+        for st in oc.strategies:
+            # Each strategy is isolated: an API error on one coin must not skip the others.
+            try:
                 if (int(bar_close_ms) % (st.tf_min * 60_000)) != 0:
                     continue
                 if not OWN.enabled(oc, self.journal, st):
@@ -931,8 +932,8 @@ class VikaRunner:
                 pid = self.executor.open_signal(ev, own=st)
                 logger.info("OWN signal %s %s (%s) -> %s", st.symbol, st.side, st.key,
                             f"opened id={pid}" if pid is not None else f"skipped ({self.executor.last_skip_reason})")
-        except Exception as exc:
-            logger.warning("Own-rules coins check failed (bot continues): %s", exc)
+            except Exception as exc:
+                logger.warning("Own-rules check failed for %s %s (other coins continue): %s", st.symbol, st.side, exc)
 
     def _fill_missing_open_position_bars(
         self, price_by_sym: Dict[str, Tuple[int, float]], now_ms: int

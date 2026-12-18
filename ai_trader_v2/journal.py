@@ -856,6 +856,7 @@ class VikaJournal:
         probation_window_days: int = 21,
         probation_threshold: int = 2,
         probation_pause_days: int = 14,
+        write_cooldown: bool = True,
     ) -> Tuple[bool, int, int]:
         """Atomically persist position close + cooldown + AC 6h + Coin Probation in ONE SQLite transaction."""
         side_u = side.upper()
@@ -868,10 +869,11 @@ class VikaJournal:
                 """,
                 (int(now_ms), float(exit_price), str(exit_reason), float(pnl_usd), float(pnl_pct), int(pos_id)),
             )
-            conn.execute(
-                "INSERT OR REPLACE INTO kv_state (k, v) VALUES (?, ?)",
-                (f"cd_{symbol}_{side_u}", str(int(cooldown_until_ms))),
-            )
+            if write_cooldown:
+                conn.execute(
+                    "INSERT OR REPLACE INTO kv_state (k, v) VALUES (?, ?)",
+                    (f"cd_{symbol}_{side_u}", str(int(cooldown_until_ms))),
+                )
             if not is_hard_sl:
                 return False, 0, 0
             return self._register_hard_sl(

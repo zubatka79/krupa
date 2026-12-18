@@ -2215,6 +2215,7 @@ class VikaExecutor:
             probation_window_days=self.probation_window_days,
             probation_threshold=self.probation_sl_count,
             probation_pause_days=self.probation_pause_days,
+            write_cooldown=not own_pos,  # own-rules coin closes must not block the main bot on that coin/side
         )
         if is_hard_sl and self.coin_sl_cooldown_hours > 0:
             self.journal.set_coin_sl_cooldown_until_ms(sym, now_ms + self.coin_sl_cooldown_hours * 3_600_000)
@@ -2414,10 +2415,10 @@ class VikaExecutor:
         if not improves:
             return pos, False
         if not self.dry_run and self.client.has_credentials:
-            try:
-                self.client.set_trading_stop(sym, new_sl)
-            except Exception as exc:
-                logger.error("V7: failed moving SL to %s for %s: %s", new_sl, sym, exc)
+            res = self._stop_move_or_market_close(pos, sym, is_l, new_sl)
+            if res == "closed":
+                return pos, True
+            if res != "moved":
                 return pos, False
         nb = max(best, float(closed_price)) if is_l else min(best, float(closed_price))
         self.journal.update_position_trailing(pos["id"], best_price=nb, new_sl=new_sl)
@@ -2435,6 +2436,44 @@ class VikaExecutor:
             f"<code>{new_sl}</code> ({lock_pct:+.2f}% от входа), причина: {why}"
         )
         return pos, True
+
+    def _stop_move_or_market_close(self, pos: Dict[str, Any], sym: str, is_l: bool, new_sl: float) -> str:
+        """Move the exchange stop. Returns "moved", "closed" (exchange rejected the move because price is already past the
+        new stop -> position closed at market, like the main trailing) or "failed" (nothing changed)."""
+        try:
+            self.client.set_trading_stop(sym, new_sl)
+            return "moved"
+        except Exception as exc:
+            err_s = str(exc).lower()
+            breached = any(k in err_s for k in ("base_price", "should be less than", "should be greater than",
+                                                "immediately trigger", "-2021"))
+            live_qty = 0.0
+            try:
+                ex_positions = self.client.get_positions(sym)
+                if ex_positions:
+                    live_qty = float(ex_positions[0].get("size") or 0.0)
+                    mark_px = float(ex_positions[0].get("markPrice") or 0.0)
+                    if live_qty > 0.0 and mark_px > 0.0 and ((is_l and mark_px <= new_sl) or ((not is_l) and mark_px >= new_sl)):
+                        breached = True
+            except Exception as pos_exc:
+                logger.warning("Failed rechecking live position for %s after stop-move reject: %s", sym, pos_exc)
+                return "failed"
+            if breached and live_qty > 0.0:
+                try:
+                    self.client.close_position_market(sym, "Sell" if is_l else "Buy", live_qty)
+                except Exception as close_exc:
+                    logger.error("Failed market-closing %s after stop move to %s rejected: %s", sym, new_sl, close_exc)
+                    return "failed"
+                badge = "🟢 LONG" if is_l else "🔴 SHORT"
+                logger.warning("Stop move to %s rejected for %s %s (price already past it) -> closed at market: %s",
+                               new_sl, sym, pos["side"], exc)
+                self.notify(
+                    f"🛡 <b>СТОП НЕ ПЕРЕНЕСЁН, ЗАКРЫТО ПО РЫНКУ | {sym.replace('USDT', '')} {badge}</b>\n"
+                    f"Цена уже за уровнем <code>{new_sl}</code> — позиция закрыта по рынку."
+                )
+                return "closed"
+            logger.error("Failed moving SL to %s for %s: %s", new_sl, sym, exc)
+            return "failed"
 
     # ------------------------------------------------------------------
     # Own-rules coins: break-even on the strategy's own timeframe close, 72h time exit (no trailing, no variant 7)
@@ -2455,8 +2494,12 @@ class VikaExecutor:
                 try:
                     ex = self.client.get_positions(sym)
                     qty = float(ex[0].get("size") or 0.0) if ex else 0.0
-                    if qty > 0:
-                        self.client.close_position_market(sym, "Sell" if is_l else "Buy", qty)
+                    if qty <= 0:
+                        # already closed on the exchange (TP/SL hit just before): sync records the real reason,
+                        # no false "time exit" flag or alert
+                        logger.info("OWN %s %s: time exit skipped, position already closed on exchange", sym, pos["side"])
+                        return False
+                    self.client.close_position_market(sym, "Sell" if is_l else "Buy", qty)
                 except Exception as exc:
                     logger.error("OWN time exit failed for %s: %s", sym, exc)
                     return False
@@ -2478,10 +2521,10 @@ class VikaExecutor:
         if (is_l and lock_px <= cur_sl) or ((not is_l) and lock_px >= cur_sl):
             return False
         if not self.dry_run and self.client.has_credentials:
-            try:
-                self.client.set_trading_stop(sym, lock_px)
-            except Exception as exc:
-                logger.error("OWN BE move failed for %s: %s", sym, exc)
+            res = self._stop_move_or_market_close(pos, sym, is_l, lock_px)
+            if res == "closed":
+                return True
+            if res != "moved":
                 return False
         self.journal.mark_be_active(pos["id"], lock_px)
         self.notify(f"🛡 <b>БЕЗУБЫТОК | {sym.replace('USDT', '')} {badge}</b> (свои правила)\nСтоп перенесён: <code>{lock_px}</code> (+{st.be_lock * 100:.2f}% от входа)")
@@ -2505,10 +2548,10 @@ class VikaExecutor:
                 self.journal.update_position_trailing(int(pos["id"]), best_price=best)
             return False
         if not self.dry_run and self.client.has_credentials:
-            try:
-                self.client.set_trading_stop(sym, new_px)
-            except Exception as exc:
-                logger.error("OWN trail move failed for %s: %s", sym, exc)
+            res = self._stop_move_or_market_close(pos, sym, is_l, new_px)
+            if res == "closed":
+                return True
+            if res != "moved":
                 return False
         self.journal.update_position_trailing(int(pos["id"]), best_price=best, new_sl=new_px, trail_active=True)
         self.notify(f"📈 <b>ТРЕЙЛ | {sym.replace('USDT', '')} {badge}</b> (свои правила)\nСтоп подтянут: <code>{new_px}</code>")

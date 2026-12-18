@@ -569,7 +569,9 @@ class BinanceClient(BybitClient):
         try:
             self._place_close_order(symbol, kind, close_side, trigger)
         except BinanceAPIError as exc:
-            if not old:
+            if not old or exc.code == -2021:
+                # -2021 "would immediately trigger": price is already past the new stop - keep the old stop in place and
+                # let the caller close at market; swapping would leave the position unprotected.
                 raise
             # Exchange refused a second close-all order: swap them (old one out, new one in), restore on failure.
             logger.warning("Binance refused new %s for %s while old exists (%s); swapping", kind, symbol, exc)
@@ -768,18 +770,29 @@ class BinanceClient(BybitClient):
             seen.add(t.get("id"))
             uniq.append(t)
 
-        def fee_usdt(t: Dict[str, Any]) -> float:
-            return _f(t.get("commission")) if str(t.get("commissionAsset", "USDT")).upper() == "USDT" else 0.0
+        asset_px: Dict[str, float] = {"USDT": 1.0, "USDC": 1.0, "BUSD": 1.0}
 
-        opens = [t for t in uniq if _f(t.get("realizedPnl")) == 0.0]
+        def fee_usdt(t: Dict[str, Any]) -> float:
+            asset = str(t.get("commissionAsset", "USDT")).upper()
+            if asset not in asset_px:  # e.g. BNB fee discount: convert at the current asset price
+                try:
+                    asset_px[asset] = _f((self._public_get("/fapi/v1/ticker/price", {"symbol": asset + "USDT"}, retries=2) or {}).get("price"))
+                except Exception:
+                    asset_px[asset] = 0.0
+            return _f(t.get("commission")) * asset_px[asset]
+
+        # The first fill after the position was opened is the entry; fills on the opposite side are closes.
+        # (A close at exactly the entry price has realizedPnl == 0 and must not be mistaken for an entry.)
+        entry_side = str(uniq[0].get("side", "")).upper() if uniq else ""
+        closes = [t for t in uniq if str(t.get("side", "")).upper() != entry_side] if entry_side else []
+        opens = [t for t in uniq if str(t.get("side", "")).upper() == entry_side]
         open_qty = sum(_f(t.get("qty")) for t in opens)
         open_fee = sum(fee_usdt(t) for t in opens)
         open_px = (sum(_f(t.get("qty")) * _f(t.get("price")) for t in opens) / open_qty) if open_qty > 0 else 0.0
 
         by_order: Dict[str, List[Dict[str, Any]]] = {}
-        for t in uniq:
-            if _f(t.get("realizedPnl")) != 0.0:
-                by_order.setdefault(str(t.get("orderId")), []).append(t)
+        for t in closes:
+            by_order.setdefault(str(t.get("orderId")), []).append(t)
         out: List[Dict[str, Any]] = []
         for oid, ts in by_order.items():
             q = sum(_f(t.get("qty")) for t in ts)

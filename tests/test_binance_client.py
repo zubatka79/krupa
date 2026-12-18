@@ -321,7 +321,38 @@ def test_binance_config_is_complete():
     assert bn["q4_idle_fill"]["enabled"] is False and "Q4_QUIET_SWING_TRAP" in bn["filters"]["disabled_keys"]
     assert bn["btc_oversold_long"]["enabled"] is True
     own = bn["own_coins"]
-    assert own["margin_pct"] == 15.0 and len(own["strategies"]) == 19
+    assert own["margin_pct"] == 15.0 and len(own["strategies"]) == 18
     norm = lambda L: [dict(x, symbol=x["symbol"].replace("1000SHIBUSDT", "SHIB1000USDT")) for x in L]
     assert norm(own["strategies"]) == norm(bz["own_coins"]["strategies"])  # same own rules on both exchanges
     assert not any(s_["symbol"] == "GALAUSDT" and not s_["trig"].startswith("conf:") for s_ in own["strategies"])  # old GALA rules out
+
+
+def test_closed_pnl_zero_pnl_close_and_bnb_fee(fx, monkeypatch):
+    cli, fake = fx
+    t0 = 1_765_000_000_000
+    # close exactly at the entry price (realizedPnl == 0) must still count as a close, not as an entry
+    fake.trades = [
+        {"id": 1, "orderId": 11, "symbol": "SOLUSDT", "side": "SELL", "price": "100", "qty": "2", "realizedPnl": "0",
+         "commission": "0.001", "commissionAsset": "BNB", "time": t0},
+        {"id": 2, "orderId": 12, "symbol": "SOLUSDT", "side": "BUY", "price": "100", "qty": "2", "realizedPnl": "0",
+         "commission": "0.001", "commissionAsset": "BNB", "time": t0 + 3_600_000},
+    ]
+    monkeypatch.setattr(cli, "_public_get", lambda path, params=None, retries=4: {"symbol": "BNBUSDT", "price": "600"})
+    rows = cli.get_closed_pnl("SOLUSDT", start_ms=t0 - 60_000)
+    assert len(rows) == 1 and float(rows[0]["closedSize"]) == 2.0
+    assert float(rows[0]["closedPnl"]) == pytest.approx(-(0.001 * 600) * 2)  # both fees in USDT
+
+
+def test_stop_move_minus_2021_keeps_old_stop(fx, monkeypatch):
+    cli, fake = fx
+    cli.place_market_order_with_sl("SOLUSDT", "Sell", 1.0, 104.0)
+    before = dict(fake.algo)
+    assert before
+
+    def boom(symbol, kind, side, trigger):
+        raise BinanceAPIError(-2021, "Order would immediately trigger.", "/fapi/v1/algoOrder")
+
+    monkeypatch.setattr(cli, "_place_close_order", boom)
+    with pytest.raises(BinanceAPIError):
+        cli.set_trading_stop("SOLUSDT", 101.0)
+    assert fake.algo == before  # old stop was not cancelled
