@@ -6,7 +6,10 @@ Rules were found per coin from scratch: chosen on 2022-2024, checked blind on 20
 Features below are a 1:1 copy of the research code; signals are evaluated on the LAST CLOSED bar of the
 strategy timeframe (15m or 1h). Needs ~4000 bars of history so the slow EMA800 / 30-day median are settled.
 
-Bybit set (2026-12-18): 8 strategies - XLM L, XLM S, AAVE L, AVAX S, ETC S + SHIB1000 S 15m, LTC S 15m, XMR L 15m (GALA S out).
+Bybit set (2026-12-18, "Замена + FIL"): 9 strategies - XLM L 15m, XLM S 1h, AAVE L 1h, AVAX S 1h, ETC S 1h, LTC S 15m
++ Antigravity rules (own_ag.py): XMR L 15m MACD divergence, XLM S 4h SSL channel, FIL S 1h BB+StochRSI. SHIB S 15m and GALA S out.
+Backtest 2026 bot + own at 15%: 7m $63,449 / 32 stops / DD -18.1% | blind 5m $22,415 / 25 stops | year $224,705 / 57 stops.
+Previous 8-set:
 Backtest 2026, bot + own at 15% (price 0.05% worse, Bybit fees): 7m $62,345 / 32 stops / DD -17.2% | blind 5m $18,094 / 27 stops |
 year $216,701 / 59 stops / DD -17.2% (with GALA set: $65,791 / $16,573 / $217,688, DD -19.7%).
 """
@@ -36,6 +39,9 @@ class OwnStrategy:
     trail_trig: float = 0.0  # after the best close is this far in profit, the stop follows best close at trail_dist
     trail_dist: float = 0.0
     tag: str = ""            # tells apart two strategies on the same coin and side (e.g. "15" for the 15m one)
+    cool_h: float = 0.0      # no new entry for this many hours after this strategy's stop
+    max_hold_h: float = 0.0  # own time exit (0 = the common max_hold_hours)
+    show_tf: int = 0         # timeframe shown in Telegram when the rule builds 1h/4h bars from 15m (trig "ag:...")
 
     @property
     def key(self) -> str:
@@ -62,6 +68,7 @@ class OwnConfig:
                 sl=float(s["sl_pct"]) / 100.0, tp=float(s["tp_pct"]) / 100.0,
                 be_trig=float(be[0]) / 100.0, be_lock=float(be[1]) / 100.0,
                 trail_trig=float(tr[0]) / 100.0, trail_dist=float(tr[1]) / 100.0, tag=str(s.get("tag") or ""),
+                cool_h=float(s.get("cool_h", 0) or 0), max_hold_h=float(s.get("max_hold_h", 0) or 0), show_tf=int(s.get("show_tf", 0) or 0),
             ))
         return OwnConfig(bool(cfg.get("enabled", False)), float(cfg.get("margin_pct", 10.0)) / 100.0,
                          float(cfg.get("max_hold_hours", 72.0)), tuple(st))
@@ -211,8 +218,13 @@ def _one_filter(name: str, F, c, s: int) -> np.ndarray:
     raise ValueError(f"unknown filter {name}")
 
 
-def signal_series(strat: OwnStrategy, B: Dict[str, np.ndarray], btc_c: np.ndarray) -> np.ndarray:
+def signal_series(strat: OwnStrategy, B: Dict[str, np.ndarray], btc_c: np.ndarray, ts: Optional[np.ndarray] = None) -> np.ndarray:
     """Boolean signal for every bar of B (closed bars only)."""
+    if strat.trig.startswith("ag:"):
+        from ai_trader_v2 import own_ag
+        if ts is None:
+            ts = np.arange(len(B["close"]), dtype="int64") * strat.tf_min * 60_000
+        return own_ag.signal(strat.trig[3:], B, btc_c, ts)
     s = 1 if strat.side == "LONG" else -1
     F = features(B, btc_c)
     c, o, h, l = B["close"], B["open"], B["high"], B["low"]
@@ -243,18 +255,19 @@ def last_closed_signal(strat: OwnStrategy, df: pd.DataFrame, btc_df: pd.DataFram
     if len(d) < 1000 or len(bd) < 1000:
         return None
     B, btc_c, ts = to_arrays(d, bd)
-    sig = signal_series(strat, B, btc_c)
+    sig = signal_series(strat, B, btc_c, ts)
     if bool(sig[-1]):
         return int(ts[-1]), float(B["close"][-1])
     return None
 
 
 # ---------------------------------------------------------------- Telegram
-_TF_TXT = {15: "15м", 60: "1ч"}
+_TF_TXT = {15: "15м", 60: "1ч", 240: "4ч"}
 
 
 def label(st: OwnStrategy) -> str:
-    return f"{st.symbol.replace('USDT', '')} {'лонг' if st.side == 'LONG' else 'шорт'} {_TF_TXT.get(st.tf_min, st.tf_min)}"
+    tf = st.show_tf or st.tf_min
+    return f"{st.symbol.replace('USDT', '')} {'лонг' if st.side == 'LONG' else 'шорт'} {_TF_TXT.get(tf, tf)}"
 
 
 def status_rows(cfg: OwnConfig, journal: Any) -> List[List[Dict[str, str]]]:
@@ -283,6 +296,10 @@ def info_line(cfg: OwnConfig, journal: Any) -> Optional[str]:
         be = f", BE +{st.be_trig * 100:g}%→+{st.be_lock * 100:.2f}%" if st.be_trig > 0 else ""
         if st.trail_trig > 0:
             be += f", трейл с +{st.trail_trig * 100:g}% на {st.trail_dist * 100:g}%"
+        if st.cool_h > 0:
+            be += f", пауза {st.cool_h:g}ч после стопа"
+        if st.max_hold_h > 0:
+            be += f", выход через {st.max_hold_h:g}ч"
         parts.append(f"{mk} {label(st)} (тейк +{st.tp * 100:g}% / стоп −{st.sl * 100:g}%{be})")
     return (f"🧩 Свои монеты ({'ВКЛ' if on else 'ВЫКЛ'}, {cfg.margin_pct * 100:g}% депозита, выход через {cfg.max_hold_hours:g}ч, "
             f"фильтры бота не действуют): " + "; ".join(parts))
