@@ -910,6 +910,11 @@ class VikaRunner:
                     continue
                 if not OWN.enabled(oc, self.journal, st):
                     continue
+                if st.cool_h > 0:
+                    last = self.journal.get_last_closed_by_key(st.key)
+                    if last and float(last.get("pnl_usd") or 0.0) < 0 and str(last.get("exit_reason") or "") != "OWN_TIME" \
+                            and int(last.get("closed_at") or 0) + int(st.cool_h * 3_600_000) > int(bar_close_ms):
+                        continue
                 iv = "60" if st.tf_min == 60 else "15"
                 if iv not in btc:
                     btc[iv] = fetch_history(self.client, "BTCUSDT", iv)

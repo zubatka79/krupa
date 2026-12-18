@@ -2447,7 +2447,8 @@ class VikaExecutor:
         entry_close = int(pos["entry_bar_ts"]) + M15_MS
         badge = "🟢 LONG" if is_l else "🔴 SHORT"
         # time exit: 72h after entry, at a closed bar -> market close (sync records the result)
-        if bar_close - entry_close >= int(self.own.max_hold_hours * 3_600_000):
+        hold_h = float(st.max_hold_h or self.own.max_hold_hours)
+        if bar_close - entry_close >= int(hold_h * 3_600_000):
             if self.journal.get_kv(f"own_timeexit_{int(pos['id'])}", "") == "1":
                 return False
             if not self.dry_run and self.client.has_credentials:
@@ -2461,7 +2462,7 @@ class VikaExecutor:
                     return False
             self.journal.set_kv(f"own_timeexit_{int(pos['id'])}", "1")
             logger.info("OWN %s %s: time exit at %s", sym, pos["side"], closed_price)
-            self.notify(f"⏱ <b>ВЫХОД ПО ВРЕМЕНИ | {sym.replace('USDT', '')} {badge}</b> (свои правила)\nСделка открыта {self.own.max_hold_hours:g}ч — закрыта по рынку.")
+            self.notify(f"⏱ <b>ВЫХОД ПО ВРЕМЕНИ | {sym.replace('USDT', '')} {badge}</b> (свои правила)\nСделка открыта {hold_h:g}ч — закрыта по рынку.")
             return True
         if (bar_close % (st.tf_min * 60_000)) != 0:  # BE / trail are checked on the strategy timeframe close only
             return False

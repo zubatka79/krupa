@@ -33,9 +33,10 @@
     {"symbol": "AVAXUSDT", "side": "SHORT", "tf_min": 60, "trig": "stoch_x80&sfp48", "filt": "below800", "sl_pct": 6.0, "tp_pct": 2.0, "be_pct": [1.0, 0.3]},
     {"symbol": "ETCUSDT", "side": "SHORT", "tf_min": 60, "trig": "run4", "filt": "trend_against+vol_lo", "sl_pct": 6.0, "tp_pct": 1.0, "be_pct": [0, 0]},
     {"symbol": "XLMUSDT", "side": "SHORT", "tf_min": 60, "trig": "bo20&vspike5.0", "filt": "trend_with", "sl_pct": 6.0, "tp_pct": 1.0, "be_pct": [0, 0]},
-    {"symbol": "SHIB1000USDT", "side": "SHORT", "tf_min": 15, "trig": "rsi7_x80", "filt": "below800+vol_hi", "sl_pct": 6.0, "tp_pct": 0.6, "be_pct": [0, 0]},
     {"symbol": "LTCUSDT", "side": "SHORT", "tf_min": 15, "trig": "kelt_back2.0", "filt": "trend_against+btc_with", "sl_pct": 5.0, "tp_pct": 0.6, "be_pct": [0, 0]},
-    {"symbol": "XMRUSDT", "side": "LONG", "tf_min": 15, "trig": "run6", "filt": "below800+vol_hi", "sl_pct": 6.0, "tp_pct": 0.8, "be_pct": [0.6, 0.15]}
+    {"symbol": "XMRUSDT", "side": "LONG", "tf_min": 15, "show_tf": 15, "trig": "ag:xmr_macd_div", "filt": "none", "sl_pct": 4.0, "tp_pct": 0.8, "be_pct": [0, 0], "max_hold_h": 168},
+    {"symbol": "XLMUSDT", "side": "SHORT", "tf_min": 15, "show_tf": 240, "tag": "4h", "trig": "ag:xlm_ssl4h", "filt": "none", "sl_pct": 4.0, "tp_pct": 0.65, "be_pct": [0, 0], "cool_h": 48, "max_hold_h": 168},
+    {"symbol": "FILUSDT", "side": "SHORT", "tf_min": 15, "show_tf": 60, "trig": "ag:fil_bb_srsi", "filt": "none", "sl_pct": 4.0, "tp_pct": 1.0, "be_pct": [0, 0], "max_hold_h": 168}
   ]},
   "variant7": {
     "enabled": true,
