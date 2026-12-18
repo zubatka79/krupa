@@ -6,6 +6,7 @@ and All 6 Production Execution & Sync Hardening Fixes.
 from __future__ import annotations
 
 import json
+from tests._mech import mech as _mech
 import sys
 import tempfile
 import time
@@ -31,7 +32,7 @@ COLS = ["timestamp", "open", "high", "low", "close", "volume", "turnover"]
 
 
 def _load_cfg() -> Dict[str, Any]:
-    cfg = json.loads((ROOT / "ai_trader_v2" / "config_ai_trader.json").read_text(encoding="utf-8"))
+    cfg = _mech(json.loads((ROOT / "ai_trader_v2" / "config_ai_trader.json").read_text(encoding="utf-8")))
     cfg["mode"] = "demo"
     cfg["dry_run"] = False
     cfg["closed_pnl_retry_sleep_sec"] = 0.01
@@ -585,7 +586,7 @@ def test_variant5_adx15_rvol_100pct_slot_and_warsaw_dst_news_filter() -> None:
     from ai_trader_v2.macro_calendar import WARSAW_TZ, MacroCalendarGuard
     import update_macro_calendar
 
-    raw_cfg = json.loads((ROOT / "ai_trader_v2" / "config_ai_trader.json").read_text(encoding="utf-8"))
+    raw_cfg = _mech(json.loads((ROOT / "ai_trader_v2" / "config_ai_trader.json").read_text(encoding="utf-8")))
     assert raw_cfg["mode"] == "mainnet"
     assert raw_cfg["dca"]["default_slot_entry_mode"] == "100"
     assert raw_cfg["filters"]["min_adx15"] == 18.0

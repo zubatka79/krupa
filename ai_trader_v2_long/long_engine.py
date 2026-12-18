@@ -29,6 +29,7 @@ DEFAULT_FUNDING_INTERVAL_HOURS: Dict[str, float] = {
     "ONDOUSDT": 4.0,
     "PENGUUSDT": 4.0,
     "PUMPFUNUSDT": 4.0,
+    "PUMPUSDT": 4.0,
     "TAOUSDT": 4.0,
 }
 

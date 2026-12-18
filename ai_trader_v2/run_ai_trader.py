@@ -48,7 +48,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ai_trader_v2.btc_rsi_filter import R3Config, btc_rsi_last_closed, r3_blocks
-from ai_trader_v2.btc_chase_filter import ChaseConfig, btc_move_last_closed, chase_blocks
+from ai_trader_v2.btc_chase_filter import ChaseConfig, OversoldConfig, btc_move_last_closed, btc_stochk_last_closed, chase_blocks, oversold_blocks
 from ai_trader_v2.diagnostics import BotDiagnostics
 from ai_trader_v2 import quality_monitor as QM
 from ai_trader_v2 import news_watch as NW
@@ -65,6 +65,7 @@ from ai_trader_v2.telegram_ui import VikaTelegramUI
 from ai_trader_v2.vika_engine import CoinEvaluation, M15_MS, evaluate_coin
 from ai_trader_v2_long.long_engine import BtcRegimeState, LongCoinEvaluation, evaluate_long_coin
 from bot.bybit_client import BybitClient, KLINE_COLUMNS, round_step_down, round_tick
+from bot.binance_client import make_client
 import update_macro_calendar
 
 logger = logging.getLogger("vika.runner")
@@ -251,6 +252,9 @@ def _pace_backoff(delay: float) -> None:
 
 def _fetch_recent_klines_uncached(client: BybitClient, symbol: str, interval: str, limit: int = 600) -> pd.DataFrame:
     """Thread-safe single-request fetch of the latest `limit` klines (forming bar stripped downstream)."""
+    if getattr(client, "exchange", "bybit") == "binance":
+        _pace_wait()
+        return client.fetch_recent_klines_df(symbol, interval, limit)
     url = f"{client.public_base_url}/v5/market/kline"
     params = {"category": "linear", "symbol": symbol, "interval": str(interval), "limit": int(limit)}
     sess = _get_thread_session()
@@ -306,6 +310,14 @@ def fetch_history(client: BybitClient, symbol: str, interval: str, total: int = 
     sess = _get_thread_session()
 
     def _page(end_ms: Optional[int], limit: int) -> pd.DataFrame:
+        if getattr(client, "exchange", "bybit") == "binance":
+            for attempt in range(5):
+                try:
+                    _pace_wait()
+                    return client._to_df(client._klines_raw(symbol, interval, end_ms=end_ms, limit=limit))
+                except Exception:
+                    time.sleep(0.5 * (attempt + 1))
+            raise RuntimeError(f"history fetch failed {symbol} {interval}")
         params = {"category": "linear", "symbol": symbol, "interval": str(interval), "limit": int(limit)}
         if end_ms is not None:
             params["end"] = int(end_ms)
@@ -369,6 +381,8 @@ class VikaRunner:
         self.last_r3_rsi: Optional[float] = None
         # Chase filter: skip entries when BTC already moved > X% in the trade direction over the last hour
         self.chase_cfg: ChaseConfig = ChaseConfig.from_cfg(cfg.get("btc_chase_filter"))
+        self.oversold_cfg: OversoldConfig = OversoldConfig.from_cfg(cfg.get("btc_oversold_long"))
+        self.last_btc_stochk: Optional[float] = None
         self.last_btc_move_pct: Optional[float] = None
         self.quality_cfg: QM.QualityConfig = QM.QualityConfig.from_cfg(cfg.get("quality_monitor"))
 
@@ -392,7 +406,10 @@ class VikaRunner:
         self._macro_refresh_running = False
         self._last_macro_attempt_mono = 0.0
 
-        self.client = BybitClient(
+        self.exchange = str(cfg.get("exchange", "bybit") or "bybit").strip().lower()
+        self.exchange_name = "Binance" if self.exchange == "binance" else "Bybit"
+        self.client = make_client(
+            self.exchange,
             mode=self.mode,
             cache_dir=ROOT / cfg.get("cache_dir", "data/ai_trader_v2/cache"),
             public_mainnet=True,
@@ -643,6 +660,17 @@ class VikaRunner:
             if self.last_btc_move_pct is not None:
                 logger.info("Chase filter: BTC move over last %d closed 15m bars = %+.2f%% (limit %.2f%%)",
                             self.chase_cfg.bars, self.last_btc_move_pct, self.chase_cfg.max_move_pct)
+
+        self.last_btc_stochk = None
+        if self.oversold_cfg.enabled:
+            try:
+                df_btc_os = fetch_recent_klines(self.client, "BTCUSDT", "15", limit=max(30, self.oversold_cfg.period + 5))
+                self.last_btc_stochk = btc_stochk_last_closed(df_btc_os, now_ms, self.oversold_cfg)
+            except Exception as exc:
+                logger.warning("Oversold filter: BTCUSDT 15m fetch failed (%s) — filter does NOT block entries this cycle.", exc)
+            if self.last_btc_stochk is not None:
+                logger.info("Oversold filter: BTC %%K%d(15m) = %.1f (LONG blocked <= %.2f)",
+                            self.oversold_cfg.period, self.last_btc_stochk, self.oversold_cfg.k_max)
 
         btc_regime = evaluate_btc_l2_regime(
             df_btc_4h,
@@ -996,12 +1024,13 @@ class VikaRunner:
             return None
         if not self.client.has_credentials:
             if self.mode == "live":
-                return "нет ключей BYBIT_API_KEY / BYBIT_API_SECRET для реального счёта"
+                pref = "BINANCE" if getattr(self, "exchange", "bybit") == "binance" else "BYBIT"
+                return f"нет ключей {pref}_API_KEY / {pref}_API_SECRET для реального счёта"
             return None
         try:
             self.client.get_wallet_balance("USDT")
         except Exception as exc:
-            return f"Bybit не принял ключ ({self.mode}): {_clean_api_error(exc)}"
+            return f"{getattr(self, 'exchange_name', 'Bybit')} не принял ключ ({self.mode}): {_clean_api_error(exc)}"
         if self.mode != "live":
             return None
         try:
@@ -1013,6 +1042,8 @@ class VikaRunner:
         contract = set((info.get("permissions") or {}).get("ContractTrade") or [])
         if not {"Order", "Position"} <= contract:
             return f"у ключа нет прав Contract: Orders и Positions (сейчас: {sorted(contract)})"
+        if info.get("withdrawEnabled"):
+            return "у ключа включён вывод средств (Withdrawals) — выключи его, боту он не нужен"
         return None
 
     def wait_for_account_access(self) -> bool:
@@ -1027,7 +1058,7 @@ class VikaRunner:
             if problem != last_alert[0] or now - last_alert[1] >= ACCESS_REALERT_SEC:
                 last_alert = (problem, now)
                 self._notify(
-                    f"⛔ <b>Vika Hybrid не торгует</b> (Bybit {self.mode.upper()})\n"
+                    f"⛔ <b>Vika Hybrid не торгует</b> ({getattr(self, 'exchange_name', 'Bybit')} {self.mode.upper()})\n"
                     f"{html.escape(problem)}\n"
                     f"Проверяю снова каждые {ACCESS_RETRY_SEC // 60} мин."
                 )
@@ -1170,6 +1201,10 @@ class VikaRunner:
                             logger.info("Skip %s %s (%s): BTC already moved %+.2f%% in the trade direction (chase filter)",
                                         ev.symbol, ev.final_signal, ev.key, self.last_btc_move_pct)
                             continue
+                        if oversold_blocks(str(ev.final_signal or ""), str(ev.key or ""), self.last_btc_stochk, self.oversold_cfg):
+                            executor_skips[(str(ev.symbol), str(ev.final_signal or ""))] = "BTC_OVERSOLD_LONG"
+                            logger.info("Skip %s LONG (%s): BTC 15m %%K=%.1f — BTC oversold, no long", ev.symbol, ev.key, self.last_btc_stochk)
+                            continue
                         try:
                             pid = self.executor.open_signal(ev, btc_regime=btc_regime)
                             sig_side = str(ev.final_signal or "")
@@ -1279,7 +1314,10 @@ def main() -> int:
         cfg = json.load(f)
 
     try:
-        apply_mode(cfg, args, os.getenv("BYBIT_MODE", ""))
+        if os.getenv("EXCHANGE", "").strip():
+            cfg["exchange"] = os.getenv("EXCHANGE", "").strip().lower()
+        mode_env = os.getenv("BINANCE_MODE", "") if str(cfg.get("exchange", "bybit")).lower() == "binance" else ""
+        apply_mode(cfg, args, mode_env or os.getenv("BYBIT_MODE", ""))
     except ValueError as exc:
         print(f"[x] {exc}", file=sys.stderr)
         return 2
