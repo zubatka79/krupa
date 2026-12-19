@@ -59,6 +59,7 @@
     {"symbol": "SHIB1000USDT", "side": "LONG", "tf_min": 15, "tag": "c15", "only": "bybit", "trig": "conf:pump16_0.05~rsi7_ext70_c", "filt": "none", "sl_pct": 6.0, "tp_pct": 0.6, "be_pct": [0, 0]},
     {"symbol": "UNIUSDT", "side": "SHORT", "tf_min": 15, "tag": "c15", "only": "bybit", "trig": "conf:vwap_x~bb_back2.0", "filt": "trend_with+btc_with", "sl_pct": 5.0, "tp_pct": 1.5, "be_pct": [0, 0]},
     {"symbol": "ETCUSDT", "side": "SHORT", "tf_min": 15, "tag": "c15", "only": "bybit", "trig": "conf:pp_rej~uo_x65", "filt": "trend_with+btc_with", "sl_pct": 5.0, "tp_pct": 0.8, "be_pct": [0, 0]},
+    {"symbol": "LTCUSDT", "side": "SHORT", "tf_min": 60, "tag": "c60", "only": "bybit", "trig": "conf:mfi_x70~run3", "filt": "none", "sl_pct": 6.0, "tp_pct": 1.0, "be_pct": [0, 0]},
     {"symbol": "AAVEUSDT", "side": "LONG", "tf_min": 15, "tag": "c15", "only": "bybit", "trig": "conf:cci_x100~cci_x200", "filt": "none", "sl_pct": 5.0, "tp_pct": 1.5, "be_pct": [0, 0]},
     {"symbol": "DYDXUSDT", "side": "SHORT", "tf_min": 15, "tag": "c15", "only": "bybit", "trig": "conf:engulf~wick0.65_1.5", "filt": "none", "sl_pct": 6.0, "tp_pct": 1.5, "be_pct": [0, 0]},
     {"symbol": "XMRUSDT", "side": "SHORT", "tf_min": 15, "tag": "c15", "only": "bybit", "trig": "conf:cci_x150~rsi7_x85", "filt": "trend_with+btc_with", "sl_pct": 6.0, "tp_pct": 1.0, "be_pct": [0, 0]}
