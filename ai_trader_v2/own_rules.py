@@ -41,6 +41,7 @@ class OwnStrategy:
     tag: str = ""            # tells apart two strategies on the same coin and side (e.g. "15" for the 15m one)
     cool_h: float = 0.0      # no new entry for this many hours after this strategy's stop
     max_hold_h: float = 0.0  # own time exit (0 = the common max_hold_hours)
+    max_atr_pct: float = 0.0  # skip when ATR14 of the signal bar is above this % of price (0 = off)
     show_tf: int = 0         # timeframe shown in Telegram when the rule builds 1h/4h bars from 15m (trig "ag:...")
 
     @property
@@ -69,6 +70,7 @@ class OwnConfig:
                 be_trig=float(be[0]) / 100.0, be_lock=float(be[1]) / 100.0,
                 trail_trig=float(tr[0]) / 100.0, trail_dist=float(tr[1]) / 100.0, tag=str(s.get("tag") or ""),
                 cool_h=float(s.get("cool_h", 0) or 0), max_hold_h=float(s.get("max_hold_h", 0) or 0), show_tf=int(s.get("show_tf", 0) or 0),
+                max_atr_pct=float(s.get("max_atr_pct", 0) or 0),
             ))
         return OwnConfig(bool(cfg.get("enabled", False)), float(cfg.get("margin_pct", 10.0)) / 100.0,
                          float(cfg.get("max_hold_hours", 72.0)), tuple(st))
@@ -218,8 +220,23 @@ def _one_filter(name: str, F, c, s: int) -> np.ndarray:
     raise ValueError(f"unknown filter {name}")
 
 
+def atr_pct(B: Dict[str, np.ndarray]) -> np.ndarray:
+    """Wilder ATR14 as % of the close (same arithmetic as the backtest)."""
+    h, l, c = (np.asarray(B[k], dtype=float) for k in ("high", "low", "close"))
+    pc = np.r_[c[0], c[:-1]]
+    tr = np.maximum(h - l, np.maximum(np.abs(h - pc), np.abs(l - pc)))
+    return pd.Series(tr).ewm(alpha=1 / 14, adjust=False).mean().to_numpy() / c * 100.0
+
+
 def signal_series(strat: OwnStrategy, B: Dict[str, np.ndarray], btc_c: np.ndarray, ts: Optional[np.ndarray] = None) -> np.ndarray:
     """Boolean signal for every bar of B (closed bars only)."""
+    sig = _rule_series(strat, B, btc_c, ts)
+    if strat.max_atr_pct > 0:
+        sig = sig & (atr_pct(B) <= strat.max_atr_pct)
+    return sig
+
+
+def _rule_series(strat: OwnStrategy, B: Dict[str, np.ndarray], btc_c: np.ndarray, ts: Optional[np.ndarray] = None) -> np.ndarray:
     if strat.trig.startswith("conf:"):
         from ai_trader_v2 import own_conf
         if ts is None:

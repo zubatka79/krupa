@@ -322,7 +322,7 @@ def test_binance_config_is_complete():
     assert bn["btc_oversold_long"]["enabled"] is True
     own = bn["own_coins"]
     assert own["margin_pct"] == 15.0 and len(own["strategies"]) == 20
-    norm = lambda L: [dict(x, symbol=x["symbol"].replace("1000SHIBUSDT", "SHIB1000USDT")) for x in L]
+    norm = lambda L: [dict({k: v for k, v in x.items() if k != "max_atr_pct"}, symbol=x["symbol"].replace("1000SHIBUSDT", "SHIB1000USDT")) for x in L]  # max_atr_pct: tested on Bybit only
     assert norm([x for x in own["strategies"] if x.get("only") != "binance"]) == norm([x for x in bz["own_coins"]["strategies"] if x.get("only") != "bybit"])  # same own rules on both exchanges (except Bybit-only keys)
     assert not any(s_["symbol"] == "GALAUSDT" and not s_["trig"].startswith("conf:") for s_ in own["strategies"])  # old GALA rules out
 
