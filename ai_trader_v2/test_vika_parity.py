@@ -194,7 +194,7 @@ def test_journal_executor_and_telegram() -> None:
 
         tg = VikaTelegramUI(cfg, executor, journal, get_latest_evals=lambda: {"DOTUSDT": ev, "LTCUSDT": ev_k6})
         lev_st = executor.ensure_margin_and_leverage()
-        assert len(lev_st) == 34  # 27 pool symbols + 7 own-rules-only coins (ALGO, AVAX, DYDX, ETC, GALA, SHIB1000, UNI)
+        assert len(lev_st) == 35  # 27 pool symbols + 8 own-rules-only coins (ALGO, AVAX, BCH, DYDX, ETC, GALA, SHIB1000, UNI)
         assert "Vika Hybrid" in tg.format_startup_welcome(lev_st)
         assert "Vika Hybrid | Bybit" in tg.format_status()
         assert "ОТКРЫТЫЕ ПОЗИЦИИ | Vika Hybrid" in tg.format_open_positions()

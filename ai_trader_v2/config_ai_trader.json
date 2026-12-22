@@ -65,7 +65,13 @@
     {"symbol": "LTCUSDT", "side": "SHORT", "tf_min": 60, "tag": "c60", "only": "bybit", "trig": "conf:mfi_x70~run3", "filt": "none", "sl_pct": 6.0, "tp_pct": 1.0, "be_pct": [0, 0]},
     {"symbol": "AAVEUSDT", "side": "LONG", "tf_min": 15, "tag": "c15", "only": "bybit", "trig": "conf:cci_x100~cci_x200", "filt": "none", "sl_pct": 5.0, "tp_pct": 1.5, "be_pct": [0, 0]},
     {"symbol": "DYDXUSDT", "side": "SHORT", "tf_min": 15, "tag": "c15", "only": "bybit", "trig": "conf:engulf~wick0.65_1.5", "filt": "none", "sl_pct": 6.0, "tp_pct": 1.5, "be_pct": [0, 0]},
-    {"symbol": "XMRUSDT", "side": "SHORT", "tf_min": 15, "tag": "c15", "only": "bybit", "trig": "conf:cci_x150~rsi7_x85", "filt": "trend_with+btc_with", "sl_pct": 6.0, "tp_pct": 1.0, "be_pct": [0, 0]}
+    {"symbol": "XMRUSDT", "side": "SHORT", "tf_min": 15, "tag": "c15", "only": "bybit", "trig": "conf:cci_x150~rsi7_x85", "filt": "trend_with+btc_with", "sl_pct": 6.0, "tp_pct": 1.0, "be_pct": [0, 0]},
+    {"symbol": "BCHUSDT", "side": "SHORT", "tf_min": 60, "tag": "c", "only": "bybit", "trig": "conf:vwap_x~tk_x", "filt": "btc_calm", "sl_pct": 6.0, "tp_pct": 1.0, "be_pct": [0, 0]},
+    {"symbol": "BCHUSDT", "side": "LONG", "tf_min": 60, "tag": "c", "only": "bybit", "trig": "conf:cci_x200~donmid_x", "filt": "none", "sl_pct": 6.0, "tp_pct": 1.0, "be_pct": [0, 0]},
+    {"symbol": "BNBUSDT", "side": "LONG", "tf_min": 60, "tag": "c", "only": "bybit", "trig": "conf:kelt_back2.5~srsi_kd80", "filt": "trend_with", "sl_pct": 4.0, "tp_pct": 0.8, "be_pct": [0, 0]},
+    {"symbol": "ICPUSDT", "side": "SHORT", "tf_min": 60, "tag": "c", "only": "bybit", "trig": "conf:cci_x200~vwap_x", "filt": "trend_with", "sl_pct": 6.0, "tp_pct": 0.6, "be_pct": [0, 0]},
+    {"symbol": "ICPUSDT", "side": "LONG", "tf_min": 60, "tag": "c", "only": "bybit", "trig": "conf:macd_turn~wick0.5_1.0", "filt": "btc_calm", "sl_pct": 6.0, "tp_pct": 1.0, "be_pct": [0, 0]},
+    {"symbol": "SOLUSDT", "side": "SHORT", "tf_min": 15, "tag": "c", "only": "bybit", "trig": "conf:vortex_x~run4", "filt": "trend_with+btc_with", "sl_pct": 6.0, "tp_pct": 3.0, "be_pct": [1.0, 0.3]}
   ]},
   "variant7": {
     "enabled": true,
