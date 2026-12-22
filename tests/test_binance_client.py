@@ -310,7 +310,7 @@ def test_binance_config_is_complete():
     assert "MNTUSDT" not in syms and "PUMPFUNUSDT" not in syms and "PUMPUSDT" in syms
     assert bn["db_path"] != bz["db_path"] and bn["cache_dir"] != bz["cache_dir"]
     # Binance tuning (keys re-checked on Binance candles, stop audit) differs on purpose; everything else is the same
-    tuned = ("long_coins", "short_coins", "filters", "q4_idle_fill", "own_coins", "btc_oversold_long")
+    tuned = ("long_coins", "short_coins", "filters", "q4_idle_fill", "own_coins", "btc_oversold_long", "main_hours_block")
     strip = lambda c: {k: v for k, v in c.items() if k not in ("exchange", "mode", "db_path", "cache_dir", "log_path", "news_watch") + tuned}
     assert strip(bn) == strip(bz)
     fb = {k: v for k, v in bn["filters"].items() if k != "disabled_keys"}

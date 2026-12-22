@@ -48,7 +48,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ai_trader_v2.btc_rsi_filter import R3Config, btc_rsi_last_closed, r3_blocks
-from ai_trader_v2.btc_chase_filter import ChaseConfig, OversoldConfig, btc_move_last_closed, btc_stochk_last_closed, chase_blocks, oversold_blocks
+from ai_trader_v2.btc_chase_filter import ChaseConfig, OversoldConfig, btc_move_last_closed, btc_stochk_last_closed, chase_blocks, hours_block, oversold_blocks
 from ai_trader_v2.diagnostics import BotDiagnostics
 from ai_trader_v2 import quality_monitor as QM
 from ai_trader_v2 import news_watch as NW
@@ -1187,6 +1187,10 @@ class VikaRunner:
                         if V7.night_blocks(self.executor.v7, self.journal, int(getattr(ev, "bar_ts", 0) or 0)):
                             executor_skips[(str(ev.symbol), ev_side)] = "V7_NIGHT_21_24"
                             logger.info("Skip %s %s (%s): no new entries 21:00-24:00 UTC (variant 7)", ev.symbol, ev_side, ev.key)
+                            continue
+                        if hours_block(int(getattr(ev, "bar_ts", 0) or 0), self.cfg.get("main_hours_block")):
+                            executor_skips[(str(ev.symbol), ev_side)] = "MAIN_HOURS_8_12"
+                            logger.info("Skip %s %s (%s): main bot takes no entries 08:00-12:00 UTC", ev.symbol, ev_side, ev.key)
                             continue
                         if NW.is_frozen(self.journal, str(ev.symbol), ev_side):
                             executor_skips[(str(ev.symbol), ev_side)] = "NEWS_FREEZE"
