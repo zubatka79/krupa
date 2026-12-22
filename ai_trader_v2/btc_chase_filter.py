@@ -50,6 +50,14 @@ def btc_move_last_closed(df15: Optional[pd.DataFrame], now_ms: int, cfg: ChaseCo
     return float((b / a - 1.0) * 100.0)
 
 
+def hours_block(bar_ts_ms: int, cfg: Optional[Dict[str, Any]]) -> bool:
+    """Main bot only: True when the closed 15m signal bar opens in one of the blocked UTC hours."""
+    c = cfg or {}
+    if not c.get("enabled", False) or not bar_ts_ms:
+        return False
+    return int((int(bar_ts_ms) // 3_600_000) % 24) in {int(h) for h in c.get("utc_hours", ())}
+
+
 def chase_blocks(side: str, move_pct: Optional[float], cfg: ChaseConfig) -> bool:
     if not cfg.enabled or move_pct is None:
         return False

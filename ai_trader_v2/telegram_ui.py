@@ -633,6 +633,10 @@ class VikaTelegramUI:
         os_ = cfg.get("btc_oversold_long") or {}
         if os_.get("enabled"):
             parts.append(f"BTC перепродан: лонг ⛔ при стохастике 15м ≤ <code>{float(os_.get('k_max', 26.05)):g}</code>")
+        hb = cfg.get("main_hours_block") or {}
+        hrs = sorted(int(h) for h in hb.get("utc_hours", ()))
+        if hb.get("enabled") and hrs:
+            parts.append(f"Основной бот: нет входов {hrs[0]:02d}–{hrs[-1] + 1:02d} UTC")
         return "🧭 Фильтры BTC: " + " | ".join(parts)
 
     def format_open_positions(self) -> str:
