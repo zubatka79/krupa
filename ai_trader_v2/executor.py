@@ -37,6 +37,7 @@ from ai_trader_v2.macro_calendar import (
 from ai_trader_v2.vika_engine import CoinEvaluation, KEY_SHORT_NAMES, M15_MS
 from ai_trader_v2 import variant7 as V7
 from ai_trader_v2 import own_rules as OWN
+from ai_trader_v2 import eq_filter as EQF
 from ai_trader_v2_long.long_engine import LONG_KEY_SHORT_NAMES
 from bot.bybit_client import BybitClient, InstrumentSpec, fmt_num, round_step_down, round_tick
 
@@ -148,6 +149,11 @@ class VikaExecutor:
         self.dd_halt_pct = float(_dh.get("pct", 35.0))
         self.v7_btc_flags: Optional[Tuple[int, bool, bool]] = None
         self.kline_fetcher: Optional[Callable[[str, int], Any]] = None
+        # EQH/EQL entry filter (eq_filter.py), main and own-coin entries; needs eq_fetcher(symbol) -> long 15m history
+        _eq = cfg.get("eq_filter") or {}
+        self.eq_enabled = bool(_eq.get("enabled", False))
+        self.eq_dist_pct = float(_eq.get("dist_pct", 1.0))
+        self.eq_fetcher: Optional[Callable[[str], Any]] = None
         # called after a position closes when variant 7 touched it (skipped journal: 'what if without variant 7')
         self.on_v7_close: Optional[Callable[[Dict[str, Any], str, float, List[str]], None]] = None
         # Coins that do not open new positions while BTC is in storm (1D ATR > threshold).
@@ -1081,6 +1087,18 @@ class VikaExecutor:
     # ------------------------------------------------------------------
     # Open Signal (V2 Clean: 5x15%, 10x Isolated, Cap $5k/$2.5k, AntiSalvo, Macro, 2-Step DCA)
     # ------------------------------------------------------------------
+    def _eq_level(self, ev: Any) -> Optional[float]:
+        """Blocking EQH/EQL price for this signal, None when the entry is free (or the filter has no data)."""
+        side = str(ev.final_signal or "")
+        if not self.eq_enabled or self.eq_fetcher is None or side not in ("LONG", "SHORT"):
+            return None
+        try:
+            hit, lvl = EQF.blocking_level(self.eq_fetcher(str(ev.symbol)), side, int(ev.bar_ts), self.eq_dist_pct)
+        except Exception as exc:  # no data -> the entry is not filtered, visible in the log
+            logger.warning("EQ filter unavailable for %s %s: %s", ev.symbol, side, exc)
+            return None
+        return lvl if hit else None
+
     def open_signal(
         self,
         ev: Any,
@@ -1089,6 +1107,7 @@ class VikaExecutor:
         own: Optional[Any] = None,
     ) -> Optional[int]:
         is_own = own is not None
+        eq_hit = self._eq_level(ev)  # candle download stays outside the lock
         with self._lock:
             self.last_skip_reason = None
             sym = str(ev.symbol)
@@ -1157,6 +1176,12 @@ class VikaExecutor:
                 self.last_skip_reason = "MACRO_BLACKOUT"
                 ev_t = macro_st.active_event.event_type if macro_st.active_event else "MACRO"
                 logger.info("Skip %s %s: US macro blackout active [%s]", sym, side, ev_t)
+                return None
+
+            # EQH/EQL: no SHORT right above equal lows, no LONG right under equal highs
+            if eq_hit is not None:
+                self.last_skip_reason = "EQ_LEVEL"
+                logger.info("Skip %s %s: %s %.8g within %g%%", sym, side, "EQL" if side == "SHORT" else "EQH", eq_hit, self.eq_dist_pct)
                 return None
 
             if self.journal.get_last_signal_bar_ts(sym, side) >= int(ev.bar_ts):

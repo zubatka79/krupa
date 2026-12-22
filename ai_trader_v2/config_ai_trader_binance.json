@@ -5,6 +5,7 @@
   "dry_run": false,
   "allowed_directions": "long_short",
   "margin_mode": "ISOLATED",
+  "eq_filter": {"enabled": true, "dist_pct": 1.0},
   "leverage": 10,
   "entry_order_type": "Market",
   "tp_order_type": "Limit",

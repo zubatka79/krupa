@@ -339,8 +339,9 @@ def fetch_history(client: BybitClient, symbol: str, interval: str, total: int = 
         raise RuntimeError(f"history fetch failed {symbol} {interval}")
 
     old = _hist_cache.get(key)
-    if old is not None and len(old) >= total:
-        new = _page(None, 200)
+    new = _page(None, 200) if old is not None and len(old) >= total else None
+    # newest page must overlap the cache, otherwise (not asked for > 200 bars) there would be a hole: page again
+    if new is not None and len(new) and int(new["timestamp"].min()) <= int(old["timestamp"].max()):
         df = pd.concat([old, new])
     else:
         parts, end = [], None
@@ -455,6 +456,7 @@ class VikaRunner:
             macro_guard=self.macro_guard,
         )
         self.executor.kline_fetcher = lambda sym, lim: fetch_recent_klines(self.client, sym, "15", limit=lim)
+        self.executor.eq_fetcher = lambda sym: fetch_history(self.client, sym, "15")
         self.executor.on_v7_close = lambda pos, reason, exit_px, marks: self.skipped.record_v7_trade(pos, reason, exit_px, marks)
         self.skipped.v7_exit_fn = lambda key: (
             V7.tp_mult_for(self.executor.v7, self.journal, key),
