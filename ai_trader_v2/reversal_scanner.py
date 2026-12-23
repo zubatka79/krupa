@@ -38,7 +38,7 @@ WARSAW = ZoneInfo("Europe/Warsaw")
 class ScanConfig:
     enabled: bool = False
     min_confirmations: int = 2
-    big_body_atr: float = 1.0
+    big_body_atr: float = 0.8
     min_take_pct: float = 0.5
     delay_sec: int = 240          # after the 4h close, so it never competes with the trading scan
     requests_per_sec: float = 8.0
@@ -252,7 +252,7 @@ def scan(api: Any, slot_end_ms: int, cfg: ScanConfig, test: bool = False) -> Dic
             logger.info("Reversal scan %s: %s", s, exc)
     if failed > len(syms) / 2:
         raise RuntimeError(f"не загрузилось {failed} пар из {len(syms)}")
-    sig.sort(key=lambda x: (-x.confirmations, -x.turnover))
+    sig.sort(key=lambda x: (not x.ok_div, -x.confirmations, -x.turnover))  # 1h divergence first: best hit rate in history
     return {"slot": slot_end_ms, "checked": checked, "failed": failed, "signals": sig, "btc_pct": btc_pct,
             "shapes": shapes, "test": test}
 
@@ -289,7 +289,7 @@ def format_messages(res: Dict[str, Any], cfg: ScanConfig) -> List[str]:
         if x.stop_pct > 8:
             warn += "\n⚠️ стоп далеко: на плече 10 ликвидация будет раньше"
         blocks.append(
-            f"{i}. {'🟢 ЛОНГ' if x.side == 'LONG' else '🔴 ШОРТ'} "
+            f"{i}. {'⭐ ' if x.ok_div else ''}{'🟢 ЛОНГ' if x.side == 'LONG' else '🔴 ШОРТ'} "
             f"{_link(x.symbol)} — {x.pattern}, "
             f"подтверждений <b>{x.confirmations} из 4</b>\n"
             f"Вход <code>{_px(x.entry)}</code>\n"
@@ -300,7 +300,8 @@ def format_messages(res: Dict[str, Any], cfg: ScanConfig) -> List[str]:
             f"{m(x.ok_btc)} биткоин не против\n"
             f"{m(x.ok_div)} дивергенция на часе{warn}"
         )
-    blocks.append("ℹ️ Это подсказка. Бот по этим сигналам не торгует.")
+    blocks.append(("⭐ есть дивергенция на часе, такие сильнее.\n" if any(x.ok_div for x in sig[: cfg.max_signals]) else "")
+                  + "ℹ️ Это подсказка. Бот по этим сигналам не торгует.")
     out: List[str] = []
     for b in blocks:
         if out and len(out[-1]) + len(b) + 2 <= 3800:
