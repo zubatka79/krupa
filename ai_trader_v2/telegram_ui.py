@@ -13,6 +13,7 @@ ReplyKeyboard Buttons:
 
 from __future__ import annotations
 
+import html
 import json
 import logging
 import os
@@ -853,6 +854,40 @@ class VikaTelegramUI:
             )
         return "\n".join(lines)
 
+    def format_history_days(self, days: int) -> List[str]:
+        """/history N: every trade closed in the last N days, split into messages that fit Telegram's limit."""
+        days = min(365, max(1, int(days)))
+        rows = self.journal.get_closed_since(int(time.time() * 1000) - days * 86_400_000)
+        head = f"📜 <b>СДЕЛКИ ЗА {days} ДН. | Vika Hybrid</b>"
+        if not rows:
+            return [head + "\nЗакрытых сделок нет."]
+        stops = ("SL", "HARD_SL", "EQL_SL", "OWN_SL")
+        pnls = [float(r.get("pnl_usd") or 0.0) for r in rows]
+        lines = [
+            head,
+            f"Всего: {len(rows)} | в плюс: {sum(p > 0 for p in pnls)} | "
+            f"по стопу: {sum(str(r.get('exit_reason')) in stops for r in rows)} | итог: <b>{sum(pnls):+,.2f}$</b>",
+            "Вход → выход (Варшава), монета, причина, результат:",
+        ]
+        for r, pnl in zip(rows, pnls):
+            reason = str(r.get("exit_reason") or "CLOSED")
+            icon = "❌" if reason in stops else ("✅" if pnl > 0 else "➖")
+            t_in = fmt_warsaw_ts_ms(int(r["opened_at"]), "%d.%m %H:%M")
+            t_out = fmt_warsaw_ts_ms(int(r["closed_at"]), "%d.%m %H:%M")
+            own = "свои" if str(r.get("key_name") or "").startswith("OWN_") else "осн"
+            lines.append(
+                f"{icon} {t_in} → {t_out} <b>{r['symbol'][:-4]}</b>({'L' if r['side'] == 'LONG' else 'S'}) {own} "
+                f"[{html.escape(reason)}] {pnl:+,.2f}$ ({float(r.get('pnl_pct') or 0.0):+.1f}%)"
+            )
+        out, cur = [], ""
+        for ln in lines:
+            if cur and len(cur) + 1 + len(ln) > 3800:
+                out.append(cur)
+                cur = ln
+            else:
+                cur = f"{cur}\n{ln}" if cur else ln
+        return out + [cur]
+
     def format_skipped(self, text: str = "") -> str:
         """/skipped [hours] - journal of skipped signals (display only)."""
         sj = getattr(self, "skipped", None)
@@ -1437,7 +1472,12 @@ class VikaTelegramUI:
         elif text == self.btn_portfolio or cmd == "/portfolio" or "портфель" in low:
             self.send_message(self.format_portfolio(), chat_id=cid)
         elif text == BTN_HISTORY or cmd == "/history" or "история" in low:
-            self.send_message(self.format_history(), chat_id=cid)
+            arg = text.split()[-1]
+            if cmd == "/history" and arg.isdecimal():
+                for part in self.format_history_days(int(arg)):
+                    self.send_message(part, chat_id=cid)
+            else:
+                self.send_message(self.format_history() + "\n\nЗа период: /history 7, /history 14, /history 30", chat_id=cid)
         elif text == BTN_SCAN_REPORT or cmd == "/scan" or "отчёт по скану" in low or "отчет по скану" in low:
             self.send_message(self.format_scan_report(), chat_id=cid)
         elif text == BTN_SKIPPED or cmd == "/skipped":
