@@ -217,7 +217,7 @@ class _Api1(_Api):
 
 
 def test_hourly_scan_is_separate_and_silent_when_empty():
-    assert CFG1.enabled and CFG1.tf_min == 60 and CFG1.div_tf_min == 15 and CFG1.big_body_atr == 1.5 and not CFG1.send_empty
+    assert CFG1.enabled and CFG1.tf_min == 60 and CFG1.div_tf_min == 15 and CFG1.big_body_atr == 0.5 and not CFG1.send_empty
     with tempfile.TemporaryDirectory() as d:
         j = VikaJournal(Path(d) / "j.db"); sent = []
         h1 = RS.ReversalScanner(CFG1, j, sent.append, api=_Api1(_k4()))
@@ -265,13 +265,13 @@ def test_long_tail_on_heavy_volume_counts_like_bsb():
     k[99, 2], k[99, 3] = e * 1.02, e * 0.96                       # no long upper tail: heavy volume is a minus again
     y = RS.build_signal("BSBUSDT", k, None, 0.87, 3e6, -1, "доджи", c)
     assert y.confirmations == 1 and not y.ok_vol and not y.rejected
-    assert not RS.ScanConfig.from_cfg(_load_cfg()["reversal_scanner_1h"]).tail_rejection
+    assert CFG1.tail_rejection
 
 
-def test_weak_signals_go_below_and_only_on_4h():
+def test_weak_signals_go_below():
     from dataclasses import replace
     c = RS.ScanConfig.from_cfg(_load_cfg()["reversal_scanner"])
-    assert c.max_weak == 5 and RS.ScanConfig.from_cfg(_load_cfg()["reversal_scanner_1h"]).max_weak == 0
+    assert c.max_weak == 5 and CFG1.max_weak == 5
     good = RS.scan(_Api(_k4()), SLOT, c)["signals"][0]
     weak = [replace(good, symbol=f"W{i}USDT", ok_rsi=False, ok_btc=False, turnover=float(i)) for i in range(7)]
     base = {"slot": SLOT, "checked": 99, "failed": 0, "btc_pct": 0.0}
