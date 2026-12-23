@@ -261,6 +261,11 @@ def _px(v: float) -> str:
     return f"{v:.6g}" if v < 100_000 else f"{v:.0f}"
 
 
+def _link(symbol: str) -> str:
+    """Coin name that opens its USDT perpetual on Bybit."""
+    return f'<a href="https://www.bybit.com/trade/usdt/{html.escape(symbol)}"><b>{html.escape(symbol.removesuffix("USDT"))}</b></a>'
+
+
 def format_messages(res: Dict[str, Any], cfg: ScanConfig) -> List[str]:
     t = datetime.fromtimestamp(res["slot"] / 1000, tz=WARSAW).strftime("%d.%m %H:%M")
     test, sh = bool(res.get("test")), res.get("shapes")
@@ -274,19 +279,18 @@ def format_messages(res: Dict[str, Any], cfg: ScanConfig) -> List[str]:
     if test and sh:
         for name, title in (("доджи", "Доджи"), ("молот", "Молот"), ("перевёрнутый молот", "Перевёрнутый молот")):
             if sh[name]:
-                head += f"{title}: " + html.escape(", ".join(x.replace("USDT", "") for x in sh[name][:60])) + "\n"
+                head += f"{title}: " + ", ".join(_link(x) for x in sh[name][:12]) + (f" и ещё {len(sh[name]) - 12}" if len(sh[name]) > 12 else "") + "\n"
     if not sig:
         return [head + "Сигналов нет."]
     blocks = [head + f"Сигналов: <b>{len(sig)}</b>" + (f", показаны первые {cfg.max_signals}" if len(sig) > cfg.max_signals else "")]
     m = lambda ok: "✅" if ok else "❌"
     for i, x in enumerate(sig[: cfg.max_signals], 1):
-        coin = html.escape(x.symbol.replace("USDT", ""))
         warn = ""
         if x.stop_pct > 8:
             warn += "\n⚠️ стоп далеко: на плече 10 ликвидация будет раньше"
         blocks.append(
             f"{i}. {'🟢 ЛОНГ' if x.side == 'LONG' else '🔴 ШОРТ'} "
-            f"<a href=\"https://www.bybit.com/trade/usdt/{html.escape(x.symbol)}\"><b>{coin}</b></a> — {x.pattern}, "
+            f"{_link(x.symbol)} — {x.pattern}, "
             f"подтверждений <b>{x.confirmations} из 4</b>\n"
             f"Вход <code>{_px(x.entry)}</code>\n"
             f"Тейк <code>{_px(x.take)}</code> (+{x.take_pct:.1f}%)\n"
