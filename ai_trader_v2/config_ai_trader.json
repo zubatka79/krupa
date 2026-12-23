@@ -88,6 +88,7 @@
   "main_hours_block": {"enabled": true, "utc_hours": [8, 9, 10, 11]},
   "quality_monitor": {"enabled": true, "window": 50, "min_trades": 20, "bt_winrate": 88.5, "bt_sl_rate": 11.4, "alert_winrate": 82.0, "weekly_report": true},
   "reversal_scanner": {"enabled": true, "min_confirmations": 2, "big_body_atr": 0.8, "min_take_pct": 0.5, "min_turnover_usd": 5000000, "delay_sec": 240},
+  "reversal_scanner_1h": {"enabled": true, "tf_min": 60, "div_tf_min": 15, "min_confirmations": 2, "big_body_atr": 1.5, "min_take_pct": 0.5, "min_turnover_usd": 5000000, "delay_sec": 120, "send_empty": false},
   "news_watch": {"enabled": true, "model": "claude-haiku-5-5", "fallback_model": "claude-haiku-4-5", "max_llm_calls_per_day": 120, "max_headlines_per_call": 25, "lookback_hours": 6, "freeze_hours": [24, 72], "use_bybit_announcements": true, "poll_minutes": 5, "auto_freeze_hours": 2},
   "cooldown_bars_long": 2,
   "cooldown_bars_short": 2,

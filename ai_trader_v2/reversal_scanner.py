@@ -1,6 +1,6 @@
-"""4h reversal scanner (information only): a big 4h candle followed by a doji / hammer, with confirmations.
+"""Reversal scanner (information only): a big 4h (or 1h) candle followed by a doji / hammer, with confirmations.
 
-After every 4h close it checks all crypto USDT perpetuals on Bybit (public market data, no API keys) and sends one
+After every candle close it checks all crypto USDT perpetuals on Bybit (public market data, no API keys) and sends one
 Telegram message. It never opens, closes or blocks trades: it has no access to the executor.
 """
 from __future__ import annotations
@@ -44,6 +44,13 @@ class ScanConfig:
     requests_per_sec: float = 8.0
     min_turnover_usd: float = 5_000_000.0  # 24h turnover; smaller coins are not scanned
     max_signals: int = 20
+    tf_min: int = 240             # candles of the pattern: 240 (4h) or 60 (1h)
+    div_tf_min: int = 60          # RSI divergence timeframe: 60 for the 4h scan, 15 for the 1h scan
+    send_empty: bool = True       # False: stay silent when there is nothing to show
+
+    @property
+    def tf_ms(self) -> int:
+        return self.tf_min * 60_000
 
     @staticmethod
     def from_cfg(cfg: Optional[Dict[str, Any]]) -> "ScanConfig":
@@ -109,7 +116,7 @@ def candle_shape(row: np.ndarray) -> str:
 
 def find_pattern(k4: np.ndarray, cfg: ScanConfig) -> Optional[Tuple[int, str]]:
     """k4 rows: ts, open, high, low, close, volume (closed 4h candles). Returns (side, pattern) for the last candle."""
-    if len(k4) < 60 or k4[-1, 0] - k4[-2, 0] != H4_MS:
+    if len(k4) < 60 or k4[-1, 0] - k4[-2, 0] != cfg.tf_ms:
         return None
     body = k4[-2, 4] - k4[-2, 1]
     if body == 0 or abs(body) < cfg.big_body_atr * _atr(k4)[-2]:
@@ -122,7 +129,7 @@ def find_pattern(k4: np.ndarray, cfg: ScanConfig) -> Optional[Tuple[int, str]]:
 
 
 def has_divergence(k1: np.ndarray, side: int) -> bool:
-    """1h RSI divergence: extreme of the last 8 candles against the extreme of the 30 candles before them."""
+    """RSI divergence on the lower timeframe: extreme of the last 8 candles against the extreme of the 30 candles before them."""
     if len(k1) < 60:
         return False
     r = _rsi(k1[:, 4])
@@ -217,11 +224,12 @@ def is_altcoin_perp(x: Dict[str, Any]) -> bool:
 
 # ---------------------------------------------------------------- scan + text
 def scan(api: Any, slot_end_ms: int, cfg: ScanConfig, test: bool = False) -> Dict[str, Any]:
-    """Scan the 4h candle that closed at slot_end_ms."""
-    btc = api.klines("BTCUSDT", 240, slot_end_ms, 5)
-    if len(btc) < 2 or btc[-1, 0] + H4_MS != slot_end_ms:
-        raise RuntimeError("нет закрытой 4ч свечи BTC")
-    btc_pct = float((btc[-1, 4] / btc[-2, 4] - 1) * 100)
+    """Scan the candle (cfg.tf_min) that closed at slot_end_ms."""
+    back = H4_MS // cfg.tf_ms  # BTC move is always the last 4 hours
+    btc = api.klines("BTCUSDT", cfg.tf_min, slot_end_ms, back + 4)
+    if len(btc) < back + 1 or btc[-1, 0] + cfg.tf_ms != slot_end_ms:
+        raise RuntimeError("нет закрытой свечи BTC")
+    btc_pct = float((btc[-1, 4] / btc[-1 - back, 4] - 1) * 100)
     turn = api.turnovers()
     syms = [s for s in api.symbols() if turn.get(s, 0.0) >= cfg.min_turnover_usd]
     if not syms:
@@ -231,9 +239,9 @@ def scan(api: Any, slot_end_ms: int, cfg: ScanConfig, test: bool = False) -> Dic
     checked = failed = 0
     for s in syms:
         try:
-            k4 = api.klines(s, 240, slot_end_ms)
+            k4 = api.klines(s, cfg.tf_min, slot_end_ms)
             checked += 1
-            if len(k4) < 60 or k4[-1, 0] + H4_MS != slot_end_ms:
+            if len(k4) < 60 or k4[-1, 0] + cfg.tf_ms != slot_end_ms:
                 continue
             shape = candle_shape(k4[-1])
             if shape:
@@ -241,8 +249,8 @@ def scan(api: Any, slot_end_ms: int, cfg: ScanConfig, test: bool = False) -> Dic
             p = find_pattern(k4, cfg)
             if p is None:
                 continue
-            k1: Optional[np.ndarray] = api.klines(s, 60, slot_end_ms)
-            if k1 is not None and (not len(k1) or k1[-1, 0] + H1_MS != slot_end_ms):
+            k1: Optional[np.ndarray] = api.klines(s, cfg.div_tf_min, slot_end_ms)
+            if k1 is not None and (not len(k1) or k1[-1, 0] + cfg.div_tf_min * 60_000 != slot_end_ms):
                 k1 = None
             x = build_signal(s, k4, k1, btc_pct, turn.get(s, 0.0), p[0], p[1], cfg)
             if x is not None:
@@ -269,10 +277,12 @@ def _link(symbol: str) -> str:
 def format_messages(res: Dict[str, Any], cfg: ScanConfig) -> List[str]:
     t = datetime.fromtimestamp(res["slot"] / 1000, tz=WARSAW).strftime("%d.%m %H:%M")
     test, sh = bool(res.get("test")), res.get("shapes")
+    tf, title_tf = ("1ч", "⏱ <b>РАЗВОРОТЫ 1 ЧАС") if cfg.tf_min == 60 else ("4ч", "🔎 <b>РАЗВОРОТЫ 4ч")
+    div_txt = "дивергенция на 15 минутах" if cfg.div_tf_min == 15 else "дивергенция на часе"
     sig: List[Signal] = res["signals"]
     head = ((f"🧪 <b>ТЕСТ СКАНЕРА | свеча закрылась {t}</b>\n"
              f"Условия ослаблены: только для проверки, не для входа\n" if test else
-             f"🔎 <b>РАЗВОРОТЫ 4ч | свеча закрылась {t}</b>\n")
+             f"{title_tf} | свеча закрылась {t}</b>\n")
             + f"Проверено монет: {res['checked']} (оборот от {cfg.min_turnover_usd / 1e6:g} млн $)" + (f", не загрузилось: {res['failed']}" if res["failed"] else "")
             + f" | BTC за 4ч: {res['btc_pct']:+.2f}%\n"
             + (f"На свече {t[-5:]}: доджи {len(sh['доджи'])}, молотов {len(sh['молот'])}, перевёрнутых {len(sh['перевёрнутый молот'])}\n" if sh else ""))
@@ -296,11 +306,11 @@ def format_messages(res: Dict[str, Any], cfg: ScanConfig) -> List[str]:
             f"Тейк <code>{_px(x.take)}</code> (+{x.take_pct:.1f}%)\n"
             f"Стоп <code>{_px(x.stop)}</code> (−{x.stop_pct:.1f}%)\n"
             f"{m(x.ok_vol)} объём {x.vol_pct:.0f}% от большой свечи\n"
-            f"{m(x.ok_rsi)} RSI 4ч: {x.rsi4h:.0f}\n"
+            f"{m(x.ok_rsi)} RSI {tf}: {x.rsi4h:.0f}\n"
             f"{m(x.ok_btc)} биткоин не против\n"
-            f"{m(x.ok_div)} дивергенция на часе{warn}"
+            f"{m(x.ok_div)} {div_txt}{warn}"
         )
-    blocks.append(("⭐ есть дивергенция на часе, такие сильнее.\n" if any(x.ok_div for x in sig[: cfg.max_signals]) else "")
+    blocks.append((f"⭐ есть {div_txt}, такие сильнее.\n" if any(x.ok_div for x in sig[: cfg.max_signals]) else "")
                   + "ℹ️ Это подсказка. Бот по этим сигналам не торгует.")
     out: List[str] = []
     for b in blocks:
@@ -316,37 +326,39 @@ class ReversalScanner:
     def __init__(self, cfg: ScanConfig, journal: Any, send_fn: Callable[[str], None], api: Any = None) -> None:
         self.cfg, self.journal, self.send_fn = cfg, journal, send_fn
         self.api = api
+        sfx = "" if cfg.tf_min == 240 else f"_{cfg.tf_min}m"
+        self.kv_on, self.kv_slot, self.kv_rules = KV_ON + sfx, KV_SLOT + sfx, KV_RULES + sfx
         self._lock = threading.Lock()
         self._running = False
         self._fails: Dict[int, int] = {}
         self._next_try_ms = 0
 
     def is_on(self) -> bool:
-        return self.cfg.enabled and str(self.journal.get_kv(KV_ON, "1") or "1") == "1"
+        return self.cfg.enabled and str(self.journal.get_kv(self.kv_on, "1") or "1") == "1"
 
     def _rules(self) -> str:
         c = self.cfg
         return f"{c.big_body_atr:g}|{c.min_confirmations}|{c.min_take_pct:g}|{c.min_turnover_usd:g}"
 
     def _mark_done(self, slot: int) -> None:
-        self.journal.set_kv(KV_SLOT, str(slot))
-        self.journal.set_kv(KV_RULES, self._rules())
+        self.journal.set_kv(self.kv_slot, str(slot))
+        self.journal.set_kv(self.kv_rules, self._rules())
 
     def set_on(self, on: bool) -> None:
-        self.journal.set_kv(KV_ON, "1" if on else "0")
+        self.journal.set_kv(self.kv_on, "1" if on else "0")
 
     def due_slot(self, now_ms: int) -> Optional[int]:
-        """Close time of the 4h candle to scan now, or None."""
-        slot = now_ms // H4_MS * H4_MS
+        """Close time of the candle to scan now, or None."""
+        slot = now_ms // self.cfg.tf_ms * self.cfg.tf_ms
         if now_ms - slot < self.cfg.delay_sec * 1000 or now_ms < self._next_try_ms:
             return None
-        if (self.journal.get_kv(KV_RULES, "") or "") != self._rules():
+        if (self.journal.get_kv(self.kv_rules, "") or "") != self._rules():
             return slot
-        last = int(self.journal.get_kv(KV_SLOT, "0") or "0")
+        last = int(self.journal.get_kv(self.kv_slot, "0") or "0")
         if last >= slot:
             return None
-        if last and now_ms - slot > 90 * 60_000:  # the bot was down: an old candle is not a fresh signal
-            self.journal.set_kv(KV_SLOT, str(slot))
+        if last and now_ms - slot > min(90 * 60_000, self.cfg.tf_ms // 2):  # the bot was down: an old candle is not a fresh signal
+            self.journal.set_kv(self.kv_slot, str(slot))
             return None
         return slot
 
@@ -362,9 +374,9 @@ class ReversalScanner:
             return False
 
     def run_now(self, test: bool = False) -> bool:
-        """Manual run from Telegram for the last closed 4h candle. False when a scan is already running.
+        """Manual run from Telegram for the last closed candle. False when a scan is already running.
         test: weak conditions and the names of all dojis / hammers of that candle, to compare them with a chart."""
-        return self._start(int(time.time() * 1000) // H4_MS * H4_MS, manual=True, test=test)
+        return self._start(int(time.time() * 1000) // self.cfg.tf_ms * self.cfg.tf_ms, manual=True, test=test)
 
     def _start(self, slot: int, manual: bool, test: bool = False) -> bool:
         with self._lock:
@@ -382,11 +394,13 @@ class ReversalScanner:
         try:
             cfg = replace(self.cfg, big_body_atr=0.5, min_confirmations=1, min_take_pct=0.3, max_signals=10) if test else self.cfg
             res = scan(self.api or BybitPublic(self.cfg.requests_per_sec), slot, cfg, test=test)
-            for part in format_messages(res, cfg):
-                self.send_fn(part)
+            new_rules = (self.journal.get_kv(self.kv_rules, "") or "") != self._rules()  # first run: show that it works
+            if res["signals"] or cfg.send_empty or manual or new_rules:
+                for part in format_messages(res, cfg):
+                    self.send_fn(part)
             if not test:
                 self._mark_done(slot)
-            logger.info("Reversal scan done: %d coins, %d signals", res["checked"], len(res["signals"]))
+            logger.info("Reversal scan %dm done: %d coins, %d signals", cfg.tf_min, res["checked"], len(res["signals"]))
         except Exception as exc:
             logger.warning("Reversal scan failed (no trading impact): %s", exc)
             n = self._fails[slot] = self._fails.get(slot, 0) + 1
