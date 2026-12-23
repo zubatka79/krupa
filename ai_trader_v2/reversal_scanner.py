@@ -25,6 +25,7 @@ H4_MS = 4 * H1_MS
 BASE_URL = "https://api.bybit.com"
 KV_ON = "rev_scan_on"
 KV_SLOT = "rev_scan_slot"
+KV_RULES = "rev_scan_rules"  # rules of the last scan: after a change the last closed candle is scanned again
 CRYPTO_TYPES = {"", "innovation", "adventure"}  # symbolType of ordinary crypto perps; stock/commodity/forex/etf are skipped
 SKIP_BASES = {
     "BTC", "BTCDOM", "XAUT", "PAXG", "XAU", "XAG", "USDC", "USDE", "DAI", "FDUSD", "TUSD", "USD1", "PYUSD", "RLUSD",
@@ -37,7 +38,7 @@ WARSAW = ZoneInfo("Europe/Warsaw")
 class ScanConfig:
     enabled: bool = False
     min_confirmations: int = 2
-    big_body_atr: float = 1.5
+    big_body_atr: float = 1.0
     min_take_pct: float = 0.5
     delay_sec: int = 240          # after the 4h close, so it never competes with the trading scan
     requests_per_sec: float = 8.0
@@ -325,6 +326,14 @@ class ReversalScanner:
     def is_on(self) -> bool:
         return self.cfg.enabled and str(self.journal.get_kv(KV_ON, "1") or "1") == "1"
 
+    def _rules(self) -> str:
+        c = self.cfg
+        return f"{c.big_body_atr:g}|{c.min_confirmations}|{c.min_take_pct:g}|{c.min_turnover_usd:g}"
+
+    def _mark_done(self, slot: int) -> None:
+        self.journal.set_kv(KV_SLOT, str(slot))
+        self.journal.set_kv(KV_RULES, self._rules())
+
     def set_on(self, on: bool) -> None:
         self.journal.set_kv(KV_ON, "1" if on else "0")
 
@@ -333,6 +342,8 @@ class ReversalScanner:
         slot = now_ms // H4_MS * H4_MS
         if now_ms - slot < self.cfg.delay_sec * 1000 or now_ms < self._next_try_ms:
             return None
+        if (self.journal.get_kv(KV_RULES, "") or "") != self._rules():
+            return slot
         last = int(self.journal.get_kv(KV_SLOT, "0") or "0")
         if last >= slot:
             return None
@@ -376,7 +387,7 @@ class ReversalScanner:
             for part in format_messages(res, cfg):
                 self.send_fn(part)
             if not test:
-                self.journal.set_kv(KV_SLOT, str(slot))
+                self._mark_done(slot)
             logger.info("Reversal scan done: %d coins, %d signals", res["checked"], len(res["signals"]))
         except Exception as exc:
             logger.warning("Reversal scan failed (no trading impact): %s", exc)
@@ -384,7 +395,7 @@ class ReversalScanner:
             self._next_try_ms = int(time.time() * 1000) + 5 * 60_000
             if manual or n >= 3:
                 if not manual:
-                    self.journal.set_kv(KV_SLOT, str(slot))
+                    self._mark_done(slot)
                 self.send_fn(f"🔎 Сканер разворотов: не получилось проверить монеты ({html.escape(str(exc)[:150])}). На торговлю бота это не влияет.")
         finally:
             with self._lock:

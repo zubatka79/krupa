@@ -122,7 +122,7 @@ def test_failure_is_reported_once_and_does_not_raise():
 
 def test_config_on_for_bybit():
     c = RS.ScanConfig.from_cfg(_load_cfg()["reversal_scanner"])
-    assert c.enabled and c.min_confirmations == 2 and c.min_turnover_usd == 5e6 and not RS.ScanConfig.from_cfg(None).enabled
+    assert c.enabled and c.min_confirmations == 2 and c.min_turnover_usd == 5e6 and c.big_body_atr == 1.0 and not RS.ScanConfig.from_cfg(None).enabled
 
 
 def test_status_buttons():
@@ -162,3 +162,15 @@ def test_test_run_looks_back_and_does_not_touch_the_schedule():
                                 "symbols": lambda self: real.symbols(), "turnovers": lambda self: real.turnovers()})()
         assert sc.run_now(test=True); _wait(sc)
         assert "ТЕСТ" in sent[0] and j.get_kv(RS.KV_SLOT, "") in ("", None)
+
+
+def test_changed_rules_rescan_the_last_candle_once():
+    with tempfile.TemporaryDirectory() as d:
+        j = VikaJournal(Path(d) / "j.db"); sent = []
+        j.set_kv(RS.KV_SLOT, str(SLOT))  # already scanned with the old rules, no rules stored yet
+        sc = RS.ReversalScanner(CFG, j, sent.append, api=_Api(_k4()))
+        late = SLOT + 2 * 3_600_000
+        assert sc.tick(late); _wait(sc)
+        assert sent and not sc.tick(late + 60_000)
+        assert not RS.ReversalScanner(CFG, j, sent.append, api=_Api(_k4())).tick(late + 60_000)  # a restart does not repeat it
+        assert RS.ReversalScanner(RS.ScanConfig(enabled=True, big_body_atr=1.4), j, sent.append).due_slot(late + 60_000) == SLOT
