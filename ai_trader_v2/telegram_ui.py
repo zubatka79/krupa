@@ -91,6 +91,7 @@ class VikaTelegramUI:
         self.get_r3_status = get_r3_status
         self.news: Any = None  # NewsWatch, attached by the runner
         self.skipped: Any = None  # SkippedJournal, attached by the runner
+        self.rev_scanner: Any = None  # ReversalScanner, attached by the runner
         self.executor = executor
         self.journal = journal
         self.get_latest_evals = get_latest_evals
@@ -351,6 +352,11 @@ class VikaTelegramUI:
                 ),
                 *(
                     OWN.status_rows(getattr(getattr(self, "executor", None), "own", OWN.OwnConfig(False, 0.1, 72, ())), self.journal)
+                ),
+                *(
+                    [[{"text": f"🔎 Развороты 4ч: {'ВКЛ' if rs.is_on() else 'ВЫКЛ'}", "callback_data": "rev_toggle"},
+                      {"text": "🔄 Проверить сейчас", "callback_data": "rev_now"}]]
+                    if (rs := getattr(self, "rev_scanner", None)) is not None and rs.cfg.enabled else []
                 ),
                 *(
                     [[{"text": "📅 Снять только дневной стоп", "callback_data": "reset_daily_prompt"}]]
@@ -1281,6 +1287,18 @@ class VikaTelegramUI:
                     self.edit_message_text(cid, msg_id, txt, reply_markup=kb)
                 else:
                     self.send_message(txt, reply_markup=kb, chat_id=cid)
+            elif cdata == "rev_toggle" and self.rev_scanner is not None:
+                new_on = not self.rev_scanner.is_on()
+                self.rev_scanner.set_on(new_on)
+                self._answer_callback(cq["id"], f"🔎 Развороты 4ч: {'ВКЛ' if new_on else 'ВЫКЛ'}")
+                kb = self._status_inline_keyboard(); txt = self.format_status()
+                if msg_id > 0:
+                    self.edit_message_text(cid, msg_id, txt, reply_markup=kb)
+                else:
+                    self.send_message(txt, reply_markup=kb, chat_id=cid)
+            elif cdata == "rev_now" and self.rev_scanner is not None:
+                started = self.rev_scanner.run_now()
+                self._answer_callback(cq["id"], "🔎 Проверяю, ответ через пару минут" if started else "🔎 Проверка уже идёт")
             elif cdata == "own_time_exit":
                 new_on = not OWN.time_exit_on(self.journal)
                 self.journal.set_kv("own_time_exit", "1" if new_on else "0")

@@ -1,0 +1,362 @@
+"""4h reversal scanner (information only): a big 4h candle followed by a doji / hammer, with confirmations.
+
+After every 4h close it checks all crypto USDT perpetuals on Bybit (public market data, no API keys) and sends one
+Telegram message. It never opens, closes or blocks trades: it has no access to the executor.
+"""
+from __future__ import annotations
+
+import html
+import logging
+import threading
+import time
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
+
+import numpy as np
+import pandas as pd
+import requests
+
+logger = logging.getLogger(__name__)
+
+H1_MS = 3_600_000
+H4_MS = 4 * H1_MS
+BASE_URL = "https://api.bybit.com"
+KV_ON = "rev_scan_on"
+KV_SLOT = "rev_scan_slot"
+CRYPTO_TYPES = {"", "innovation", "adventure"}  # symbolType of ordinary crypto perps; stock/commodity/forex/etf are skipped
+SKIP_BASES = {
+    "BTC", "BTCDOM", "XAUT", "PAXG", "XAU", "XAG", "USDC", "USDE", "DAI", "FDUSD", "TUSD", "USD1", "PYUSD", "RLUSD",
+    "USDD", "USDP", "EUR", "EURC", "EURT", "GBP",
+}
+WARSAW = ZoneInfo("Europe/Warsaw")
+
+
+@dataclass(frozen=True)
+class ScanConfig:
+    enabled: bool = False
+    min_confirmations: int = 2
+    big_body_atr: float = 1.5
+    min_take_pct: float = 0.5
+    delay_sec: int = 240          # after the 4h close, so it never competes with the trading scan
+    requests_per_sec: float = 8.0
+    low_turnover_usd: float = 5_000_000.0
+    max_signals: int = 20
+
+    @staticmethod
+    def from_cfg(cfg: Optional[Dict[str, Any]]) -> "ScanConfig":
+        c = cfg or {}
+        d = ScanConfig()
+        return ScanConfig(**{k: type(getattr(d, k))(c.get(k, getattr(d, k))) for k in d.__dataclass_fields__})
+
+
+@dataclass(frozen=True)
+class Signal:
+    symbol: str
+    side: str
+    pattern: str
+    entry: float
+    take: float
+    stop: float
+    take_pct: float
+    stop_pct: float
+    vol_pct: float
+    rsi4h: float
+    btc_pct: float
+    ok_vol: bool
+    ok_rsi: bool
+    ok_btc: bool
+    ok_div: bool
+    turnover: float = 0.0
+
+    @property
+    def confirmations(self) -> int:
+        return int(self.ok_vol) + int(self.ok_rsi) + int(self.ok_btc) + int(self.ok_div)
+
+
+# ---------------------------------------------------------------- rules (pure)
+def _rsi(c: np.ndarray, n: int = 14) -> np.ndarray:
+    d = pd.Series(c).diff()
+    up = d.clip(lower=0).ewm(alpha=1 / n, adjust=False).mean()
+    dn = (-d.clip(upper=0)).ewm(alpha=1 / n, adjust=False).mean()
+    return (100 - 100 / (1 + up / (dn + 1e-12))).to_numpy()
+
+
+def _atr(k: np.ndarray, n: int = 14) -> np.ndarray:
+    h, l, c = k[:, 2], k[:, 3], k[:, 4]
+    pc = np.r_[c[0], c[:-1]]
+    tr = np.maximum(h - l, np.maximum(np.abs(h - pc), np.abs(l - pc)))
+    return pd.Series(tr).ewm(alpha=1 / n, adjust=False).mean().to_numpy()
+
+
+def find_pattern(k4: np.ndarray, cfg: ScanConfig) -> Optional[Tuple[int, str]]:
+    """k4 rows: ts, open, high, low, close, volume (closed 4h candles). Returns (side, pattern) for the last candle."""
+    if len(k4) < 60 or k4[-1, 0] - k4[-2, 0] != H4_MS:
+        return None
+    body = k4[-2, 4] - k4[-2, 1]
+    if body == 0 or abs(body) < cfg.big_body_atr * _atr(k4)[-2]:
+        return None
+    side = 1 if body < 0 else -1
+    o, h, l, c = k4[-1, 1:5]
+    rng = h - l
+    if rng <= 0:
+        return None
+    b = abs(c - o)
+    up, lo = h - max(o, c), min(o, c) - l
+    tail, other = (lo, up) if side > 0 else (up, lo)
+    if b <= 0.1 * rng:
+        return side, "доджи"
+    if tail >= 2 * b and other <= 0.15 * rng:
+        return side, "молот" if side > 0 else "перевёрнутый молот"
+    return None
+
+
+def has_divergence(k1: np.ndarray, side: int) -> bool:
+    """1h RSI divergence: extreme of the last 8 candles against the extreme of the 30 candles before them."""
+    if len(k1) < 60:
+        return False
+    r = _rsi(k1[:, 4])
+    n = len(k1)
+    if side > 0:
+        x = k1[:, 3]
+        a, p = n - 8 + int(np.argmin(x[-8:])), n - 38 + int(np.argmin(x[-38:-8]))
+        return bool(x[a] < x[p] and r[a] >= r[p] + 3)
+    x = k1[:, 2]
+    a, p = n - 8 + int(np.argmax(x[-8:])), n - 38 + int(np.argmax(x[-38:-8]))
+    return bool(x[a] > x[p] and r[a] <= r[p] - 3)
+
+
+def build_signal(symbol: str, k4: np.ndarray, k1: Optional[np.ndarray], btc_pct: float, turnover: float,
+                 side: int, pattern: str, cfg: ScanConfig) -> Optional[Signal]:
+    big, last = k4[-2], k4[-1]
+    entry, take = float(last[4]), float((big[1] + big[4]) / 2)
+    stop = float(last[3] * 0.999 if side > 0 else last[2] * 1.001)
+    take_pct, stop_pct = side * (take / entry - 1) * 100, side * (1 - stop / entry) * 100
+    if take_pct < cfg.min_take_pct:
+        return None
+    r = _rsi(k4[:, 4])[-2:]
+    s = Signal(
+        symbol=symbol, side="LONG" if side > 0 else "SHORT", pattern=pattern, entry=entry, take=take, stop=stop,
+        take_pct=take_pct, stop_pct=stop_pct, vol_pct=float(last[5] / big[5] * 100) if big[5] > 0 else 999.0,
+        rsi4h=float(r.min() if side > 0 else r.max()), btc_pct=btc_pct,
+        ok_vol=bool(last[5] < big[5]), ok_rsi=bool(r.min() < 30 if side > 0 else r.max() > 70),
+        ok_btc=bool(btc_pct >= -0.5 if side > 0 else btc_pct <= 0.5),
+        ok_div=bool(k1 is not None and has_divergence(k1, side)), turnover=turnover,
+    )
+    return s if s.confirmations >= cfg.min_confirmations else None
+
+
+# ---------------------------------------------------------------- Bybit public data
+class BybitPublic:
+    def __init__(self, rps: float, session: Any = None) -> None:
+        self.s = session or requests.Session()
+        self.gap = 1.0 / max(rps, 0.5)
+        self._last = 0.0
+
+    def get(self, path: str, **params: Any) -> Dict[str, Any]:
+        err: Any = None
+        for attempt in range(3):
+            wait = self._last + self.gap - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            self._last = time.monotonic()
+            try:
+                r = self.s.get(BASE_URL + path, params=params, timeout=10)
+                if r.status_code == 200:
+                    d = r.json()
+                    if d.get("retCode") == 0:
+                        return d["result"]
+                    err = f"retCode {d.get('retCode')} {d.get('retMsg')}"
+                else:
+                    err = f"HTTP {r.status_code}"
+            except Exception as exc:
+                err = str(exc)[:150]
+            time.sleep(self.gap * 8 * (attempt + 1))
+        raise RuntimeError(f"{path}: {err}")
+
+    def symbols(self) -> List[str]:
+        out, cur = [], ""
+        for _ in range(20):
+            p = {"category": "linear", "limit": 1000}
+            if cur:
+                p["cursor"] = cur
+            res = self.get("/v5/market/instruments-info", **p)
+            out += [str(x["symbol"]) for x in res.get("list") or [] if is_altcoin_perp(x)]
+            cur = res.get("nextPageCursor") or ""
+            if not cur:
+                break
+        return sorted(set(out))
+
+    def turnovers(self) -> Dict[str, float]:
+        res = self.get("/v5/market/tickers", category="linear")
+        return {str(x["symbol"]): float(x.get("turnover24h") or 0) for x in res.get("list") or []}
+
+    def klines(self, symbol: str, minutes: int, end_ms: int, limit: int = 200) -> np.ndarray:
+        """Closed candles only, oldest first: every candle closes at or before end_ms."""
+        res = self.get("/v5/market/kline", category="linear", symbol=symbol, interval=str(minutes), end=end_ms - 1, limit=limit)
+        rows = sorted(([float(v) for v in x[:6]] for x in res.get("list") or []), key=lambda x: x[0])
+        rows = [x for x in rows if x[0] + minutes * 60_000 <= end_ms]
+        return np.array(rows, dtype=float) if rows else np.empty((0, 6))
+
+
+def is_altcoin_perp(x: Dict[str, Any]) -> bool:
+    base = str(x.get("baseCoin") or "").upper()
+    return (x.get("quoteCoin") == "USDT" and x.get("contractType") == "LinearPerpetual" and x.get("status") == "Trading"
+            and str(x.get("symbolType") or "").lower() in CRYPTO_TYPES and base not in SKIP_BASES)
+
+
+# ---------------------------------------------------------------- scan + text
+def scan(api: Any, slot_end_ms: int, cfg: ScanConfig) -> Dict[str, Any]:
+    """Scan the 4h candle that closed at slot_end_ms."""
+    btc = api.klines("BTCUSDT", 240, slot_end_ms, 5)
+    if len(btc) < 2 or btc[-1, 0] + H4_MS != slot_end_ms:
+        raise RuntimeError("нет закрытой 4ч свечи BTC")
+    btc_pct = float((btc[-1, 4] / btc[-2, 4] - 1) * 100)
+    syms = api.symbols()
+    if not syms:
+        raise RuntimeError("пустой список пар")
+    turn = api.turnovers()
+    sig: List[Signal] = []
+    checked = failed = 0
+    for s in syms:
+        try:
+            k4 = api.klines(s, 240, slot_end_ms)
+            checked += 1
+            if len(k4) < 60 or k4[-1, 0] + H4_MS != slot_end_ms:
+                continue
+            p = find_pattern(k4, cfg)
+            if p is None:
+                continue
+            k1 = api.klines(s, 60, slot_end_ms)
+            if len(k1) and k1[-1, 0] + H1_MS != slot_end_ms:
+                k1 = None
+            x = build_signal(s, k4, k1, btc_pct, turn.get(s, 0.0), p[0], p[1], cfg)
+            if x is not None:
+                sig.append(x)
+        except Exception as exc:
+            failed += 1
+            logger.info("Reversal scan %s: %s", s, exc)
+    if failed > len(syms) / 2:
+        raise RuntimeError(f"не загрузилось {failed} пар из {len(syms)}")
+    sig.sort(key=lambda x: (-x.confirmations, -x.turnover))
+    return {"slot": slot_end_ms, "checked": checked, "failed": failed, "signals": sig, "btc_pct": btc_pct}
+
+
+def _px(v: float) -> str:
+    return f"{v:.6g}" if v < 100_000 else f"{v:.0f}"
+
+
+def format_messages(res: Dict[str, Any], cfg: ScanConfig) -> List[str]:
+    t = datetime.fromtimestamp(res["slot"] / 1000, tz=WARSAW).strftime("%d.%m %H:%M")
+    sig: List[Signal] = res["signals"]
+    head = (f"🔎 <b>РАЗВОРОТЫ 4ч | свеча закрылась {t}</b>\n"
+            f"Проверено монет: {res['checked']}" + (f", не загрузилось: {res['failed']}" if res["failed"] else "")
+            + f" | BTC за 4ч: {res['btc_pct']:+.2f}%\n")
+    if not sig:
+        return [head + "Сигналов нет."]
+    blocks = [head + f"Сигналов: <b>{len(sig)}</b>" + (f", показаны первые {cfg.max_signals}" if len(sig) > cfg.max_signals else "")]
+    m = lambda ok: "✅" if ok else "❌"
+    for i, x in enumerate(sig[: cfg.max_signals], 1):
+        coin = html.escape(x.symbol.replace("USDT", ""))
+        warn = ""
+        if x.turnover < cfg.low_turnover_usd:
+            warn += f"\n⚠️ мало денег в паре: {x.turnover / 1e6:.1f} млн $ за сутки"
+        if x.stop_pct > 8:
+            warn += "\n⚠️ стоп далеко: на плече 10 ликвидация будет раньше"
+        blocks.append(
+            f"{i}. {'🟢 ЛОНГ' if x.side == 'LONG' else '🔴 ШОРТ'} "
+            f"<a href=\"https://www.bybit.com/trade/usdt/{html.escape(x.symbol)}\"><b>{coin}</b></a> — {x.pattern}, "
+            f"подтверждений <b>{x.confirmations} из 4</b>\n"
+            f"Вход <code>{_px(x.entry)}</code>\n"
+            f"Тейк <code>{_px(x.take)}</code> (+{x.take_pct:.1f}%)\n"
+            f"Стоп <code>{_px(x.stop)}</code> (−{x.stop_pct:.1f}%)\n"
+            f"{m(x.ok_vol)} объём {x.vol_pct:.0f}% от большой свечи\n"
+            f"{m(x.ok_rsi)} RSI 4ч: {x.rsi4h:.0f}\n"
+            f"{m(x.ok_btc)} биткоин не против\n"
+            f"{m(x.ok_div)} дивергенция на часе{warn}"
+        )
+    blocks.append("ℹ️ Это подсказка. Бот по этим сигналам не торгует.")
+    out: List[str] = []
+    for b in blocks:
+        if out and len(out[-1]) + len(b) + 2 <= 3800:
+            out[-1] += "\n\n" + b
+        else:
+            out.append(b)
+    return out
+
+
+# ---------------------------------------------------------------- background job
+class ReversalScanner:
+    def __init__(self, cfg: ScanConfig, journal: Any, send_fn: Callable[[str], None], api: Any = None) -> None:
+        self.cfg, self.journal, self.send_fn = cfg, journal, send_fn
+        self.api = api
+        self._lock = threading.Lock()
+        self._running = False
+        self._fails: Dict[int, int] = {}
+        self._next_try_ms = 0
+
+    def is_on(self) -> bool:
+        return self.cfg.enabled and str(self.journal.get_kv(KV_ON, "1") or "1") == "1"
+
+    def set_on(self, on: bool) -> None:
+        self.journal.set_kv(KV_ON, "1" if on else "0")
+
+    def due_slot(self, now_ms: int) -> Optional[int]:
+        """Close time of the 4h candle to scan now, or None."""
+        slot = now_ms // H4_MS * H4_MS
+        if now_ms - slot < self.cfg.delay_sec * 1000 or now_ms < self._next_try_ms:
+            return None
+        last = int(self.journal.get_kv(KV_SLOT, "0") or "0")
+        if last >= slot:
+            return None
+        if last and now_ms - slot > 90 * 60_000:  # the bot was down: an old candle is not a fresh signal
+            self.journal.set_kv(KV_SLOT, str(slot))
+            return None
+        return slot
+
+    def tick(self, now_ms: int) -> bool:
+        """Called from the main loop; starts a background thread when a scan is due. Never raises."""
+        try:
+            if not self.is_on():
+                return False
+            slot = self.due_slot(now_ms)
+            return slot is not None and self._start(slot, manual=False)
+        except Exception as exc:
+            logger.warning("Reversal scanner tick failed (no trading impact): %s", exc)
+            return False
+
+    def run_now(self) -> bool:
+        """Manual run from Telegram for the last closed 4h candle. False when a scan is already running."""
+        return self._start(int(time.time() * 1000) // H4_MS * H4_MS, manual=True)
+
+    def _start(self, slot: int, manual: bool) -> bool:
+        with self._lock:
+            if self._running:
+                return False
+            self._running = True
+        try:
+            threading.Thread(target=self._work, args=(slot, manual), name="reversal-scan", daemon=True).start()
+        except Exception:
+            self._running = False
+            raise
+        return True
+
+    def _work(self, slot: int, manual: bool) -> None:
+        try:
+            res = scan(self.api or BybitPublic(self.cfg.requests_per_sec), slot, self.cfg)
+            for part in format_messages(res, self.cfg):
+                self.send_fn(part)
+            self.journal.set_kv(KV_SLOT, str(slot))
+            logger.info("Reversal scan done: %d coins, %d signals", res["checked"], len(res["signals"]))
+        except Exception as exc:
+            logger.warning("Reversal scan failed (no trading impact): %s", exc)
+            n = self._fails[slot] = self._fails.get(slot, 0) + 1
+            self._next_try_ms = int(time.time() * 1000) + 5 * 60_000
+            if manual or n >= 3:
+                if not manual:
+                    self.journal.set_kv(KV_SLOT, str(slot))
+                self.send_fn(f"🔎 Сканер разворотов: не получилось проверить монеты ({html.escape(str(exc)[:150])}). На торговлю бота это не влияет.")
+        finally:
+            with self._lock:
+                self._running = False
