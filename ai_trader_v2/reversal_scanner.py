@@ -41,7 +41,7 @@ class ScanConfig:
     min_take_pct: float = 0.5
     delay_sec: int = 240          # after the 4h close, so it never competes with the trading scan
     requests_per_sec: float = 8.0
-    low_turnover_usd: float = 5_000_000.0
+    min_turnover_usd: float = 5_000_000.0  # 24h turnover; smaller coins are not scanned
     max_signals: int = 20
 
     @staticmethod
@@ -224,10 +224,10 @@ def scan(api: Any, slot_end_ms: int, cfg: ScanConfig, candles: int = 1) -> Dict[
     if any(t not in close or t - H4_MS not in close for t in slots):
         raise RuntimeError("нет закрытой 4ч свечи BTC")
     btc_pct = {t: (close[t] / close[t - H4_MS] - 1) * 100 for t in slots}
-    syms = api.symbols()
+    turn = api.turnovers()
+    syms = [s for s in api.symbols() if turn.get(s, 0.0) >= cfg.min_turnover_usd]
     if not syms:
         raise RuntimeError("пустой список пар")
-    turn = api.turnovers()
     sig: List[Signal] = []
     shapes = {"доджи": 0, "молот": 0, "перевёрнутый молот": 0}
     checked = failed = 0
@@ -277,7 +277,7 @@ def format_messages(res: Dict[str, Any], cfg: ScanConfig) -> List[str]:
     head = ((f"🧪 <b>ТЕСТ СКАНЕРА | последние {res['candles']} свечей, до {t}</b>\n"
              f"Условия ослаблены: только для проверки, не для входа\n" if test else
              f"🔎 <b>РАЗВОРОТЫ 4ч | свеча закрылась {t}</b>\n")
-            + f"Проверено монет: {res['checked']}" + (f", не загрузилось: {res['failed']}" if res["failed"] else "")
+            + f"Проверено монет: {res['checked']} (оборот от {cfg.min_turnover_usd / 1e6:g} млн $)" + (f", не загрузилось: {res['failed']}" if res["failed"] else "")
             + f" | BTC за 4ч: {res['btc_pct']:+.2f}%\n"
             + (f"На свече {t[-5:]}: доджи {sh['доджи']}, молотов {sh['молот']}, перевёрнутых {sh['перевёрнутый молот']}\n" if sh else ""))
     if not sig:
@@ -287,8 +287,6 @@ def format_messages(res: Dict[str, Any], cfg: ScanConfig) -> List[str]:
     for i, x in enumerate(sig[: cfg.max_signals], 1):
         coin = html.escape(x.symbol.replace("USDT", ""))
         warn = ""
-        if x.turnover < cfg.low_turnover_usd:
-            warn += f"\n⚠️ мало денег в паре: {x.turnover / 1e6:.1f} млн $ за сутки"
         if x.stop_pct > 8:
             warn += "\n⚠️ стоп далеко: на плече 10 ликвидация будет раньше"
         blocks.append(
