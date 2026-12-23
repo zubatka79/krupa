@@ -152,8 +152,8 @@ def test_test_run_shows_only_the_last_candle_and_names():
     res = RS.scan(_Api(k), SLOT, RS.ScanConfig(enabled=True, big_body_atr=0.5, min_confirmations=1), test=True)
     assert len(res["signals"]) == 3 and {x.entry for x in res["signals"]} == {90.1}
     txt = RS.format_messages(res, CFG)[0]
-    assert "ТЕСТ СКАНЕРА | свеча закрылась" in txt and "не для входа" in txt and "доджи 3" in txt and "Доджи: AAA, BBB, CCC" in txt
-    assert "Доджи: AAA" not in RS.format_messages(RS.scan(_Api(k), SLOT, CFG), CFG)[0]
+    assert "ТЕСТ СКАНЕРА | свеча закрылась" in txt and "не для входа" in txt and "доджи 3" in txt and txt.count("https://www.bybit.com/trade/usdt/AAAUSDT") == 2 and "Доджи: <a href" in txt
+    assert "Доджи: <a" not in RS.format_messages(RS.scan(_Api(k), SLOT, CFG), CFG)[0]
     with tempfile.TemporaryDirectory() as d:
         j = VikaJournal(Path(d) / "j.db"); sent = []
         sc = RS.ReversalScanner(CFG, j, sent.append)
