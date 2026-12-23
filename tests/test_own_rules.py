@@ -201,3 +201,18 @@ def test_dd_halt_stops_main_bot_only_and_resets():
         assert ex.open_signal(_ev(st, int(time.time() * 1000) - M15), own=st) is not None   # own coins keep trading
         ex.reset_dd_halt()  # peak restarts from the fresh exchange balance
         assert journal.get_kv("dd_halt") == "0" and abs(float(journal.get_kv("dd_peak")) - 1290.0) < 0.01
+
+
+def test_wild_coins_get_no_new_entries_but_keep_their_rules():
+    cfg = json.load(open(Path(__file__).resolve().parents[1] / "ai_trader_v2" / "config_ai_trader.json", encoding="utf-8"))
+    oc = OWN.OwnConfig.from_cfg(cfg["own_coins"])
+    wild = {c + "USDT" for c in "DYDX GALA NEAR SOL ICP AAVE XMR HBAR LTC UNI".split()}
+    assert {s.symbol for s in oc.strategies if s.off} == wild
+    assert sum(not s.off for s in oc.strategies) == 12
+
+    class J:
+        def get_kv(self, k, d=None): return "1"
+
+    for s in oc.strategies:
+        assert OWN.enabled(oc, J(), s) is (not s.off)
+        assert oc.by_key(s.key) is s  # an open position still finds its rules

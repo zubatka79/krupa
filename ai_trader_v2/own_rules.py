@@ -42,6 +42,7 @@ class OwnStrategy:
     cool_h: float = 0.0      # no new entry for this many hours after this strategy's stop
     max_hold_h: float = 0.0  # own time exit (0 = the common max_hold_hours)
     max_atr_pct: float = 0.0  # skip when ATR14 of the signal bar is above this % of price (0 = off)
+    off: bool = False        # no new entries (an already open position is still managed by these rules)
     show_tf: int = 0         # timeframe shown in Telegram when the rule builds 1h/4h bars from 15m (trig "ag:...")
 
     @property
@@ -70,7 +71,7 @@ class OwnConfig:
                 be_trig=float(be[0]) / 100.0, be_lock=float(be[1]) / 100.0,
                 trail_trig=float(tr[0]) / 100.0, trail_dist=float(tr[1]) / 100.0, tag=str(s.get("tag") or ""),
                 cool_h=float(s.get("cool_h", 0) or 0), max_hold_h=float(s.get("max_hold_h", 0) or 0), show_tf=int(s.get("show_tf", 0) or 0),
-                max_atr_pct=float(s.get("max_atr_pct", 0) or 0),
+                max_atr_pct=float(s.get("max_atr_pct", 0) or 0), off=bool(s.get("off", False)),
             ))
         return OwnConfig(bool(cfg.get("enabled", False)), float(cfg.get("margin_pct", 10.0)) / 100.0,
                          float(cfg.get("max_hold_hours", 72.0)), tuple(st))
@@ -88,7 +89,7 @@ def is_own_key(key: Any) -> bool:
 
 # ---------------------------------------------------------------- switches (Telegram)
 def enabled(cfg: OwnConfig, journal: Any, strat: Optional[OwnStrategy] = None) -> bool:
-    if not cfg.enabled:
+    if not cfg.enabled or (strat is not None and strat.off):
         return False
     try:
         if str(journal.get_kv("own_all", "1") or "1") != "1":
@@ -304,7 +305,7 @@ def status_rows(cfg: OwnConfig, journal: Any) -> List[List[Dict[str, str]]]:
 def list_rows(cfg: OwnConfig, journal: Any) -> List[List[Dict[str, str]]]:
     rows = []
     for st in cfg.strategies:
-        on = str(journal.get_kv(f"own_{st.key}", "1") or "1") == "1"
+        on = not st.off and str(journal.get_kv(f"own_{st.key}", "1") or "1") == "1"
         rows.append([{"text": f"{'✅' if on else '⛔'} {label(st)}", "callback_data": f"own_t:{st.key}"}])
     return rows
 
