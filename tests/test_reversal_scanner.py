@@ -123,7 +123,7 @@ def test_failure_is_reported_once_and_does_not_raise():
 
 def test_config_on_for_bybit():
     c = RS.ScanConfig.from_cfg(_load_cfg()["reversal_scanner"])
-    assert c.enabled and c.min_confirmations == 2 and c.min_turnover_usd == 5e6 and c.big_body_atr == 0.8 and not RS.ScanConfig.from_cfg(None).enabled
+    assert c.enabled and c.min_confirmations == 2 and c.min_turnover_usd == 2.5e6 and c.big_body_atr == 0.8 and not RS.ScanConfig.from_cfg(None).enabled
 
 
 def test_status_buttons():
@@ -223,7 +223,7 @@ def test_hourly_scan_is_separate_and_silent_when_empty():
         h1 = RS.ReversalScanner(CFG1, j, sent.append, api=_Api1(_k4()))
         t = SLOT + H1
         assert not h1.tick(t + 60_000) and h1.tick(t + 130_000); _wait(h1)
-        assert "РАЗВОРОТЫ 1 ЧАС" in sent[0] and "RSI 1ч" in sent[0] and "дивергенция на 15 минутах" in sent[0] and _Api1.asked == 3
+        assert "РАЗВОРОТЫ 1 ЧАС" in sent[0] and "RSI 1ч" in sent[0] and "дивергенция на 15 минутах" in sent[0] and _Api1.asked == 4  # turnover from 2.5M: the 4.9M coin is scanned too
         assert not h1.tick(t + 200_000) and h1.due_slot(t + H1 + 130_000) == t + H1 and h1.due_slot(t + 2 * H1 + 40 * 60_000) is None
         flat = _k4(); flat[-2, 1:] = [100.0, 100.5, 99.5, 100.0, 50.0]
         n = len(sent); h1.api = _Api1(flat)
@@ -232,3 +232,17 @@ def test_hourly_scan_is_separate_and_silent_when_empty():
         h1.set_on(False)
         h4 = RS.ReversalScanner(CFG, j, sent.append, api=_Api(_k4()))
         assert h4.is_on() and not h1.is_on() and h4.due_slot(SLOT + 300_000) == SLOT
+
+
+def test_only_candles_with_one_percent_net():
+    for name in ("reversal_scanner", "reversal_scanner_1h"):
+        c = RS.ScanConfig.from_cfg(_load_cfg()[name])
+        assert c.min_body_pct == 2.5 and c.min_take_pct == 1.2 and c.min_turnover_usd == 2.5e6
+    c = RS.ScanConfig(enabled=True, min_body_pct=2.5, min_take_pct=1.2)
+    calm = _k4()
+    calm[:-2, 2], calm[:-2, 3] = 100.1, 99.9                      # a calm coin: 2% is big for it, but too small for us
+    calm[-2, 1:] = [100.0, 100.1, 97.9, 98.0, 100.0]; calm[-1, 1:] = [98.0, 98.2, 97.6, 98.01, 40.0]
+    assert RS.find_pattern(calm, RS.ScanConfig(enabled=True)) and RS.find_pattern(calm, c) is None
+    calm[-2, 1:] = [100.0, 100.1, 97.2, 97.4, 100.0]; calm[-1, 1:] = [97.4, 97.6, 97.0, 97.41, 40.0]
+    assert RS.find_pattern(calm, c) == (1, "доджи")
+    assert all(x.take_pct >= 1.2 for x in RS.scan(_Api(calm), SLOT, c)["signals"]) and RS.scan(_Api(calm), SLOT, c)["signals"]
