@@ -38,6 +38,7 @@ from ai_trader_v2.vika_engine import CoinEvaluation, KEY_SHORT_NAMES, M15_MS
 from ai_trader_v2 import variant7 as V7
 from ai_trader_v2 import own_rules as OWN
 from ai_trader_v2 import eq_filter as EQF
+from ai_trader_v2 import spike_filter as SPK
 from ai_trader_v2_long.long_engine import LONG_KEY_SHORT_NAMES
 from bot.bybit_client import BybitClient, InstrumentSpec, fmt_num, round_step_down, round_tick
 
@@ -154,6 +155,11 @@ class VikaExecutor:
         self.eq_enabled = bool(_eq.get("enabled", False))
         self.eq_dist_pct = float(_eq.get("dist_pct", 1.0))
         self.eq_fetcher: Optional[Callable[[str], Any]] = None
+        # BTC volume spike filter (spike_filter.py): public Binance candles; needs spike_fetcher() -> DataFrame
+        self.spike_cfg = dict(cfg.get("spike_filter") or {})
+        self.spike_enabled = bool(self.spike_cfg.pop("enabled", False))
+        self.spike_fetcher: Optional[Callable[[], Any]] = None
+        self._spike_cache: Tuple[int, Any] = (0, None)  # (bar_ts, candles or the fetch error), one request per bar
         # called after a position closes when variant 7 touched it (skipped journal: 'what if without variant 7')
         self.on_v7_close: Optional[Callable[[Dict[str, Any], str, float, List[str]], None]] = None
         # Coins that do not open new positions while BTC is in storm (1D ATR > threshold).
@@ -1099,6 +1105,31 @@ class VikaExecutor:
             return None
         return lvl if hit else None
 
+    def _spike_share(self, ev: Any) -> Optional[float]:
+        """Taker buy share of the BTC spike that blocks this signal, None when free (or Binance has no data)."""
+        side = str(ev.final_signal or "")
+        if not self.spike_enabled or self.spike_fetcher is None or side not in ("LONG", "SHORT"):
+            return None
+        try:
+            bar_ts = int(ev.bar_ts)
+            if self._spike_cache[0] != bar_ts:
+                try:
+                    self._spike_cache = (bar_ts, self.spike_fetcher())
+                except Exception as exc:
+                    self._spike_cache = (bar_ts, exc)
+            data = self._spike_cache[1]
+            if isinstance(data, Exception):
+                raise data
+            hit, share = SPK.blocked(data, side, bar_ts, **self.spike_cfg)
+        except Exception as exc:  # no data -> the entry is not filtered, the owner is told
+            logger.warning("Spike filter unavailable for %s %s: %s", ev.symbol, side, exc)
+            self.notify_throttled(
+                "_last_spike_warn_ts", 6 * 3600.0,
+                "⚠️ <b>Фильтр всплеска не работает</b>: нет данных Binance. Бот торгует без него.",
+            )
+            return None
+        return share if hit else None
+
     def open_signal(
         self,
         ev: Any,
@@ -1108,6 +1139,7 @@ class VikaExecutor:
     ) -> Optional[int]:
         is_own = own is not None
         eq_hit = self._eq_level(ev)  # candle download stays outside the lock
+        spike_hit = self._spike_share(ev)
         with self._lock:
             self.last_skip_reason = None
             sym = str(ev.symbol)
@@ -1182,6 +1214,12 @@ class VikaExecutor:
             if eq_hit is not None:
                 self.last_skip_reason = "EQ_LEVEL"
                 logger.info("Skip %s %s: %s %.8g within %g%%", sym, side, "EQL" if side == "SHORT" else "EQH", eq_hit, self.eq_dist_pct)
+                return None
+
+            # BTC volume spike: no SHORT after heavy buying, no LONG after heavy selling
+            if spike_hit is not None:
+                self.last_skip_reason = "BTC_SPIKE"
+                logger.info("Skip %s %s: BTC volume spike, taker buy share %.2f", sym, side, spike_hit)
                 return None
 
             if self.journal.get_last_signal_bar_ts(sym, side) >= int(ev.bar_ts):
