@@ -490,6 +490,8 @@ class VikaRunner:
         # 4h reversal scanner: Telegram information only, never touches trades
         self.rev_scanner = RS.ReversalScanner(RS.ScanConfig.from_cfg(cfg.get("reversal_scanner")), self.journal, send_fn=self._notify)
         self.tg.rev_scanner = self.rev_scanner
+        self.rev_scanner_1h = RS.ReversalScanner(RS.ScanConfig.from_cfg(cfg.get("reversal_scanner_1h")), self.journal, send_fn=self._notify)
+        self.tg.rev_scanner_1h = self.rev_scanner_1h
         self._news_lock = threading.Lock()
         self._news_running = False
         self._news_last_mono: Optional[float] = None
@@ -1137,6 +1139,7 @@ class VikaRunner:
                 last_sync_ts = time.monotonic()
                 self._maybe_poll_news()
                 self.rev_scanner.tick(now_ms)
+                self.rev_scanner_1h.tick(now_ms)
 
             cur_bucket = now_ms // M15_MS
             ms_into_bar = now_ms % M15_MS

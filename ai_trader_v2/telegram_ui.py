@@ -92,6 +92,7 @@ class VikaTelegramUI:
         self.news: Any = None  # NewsWatch, attached by the runner
         self.skipped: Any = None  # SkippedJournal, attached by the runner
         self.rev_scanner: Any = None  # ReversalScanner, attached by the runner
+        self.rev_scanner_1h: Any = None  # the same for 1h candles
         self.executor = executor
         self.journal = journal
         self.get_latest_evals = get_latest_evals
@@ -358,6 +359,11 @@ class VikaTelegramUI:
                       {"text": "🔄 Проверить сейчас", "callback_data": "rev_now"}],
                      [{"text": "🧪 Тест сканера (слабые условия)", "callback_data": "rev_test"}]]
                     if (rs := getattr(self, "rev_scanner", None)) is not None and rs.cfg.enabled else []
+                ),
+                *(
+                    [[{"text": f"⏱ Развороты 1ч: {'ВКЛ' if r1.is_on() else 'ВЫКЛ'}", "callback_data": "rev1_toggle"},
+                      {"text": "🔄 Час сейчас", "callback_data": "rev1_now"}]]
+                    if (r1 := getattr(self, "rev_scanner_1h", None)) is not None and r1.cfg.enabled else []
                 ),
                 *(
                     [[{"text": "📅 Снять только дневной стоп", "callback_data": "reset_daily_prompt"}]]
@@ -1288,6 +1294,18 @@ class VikaTelegramUI:
                     self.edit_message_text(cid, msg_id, txt, reply_markup=kb)
                 else:
                     self.send_message(txt, reply_markup=kb, chat_id=cid)
+            elif cdata == "rev1_toggle" and self.rev_scanner_1h is not None:
+                new_on = not self.rev_scanner_1h.is_on()
+                self.rev_scanner_1h.set_on(new_on)
+                self._answer_callback(cq["id"], f"⏱ Развороты 1ч: {'ВКЛ' if new_on else 'ВЫКЛ'}")
+                kb = self._status_inline_keyboard(); txt = self.format_status()
+                if msg_id > 0:
+                    self.edit_message_text(cid, msg_id, txt, reply_markup=kb)
+                else:
+                    self.send_message(txt, reply_markup=kb, chat_id=cid)
+            elif cdata == "rev1_now" and self.rev_scanner_1h is not None:
+                started = self.rev_scanner_1h.run_now()
+                self._answer_callback(cq["id"], "⏱ Проверяю часовую свечу, ответ через минуту" if started else "⏱ Проверка уже идёт")
             elif cdata == "rev_toggle" and self.rev_scanner is not None:
                 new_on = not self.rev_scanner.is_on()
                 self.rev_scanner.set_on(new_on)

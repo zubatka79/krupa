@@ -36,7 +36,8 @@ class _Api:
         if s in self.fail:
             raise RuntimeError("timeout")
         if s == "BTCUSDT":
-            return np.array([[SLOT - i * H4, 1, 1, 1, 99.9 if i == 1 else 100.0, 1] for i in range(limit, 0, -1)])
+            st = minutes * 60_000
+            return np.array([[end - i * st, 1, 1, 1, 99.9 if i == 1 else 100.0, 1] for i in range(limit, 0, -1)])
         if minutes == 60:
             k = np.zeros((100, 6)); k[:, 0] = SLOT - RS.H1_MS * np.arange(100, 0, -1); k[:, 1:5] = 100.0
             return k
@@ -193,3 +194,41 @@ def test_star_goes_first():
     assert res["signals"][0].symbol == "BBBUSDT" and res["signals"][0].ok_div and res["signals"][0].confirmations == 4
     txt = RS.format_messages(res, CFG)[0]
     assert "1. ⭐ 🟢 ЛОНГ" in txt and txt.count("⭐") == 2 and "2. 🟢 ЛОНГ" in txt
+
+
+H1 = RS.H1_MS
+CFG1 = RS.ScanConfig.from_cfg(_load_cfg()["reversal_scanner_1h"])
+
+
+class _Api1(_Api):
+    """1h candles; asks for the 15m divergence are counted"""
+    asked = 0
+
+    def klines(self, s, minutes, end, limit=200):
+        if s == "BTCUSDT":
+            return super().klines(s, minutes, end, limit)
+        if minutes == 60:
+            k = self.k4.copy(); k[:, 0] = end - H1 * np.arange(len(k), 0, -1)
+            return k
+        assert minutes == 15
+        type(self).asked += 1
+        k = np.zeros((100, 6)); k[:, 0] = end - 900_000 * np.arange(100, 0, -1); k[:, 1:5] = 100.0
+        return k
+
+
+def test_hourly_scan_is_separate_and_silent_when_empty():
+    assert CFG1.enabled and CFG1.tf_min == 60 and CFG1.div_tf_min == 15 and CFG1.big_body_atr == 1.5 and not CFG1.send_empty
+    with tempfile.TemporaryDirectory() as d:
+        j = VikaJournal(Path(d) / "j.db"); sent = []
+        h1 = RS.ReversalScanner(CFG1, j, sent.append, api=_Api1(_k4()))
+        t = SLOT + H1
+        assert not h1.tick(t + 60_000) and h1.tick(t + 130_000); _wait(h1)
+        assert "РАЗВОРОТЫ 1 ЧАС" in sent[0] and "RSI 1ч" in sent[0] and "дивергенция на 15 минутах" in sent[0] and _Api1.asked == 3
+        assert not h1.tick(t + 200_000) and h1.due_slot(t + H1 + 130_000) == t + H1 and h1.due_slot(t + 2 * H1 + 40 * 60_000) is None
+        flat = _k4(); flat[-2, 1:] = [100.0, 100.5, 99.5, 100.0, 50.0]
+        n = len(sent); h1.api = _Api1(flat)
+        assert h1.tick(t + 3 * H1 + 130_000); _wait(h1)
+        assert len(sent) == n and int(j.get_kv(h1.kv_slot)) == t + 3 * H1  # nothing found: no message
+        h1.set_on(False)
+        h4 = RS.ReversalScanner(CFG, j, sent.append, api=_Api(_k4()))
+        assert h4.is_on() and not h1.is_on() and h4.due_slot(SLOT + 300_000) == SLOT
