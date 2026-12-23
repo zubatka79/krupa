@@ -6,7 +6,7 @@
   "allowed_directions": "long_short",
   "margin_mode": "ISOLATED",
   "eq_filter": {"enabled": true, "dist_pct": 1.0},
-  "spike_filter": {"enabled": true, "vol_mult": 3.0, "buy_share": 0.53, "sell_share": 0.47, "hold_bars": 16},
+  "spike_filter": {"enabled": true, "vol_mult": 3.0, "buy_share": 0.53, "sell_share": 0.47, "hold_bars": 8},
   "leverage": 10,
   "entry_order_type": "Market",
   "tp_order_type": "Limit",
