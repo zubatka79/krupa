@@ -145,14 +145,15 @@ def test_status_buttons():
         assert "пару минут" in said[-1]
 
 
-def test_test_run_looks_back_and_does_not_touch_the_schedule():
+def test_test_run_shows_only_the_last_candle_and_names():
     k = _k4()
-    k[-4, 1:] = [100.0, 100.2, 89.5, 90.0, 100.0]   # an older pattern, two candles earlier
+    k[-4, 1:] = [100.0, 100.2, 89.5, 90.0, 100.0]   # an older pattern must not be shown
     k[-3, 1:] = [90.0, 90.6, 88.0, 90.1, 40.0]
-    res = RS.scan(_Api(k), SLOT, RS.ScanConfig(enabled=True, big_body_atr=1.0, min_confirmations=1), candles=6)
-    assert {x.slot for x in res["signals"] if x.symbol == "AAAUSDT"} >= {SLOT, SLOT - 2 * H4} and res["shapes"]["доджи"] == 3
+    res = RS.scan(_Api(k), SLOT, RS.ScanConfig(enabled=True, big_body_atr=0.5, min_confirmations=1), test=True)
+    assert len(res["signals"]) == 3 and {x.entry for x in res["signals"]} == {90.1}
     txt = RS.format_messages(res, CFG)[0]
-    assert "ТЕСТ СКАНЕРА" in txt and "не для входа" in txt and "доджи 3" in txt and "Свеча закрылась" in txt
+    assert "ТЕСТ СКАНЕРА | свеча закрылась" in txt and "не для входа" in txt and "доджи 3" in txt and "Доджи: AAA, BBB, CCC" in txt
+    assert "Доджи: AAA" not in RS.format_messages(RS.scan(_Api(k), SLOT, CFG), CFG)[0]
     with tempfile.TemporaryDirectory() as d:
         j = VikaJournal(Path(d) / "j.db"); sent = []
         sc = RS.ReversalScanner(CFG, j, sent.append)
