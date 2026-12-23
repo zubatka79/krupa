@@ -47,6 +47,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from ai_trader_v2 import spike_filter as SPK
 from ai_trader_v2.btc_rsi_filter import R3Config, btc_rsi_last_closed, r3_blocks
 from ai_trader_v2.btc_chase_filter import ChaseConfig, OversoldConfig, btc_move_last_closed, btc_stochk_last_closed, chase_blocks, hours_block, oversold_blocks
 from ai_trader_v2.diagnostics import BotDiagnostics
@@ -457,6 +458,7 @@ class VikaRunner:
         )
         self.executor.kline_fetcher = lambda sym, lim: fetch_recent_klines(self.client, sym, "15", limit=lim)
         self.executor.eq_fetcher = lambda sym: fetch_history(self.client, sym, "15")
+        self.executor.spike_fetcher = SPK.fetch_btc_taker
         self.executor.on_v7_close = lambda pos, reason, exit_px, marks: self.skipped.record_v7_trade(pos, reason, exit_px, marks)
         self.skipped.v7_exit_fn = lambda key: (
             V7.tp_mult_for(self.executor.v7, self.journal, key),

@@ -84,6 +84,7 @@
     "steps_pct": [[2.2, 0.7], [2.6, 1.2]]
   },
   "eq_filter": {"enabled": true, "dist_pct": 1.0},
+  "spike_filter": {"enabled": true, "vol_mult": 3.0, "buy_share": 0.53, "sell_share": 0.47, "hold_bars": 16},
   "main_hours_block": {"enabled": true, "utc_hours": [8, 9, 10, 11]},
   "quality_monitor": {"enabled": true, "window": 50, "min_trades": 20, "bt_winrate": 88.5, "bt_sl_rate": 11.4, "alert_winrate": 82.0, "weekly_report": true},
   "news_watch": {"enabled": true, "model": "claude-haiku-5-5", "fallback_model": "claude-haiku-4-5", "max_llm_calls_per_day": 120, "max_headlines_per_call": 25, "lookback_hours": 6, "freeze_hours": [24, 72], "use_bybit_announcements": true, "poll_minutes": 5, "auto_freeze_hours": 2},
