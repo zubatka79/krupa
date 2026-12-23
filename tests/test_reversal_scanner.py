@@ -123,7 +123,7 @@ def test_failure_is_reported_once_and_does_not_raise():
 
 def test_config_on_for_bybit():
     c = RS.ScanConfig.from_cfg(_load_cfg()["reversal_scanner"])
-    assert c.enabled and c.min_confirmations == 2 and c.min_turnover_usd == 2.5e6 and c.big_body_atr == 0.8 and not RS.ScanConfig.from_cfg(None).enabled
+    assert c.enabled and c.min_confirmations == 2 and c.min_turnover_usd == 2.5e6 and c.big_body_atr == 0.5 and c.tail_rejection and not RS.ScanConfig.from_cfg(None).enabled
 
 
 def test_status_buttons():
@@ -246,3 +246,41 @@ def test_only_candles_with_one_percent_net():
     calm[-2, 1:] = [100.0, 100.1, 97.2, 97.4, 100.0]; calm[-1, 1:] = [97.4, 97.6, 97.0, 97.41, 40.0]
     assert RS.find_pattern(calm, c) == (1, "доджи")
     assert all(x.take_pct >= 1.2 for x in RS.scan(_Api(calm), SLOT, c)["signals"]) and RS.scan(_Api(calm), SLOT, c)["signals"]
+
+
+def test_long_tail_on_heavy_volume_counts_like_bsb():
+    c = RS.ScanConfig.from_cfg(_load_cfg()["reversal_scanner"])
+    k = np.zeros((100, 6)); k[:, 0] = SLOT - H4 * np.arange(100, 0, -1)
+    p = 0.05 * 1.003 ** np.arange(100)                            # steady growth, RSI high
+    k[:, 1], k[:, 4], k[:, 2], k[:, 3], k[:, 5] = p, p * 1.003, p * 1.028, p * 0.98, 4.0
+    o = p[98]
+    k[98, 1:] = [o, o * 1.036, o * 0.98, o * 1.032, 10.0]         # +3.2%, about 0.65 of the usual range
+    e = o * 1.032
+    k[99, 1:] = [e, e * 1.08, e * 0.973, e * 1.0002, 30.0]        # doji, long upper tail, three times the volume
+    assert RS.find_pattern(k, RS.ScanConfig(enabled=True, big_body_atr=0.8)) is None
+    assert RS.find_pattern(k, c) == (-1, "доджи")
+    x = RS.build_signal("BSBUSDT", k, None, 0.87, 3e6, -1, "доджи", c)
+    assert x is not None and x.side == "SHORT" and x.rejected and (x.ok_vol, x.ok_rsi, x.ok_btc) == (True, True, False)
+    assert "движение не удержали" in RS.format_messages({"slot": SLOT, "checked": 1, "failed": 0, "btc_pct": 0.87, "signals": [x]}, c)[0]
+    k[99, 2], k[99, 3] = e * 1.02, e * 0.96                       # no long upper tail: heavy volume is a minus again
+    y = RS.build_signal("BSBUSDT", k, None, 0.87, 3e6, -1, "доджи", c)
+    assert y.confirmations == 1 and not y.ok_vol and not y.rejected
+    assert not RS.ScanConfig.from_cfg(_load_cfg()["reversal_scanner_1h"]).tail_rejection
+
+
+def test_weak_signals_go_below_and_only_on_4h():
+    from dataclasses import replace
+    c = RS.ScanConfig.from_cfg(_load_cfg()["reversal_scanner"])
+    assert c.max_weak == 5 and RS.ScanConfig.from_cfg(_load_cfg()["reversal_scanner_1h"]).max_weak == 0
+    good = RS.scan(_Api(_k4()), SLOT, c)["signals"][0]
+    weak = [replace(good, symbol=f"W{i}USDT", ok_rsi=False, ok_btc=False, turnover=float(i)) for i in range(7)]
+    base = {"slot": SLOT, "checked": 99, "failed": 0, "btc_pct": 0.0}
+    txt = "\n".join(RS.format_messages({**base, "signals": [good], "weak": weak}, c))
+    assert txt.index("AAA") < txt.index("СЛАБЫЕ") < txt.index("W0") and "слабых: 7 (внизу первые 5)" in txt and "W5" not in txt and "2. 🟢 ЛОНГ" in txt
+    only = RS.format_messages({**base, "signals": [], "weak": weak[:1]}, c)[0]
+    assert "Обычных сигналов нет, слабых: 1" in only and "СЛАБЫЕ" in only
+    assert "Сигналов нет." in RS.format_messages({**base, "signals": [], "weak": []}, c)[0]
+    # DNA: one confirmation (volume) goes to the weak list, nothing is lost and nothing is shown twice
+    k = _k4(last=(90.0, 90.6, 88.0, 90.1, 40.0)); k[:-2, 1:5] *= 0.6
+    res = RS.scan(_Api(k), SLOT, replace(c, min_confirmations=4))
+    assert not res["signals"] and all(x.confirmations == 3 for x in res["weak"])

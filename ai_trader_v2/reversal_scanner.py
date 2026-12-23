@@ -41,10 +41,12 @@ class ScanConfig:
     big_body_atr: float = 0.8
     min_body_pct: float = 0.0     # and at least this % of price: 2.5 leaves about 1% net at the middle of the candle
     min_take_pct: float = 0.5
+    tail_rejection: bool = False  # heavy volume is a plus, not a minus, when the tail is at least half of the candle
     delay_sec: int = 240          # after the 4h close, so it never competes with the trading scan
     requests_per_sec: float = 8.0
     min_turnover_usd: float = 5_000_000.0  # 24h turnover; smaller coins are not scanned
     max_signals: int = 20
+    max_weak: int = 0             # how many signals with one confirmation less are listed below, marked as weak (0 = none)
     tf_min: int = 240             # candles of the pattern: 240 (4h) or 60 (1h)
     div_tf_min: int = 60          # RSI divergence timeframe: 60 for the 4h scan, 15 for the 1h scan
     send_empty: bool = True       # False: stay silent when there is nothing to show
@@ -78,6 +80,7 @@ class Signal:
     ok_btc: bool
     ok_div: bool
     turnover: float = 0.0
+    rejected: bool = False  # volume confirmation given by a long tail on heavy volume
 
     @property
     def confirmations(self) -> int:
@@ -153,15 +156,18 @@ def build_signal(symbol: str, k4: np.ndarray, k1: Optional[np.ndarray], btc_pct:
     if take_pct < cfg.min_take_pct:
         return None
     r = _rsi(k4[:, 4])[-2:]
+    o, h, l, c = last[1:5]
+    tail = (min(o, c) - l) if side > 0 else (h - max(o, c))
+    rejected = bool(cfg.tail_rejection and last[5] >= big[5] and tail >= 0.5 * (h - l))
     s = Signal(
         symbol=symbol, side="LONG" if side > 0 else "SHORT", pattern=pattern, entry=entry, take=take, stop=stop,
         take_pct=take_pct, stop_pct=stop_pct, vol_pct=float(last[5] / big[5] * 100) if big[5] > 0 else 999.0,
         rsi4h=float(r.min() if side > 0 else r.max()), btc_pct=btc_pct,
-        ok_vol=bool(last[5] < big[5]), ok_rsi=bool(r.min() < 30 if side > 0 else r.max() > 70),
+        ok_vol=bool(last[5] < big[5]) or rejected, ok_rsi=bool(r.min() < 30 if side > 0 else r.max() > 70),
         ok_btc=bool(btc_pct >= -0.5 if side > 0 else btc_pct <= 0.5),
-        ok_div=bool(k1 is not None and has_divergence(k1, side)), turnover=turnover,
+        ok_div=bool(k1 is not None and has_divergence(k1, side)), turnover=turnover, rejected=rejected,
     )
-    return s if s.confirmations >= cfg.min_confirmations else None
+    return s if s.confirmations >= cfg.min_confirmations - (1 if cfg.max_weak else 0) else None
 
 
 # ---------------------------------------------------------------- Bybit public data
@@ -262,7 +268,9 @@ def scan(api: Any, slot_end_ms: int, cfg: ScanConfig, test: bool = False) -> Dic
     if failed > len(syms) / 2:
         raise RuntimeError(f"не загрузилось {failed} пар из {len(syms)}")
     sig.sort(key=lambda x: (not x.ok_div, -x.confirmations, -x.turnover))  # 1h divergence first: best hit rate in history
-    return {"slot": slot_end_ms, "checked": checked, "failed": failed, "signals": sig, "btc_pct": btc_pct,
+    weak = sorted((x for x in sig if x.confirmations < cfg.min_confirmations), key=lambda x: -x.turnover)
+    sig = [x for x in sig if x.confirmations >= cfg.min_confirmations]
+    return {"slot": slot_end_ms, "checked": checked, "failed": failed, "signals": sig, "weak": weak, "btc_pct": btc_pct,
             "shapes": shapes, "test": test}
 
 
@@ -291,11 +299,17 @@ def format_messages(res: Dict[str, Any], cfg: ScanConfig) -> List[str]:
         for name, title in (("доджи", "Доджи"), ("молот", "Молот"), ("перевёрнутый молот", "Перевёрнутый молот")):
             if sh[name]:
                 head += f"{title}: " + ", ".join(_link(x) for x in sh[name][:12]) + (f" и ещё {len(sh[name]) - 12}" if len(sh[name]) > 12 else "") + "\n"
-    if not sig:
+    weak: List[Signal] = res.get("weak") or []
+    if not sig and not weak:
         return [head + "Сигналов нет."]
-    blocks = [head + f"Сигналов: <b>{len(sig)}</b>" + (f", показаны первые {cfg.max_signals}" if len(sig) > cfg.max_signals else "")]
+    blocks = [head + (f"Сигналов: <b>{len(sig)}</b>" if sig else "Обычных сигналов нет")
+              + (f", показаны первые {cfg.max_signals}" if len(sig) > cfg.max_signals else "")
+              + (f", слабых: {len(weak)}" + (f" (внизу первые {cfg.max_weak})" if len(weak) > cfg.max_weak else "") if weak else "")]
     m = lambda ok: "✅" if ok else "❌"
-    for i, x in enumerate(sig[: cfg.max_signals], 1):
+    shown = sig[: cfg.max_signals]
+    for i, x in enumerate(shown + weak[: cfg.max_weak], 1):
+        if weak and i == len(shown) + 1:
+            blocks.append("🔸 <b>СЛАБЫЕ, только одно подтверждение</b>")
         warn = ""
         if x.stop_pct > 8:
             warn += "\n⚠️ стоп далеко: на плече 10 ликвидация будет раньше"
@@ -306,12 +320,12 @@ def format_messages(res: Dict[str, Any], cfg: ScanConfig) -> List[str]:
             f"Вход <code>{_px(x.entry)}</code>\n"
             f"Тейк <code>{_px(x.take)}</code> (+{x.take_pct:.1f}%)\n"
             f"Стоп <code>{_px(x.stop)}</code> (−{x.stop_pct:.1f}%)\n"
-            f"{m(x.ok_vol)} объём {x.vol_pct:.0f}% от большой свечи\n"
+            f"{m(x.ok_vol)} объём {x.vol_pct:.0f}% от большой свечи{', длинный хвост: движение не удержали' if x.rejected else ''}\n"
             f"{m(x.ok_rsi)} RSI {tf}: {x.rsi4h:.0f}\n"
             f"{m(x.ok_btc)} биткоин не против\n"
             f"{m(x.ok_div)} {div_txt}{warn}"
         )
-    blocks.append((f"⭐ есть {div_txt}, такие сильнее.\n" if any(x.ok_div for x in sig[: cfg.max_signals]) else "")
+    blocks.append((f"⭐ есть {div_txt}, такие сильнее.\n" if any(x.ok_div for x in shown + weak[: cfg.max_weak]) else "")
                   + "ℹ️ Это подсказка. Бот по этим сигналам не торгует.")
     out: List[str] = []
     for b in blocks:
@@ -339,7 +353,7 @@ class ReversalScanner:
 
     def _rules(self) -> str:
         c = self.cfg
-        return f"{c.big_body_atr:g}|{c.min_confirmations}|{c.min_take_pct:g}|{c.min_turnover_usd:g}|{c.min_body_pct:g}"
+        return f"{c.big_body_atr:g}|{c.min_confirmations}|{c.min_take_pct:g}|{c.min_turnover_usd:g}|{c.min_body_pct:g}|{int(c.tail_rejection)}|{c.max_weak}"
 
     def _mark_done(self, slot: int) -> None:
         self.journal.set_kv(self.kv_slot, str(slot))
@@ -393,10 +407,10 @@ class ReversalScanner:
 
     def _work(self, slot: int, manual: bool, test: bool = False) -> None:
         try:
-            cfg = replace(self.cfg, big_body_atr=0.5, min_body_pct=0.0, min_confirmations=1, min_take_pct=0.3, max_signals=10) if test else self.cfg
+            cfg = replace(self.cfg, big_body_atr=0.5, min_body_pct=0.0, min_confirmations=1, min_take_pct=0.3, max_signals=10, max_weak=0) if test else self.cfg
             res = scan(self.api or BybitPublic(self.cfg.requests_per_sec), slot, cfg, test=test)
             new_rules = (self.journal.get_kv(self.kv_rules, "") or "") != self._rules()  # first run: show that it works
-            if res["signals"] or cfg.send_empty or manual or new_rules:
+            if res["signals"] or res["weak"] or cfg.send_empty or manual or new_rules:
                 for part in format_messages(res, cfg):
                     self.send_fn(part)
             if not test:
