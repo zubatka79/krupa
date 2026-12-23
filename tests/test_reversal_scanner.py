@@ -43,10 +43,10 @@ class _Api:
         return self.k4
 
     def symbols(self):
-        return ["AAAUSDT", "BBBUSDT", "CCCUSDT"]
+        return ["AAAUSDT", "BBBUSDT", "CCCUSDT", "SMALLUSDT", "NODATAUSDT"]
 
     def turnovers(self):
-        return {"AAAUSDT": 9e6, "BBBUSDT": 1e6}
+        return {"AAAUSDT": 9e6, "BBBUSDT": 6e6, "CCCUSDT": 5e6, "SMALLUSDT": 4.9e6}
 
 
 def test_patterns_both_sides():
@@ -66,7 +66,7 @@ def test_scan_levels_and_message():
     assert x.side == "LONG" and x.take == 95.0 and abs(x.stop - 88.0 * 0.999) < 1e-9
     assert (x.ok_vol, x.ok_rsi, x.ok_btc, x.ok_div) == (True, True, True, False) and x.confirmations == 3
     txt = "\n".join(RS.format_messages(res, CFG))
-    assert "ЛОНГ" in txt and "3 из 4" in txt and txt.count("мало денег") == 1 and "не торгует" in txt
+    assert "ЛОНГ" in txt and "3 из 4" in txt and "оборот от 5 млн $" in txt and "SMALL" not in txt and "не торгует" in txt
     assert not RS.scan(_Api(_k4()), SLOT, RS.ScanConfig(enabled=True, min_confirmations=4))["signals"]
 
 
@@ -122,7 +122,7 @@ def test_failure_is_reported_once_and_does_not_raise():
 
 def test_config_on_for_bybit():
     c = RS.ScanConfig.from_cfg(_load_cfg()["reversal_scanner"])
-    assert c.enabled and c.min_confirmations == 2 and not RS.ScanConfig.from_cfg(None).enabled
+    assert c.enabled and c.min_confirmations == 2 and c.min_turnover_usd == 5e6 and not RS.ScanConfig.from_cfg(None).enabled
 
 
 def test_status_buttons():
