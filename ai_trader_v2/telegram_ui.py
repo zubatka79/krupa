@@ -355,7 +355,8 @@ class VikaTelegramUI:
                 ),
                 *(
                     [[{"text": f"🔎 Развороты 4ч: {'ВКЛ' if rs.is_on() else 'ВЫКЛ'}", "callback_data": "rev_toggle"},
-                      {"text": "🔄 Проверить сейчас", "callback_data": "rev_now"}]]
+                      {"text": "🔄 Проверить сейчас", "callback_data": "rev_now"}],
+                     [{"text": "🧪 Тест сканера (слабые условия)", "callback_data": "rev_test"}]]
                     if (rs := getattr(self, "rev_scanner", None)) is not None and rs.cfg.enabled else []
                 ),
                 *(
@@ -1296,8 +1297,8 @@ class VikaTelegramUI:
                     self.edit_message_text(cid, msg_id, txt, reply_markup=kb)
                 else:
                     self.send_message(txt, reply_markup=kb, chat_id=cid)
-            elif cdata == "rev_now" and self.rev_scanner is not None:
-                started = self.rev_scanner.run_now()
+            elif cdata in ("rev_now", "rev_test") and self.rev_scanner is not None:
+                started = self.rev_scanner.run_now(test=cdata == "rev_test")
                 self._answer_callback(cq["id"], "🔎 Проверяю, ответ через пару минут" if started else "🔎 Проверка уже идёт")
             elif cdata == "own_time_exit":
                 new_on = not OWN.time_exit_on(self.journal)
