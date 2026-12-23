@@ -284,6 +284,14 @@ def last_closed_signal(strat: OwnStrategy, df: pd.DataFrame, btc_df: pd.DataFram
     return None
 
 
+def time_exit_on(journal: Any) -> bool:
+    """Time exit (max_hold_hours) of the own coins; Telegram switch, on by default and on any journal error."""
+    try:
+        return str(journal.get_kv("own_time_exit", "1") or "1") != "0"
+    except Exception:
+        return True
+
+
 # ---------------------------------------------------------------- Telegram
 _TF_TXT = {15: "15м", 60: "1ч", 240: "4ч"}
 
@@ -299,7 +307,9 @@ def status_rows(cfg: OwnConfig, journal: Any) -> List[List[Dict[str, str]]]:
         return []
     on = enabled(cfg, journal)
     return [[{"text": f"🧩 Монеты ({len(cfg.strategies)}): {'ВКЛ' if on else 'ВЫКЛ'}", "callback_data": "own_all"},
-             {"text": "⚙️ По монетам", "callback_data": "own_list"}]]
+             {"text": "⚙️ По монетам", "callback_data": "own_list"}],
+            [{"text": f"⏱ Свои монеты, выход через {cfg.max_hold_hours:g}ч: {'ВКЛ' if time_exit_on(journal) else 'ВЫКЛ'}",
+              "callback_data": "own_time_exit"}]]
 
 
 def list_rows(cfg: OwnConfig, journal: Any) -> List[List[Dict[str, str]]]:
@@ -322,8 +332,9 @@ def info_line(cfg: OwnConfig, journal: Any) -> Optional[str]:
             be += f", трейл с +{st.trail_trig * 100:g}% на {st.trail_dist * 100:g}%"
         if st.cool_h > 0:
             be += f", пауза {st.cool_h:g}ч после стопа"
-        if st.max_hold_h > 0:
+        if st.max_hold_h > 0 and time_exit_on(journal):
             be += f", выход через {st.max_hold_h:g}ч"
         parts.append(f"{mk} {label(st)} (тейк +{st.tp * 100:g}% / стоп −{st.sl * 100:g}%{be})")
-    return (f"🧩 Свои монеты ({'ВКЛ' if on else 'ВЫКЛ'}, {cfg.margin_pct * 100:g}% депозита, выход через {cfg.max_hold_hours:g}ч, "
+    return (f"🧩 Свои монеты ({'ВКЛ' if on else 'ВЫКЛ'}, {cfg.margin_pct * 100:g}% депозита, "
+            f"{f'выход через {cfg.max_hold_hours:g}ч' if time_exit_on(journal) else 'выход по времени ВЫКЛ'}, "
             f"фильтры бота не действуют): " + "; ".join(parts))
