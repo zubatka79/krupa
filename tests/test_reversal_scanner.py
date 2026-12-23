@@ -1,0 +1,145 @@
+import tempfile
+import time
+from pathlib import Path
+
+import numpy as np
+
+from ai_trader_v2 import reversal_scanner as RS
+from ai_trader_v2.journal import VikaJournal
+from tests.test_v2_clean_and_audit_hardening import _load_cfg
+
+H4 = RS.H4_MS
+SLOT = 1_798_000_000_000 // H4 * H4
+CFG = RS.ScanConfig(enabled=True)
+
+
+def _k4(up=False, last=(90.0, 90.6, 88.0, 90.1, 40.0)):
+    """flat market, one big red candle, then a doji; up=True mirrors it"""
+    n = 100
+    k = np.zeros((n, 6))
+    k[:, 0] = SLOT - H4 * np.arange(n, 0, -1)
+    k[:, 1] = k[:, 4] = 100.0
+    k[:, 2], k[:, 3], k[:, 5] = 100.5, 99.5, 50.0
+    k[-2, 1:] = [100.0, 100.2, 89.5, 90.0, 100.0]
+    k[-1, 1:] = last
+    if up:
+        o, h, l, c = (200 - k[:, i] for i in (1, 3, 2, 4))
+        k[:, 1], k[:, 2], k[:, 3], k[:, 4] = o, h, l, c
+    return k
+
+
+class _Api:
+    def __init__(self, k4, fail=()):
+        self.k4, self.fail = k4, fail
+
+    def klines(self, s, minutes, end, limit=200):
+        if s in self.fail:
+            raise RuntimeError("timeout")
+        if s == "BTCUSDT":
+            return np.array([[SLOT - 2 * H4, 1, 1, 1, 100.0, 1], [SLOT - H4, 1, 1, 1, 99.9, 1]])
+        if minutes == 60:
+            k = np.zeros((100, 6)); k[:, 0] = SLOT - RS.H1_MS * np.arange(100, 0, -1); k[:, 1:5] = 100.0
+            return k
+        return self.k4
+
+    def symbols(self):
+        return ["AAAUSDT", "BBBUSDT", "CCCUSDT"]
+
+    def turnovers(self):
+        return {"AAAUSDT": 9e6, "BBBUSDT": 1e6}
+
+
+def test_patterns_both_sides():
+    assert RS.find_pattern(_k4(), CFG) == (1, "доджи")
+    assert RS.find_pattern(_k4(up=True), CFG) == (-1, "доджи")
+    assert RS.find_pattern(_k4(last=(90.0, 90.7, 87.0, 90.6, 40.0)), CFG) == (1, "молот")
+    assert RS.find_pattern(_k4(up=True, last=(90.0, 90.7, 87.0, 90.6, 40.0)), CFG) == (-1, "перевёрнутый молот")
+    assert RS.find_pattern(_k4(last=(90.0, 93.0, 89.8, 92.8, 40.0)), CFG) is None
+    small = _k4(); small[-2, 4] = 99.8
+    assert RS.find_pattern(small, CFG) is None
+
+
+def test_scan_levels_and_message():
+    res = RS.scan(_Api(_k4(), fail=("CCCUSDT",)), SLOT, CFG)
+    assert res["checked"] == 2 and res["failed"] == 1 and [x.symbol for x in res["signals"]] == ["AAAUSDT", "BBBUSDT"]
+    x = res["signals"][0]
+    assert x.side == "LONG" and x.take == 95.0 and abs(x.stop - 88.0 * 0.999) < 1e-9
+    assert (x.ok_vol, x.ok_rsi, x.ok_btc, x.ok_div) == (True, True, True, False) and x.confirmations == 3
+    txt = "\n".join(RS.format_messages(res, CFG))
+    assert "ЛОНГ" in txt and "3 из 4" in txt and txt.count("мало денег") == 1 and "не торгует" in txt
+    assert not RS.scan(_Api(_k4()), SLOT, RS.ScanConfig(enabled=True, min_confirmations=4))["signals"]
+
+
+def test_long_list_is_split_and_empty_is_short():
+    s = RS.scan(_Api(_k4()), SLOT, CFG)["signals"][0]
+    parts = RS.format_messages({"slot": SLOT, "checked": 400, "failed": 0, "btc_pct": 0.0, "signals": [s] * 50}, CFG)
+    assert len(parts) > 1 and all(len(p) <= 3800 for p in parts) and "первые 20" in parts[0]
+    assert "Сигналов нет" in RS.format_messages({"slot": SLOT, "checked": 400, "failed": 0, "btc_pct": 0.0, "signals": []}, CFG)[0]
+
+
+def test_only_crypto_usdt_perps():
+    ok = {"baseCoin": "SOL", "quoteCoin": "USDT", "contractType": "LinearPerpetual", "status": "Trading", "symbolType": ""}
+    assert RS.is_altcoin_perp(ok) and RS.is_altcoin_perp({**ok, "symbolType": "innovation"})
+    for bad in ({"symbolType": "stock"}, {"symbolType": "commodity"}, {"symbolType": "etf"}, {"symbolType": "forex"}, {"baseCoin": "BTC"},
+                {"baseCoin": "XAUT"}, {"quoteCoin": "USDC"}, {"contractType": "LinearFutures"}, {"status": "PreLaunch"}):
+        assert not RS.is_altcoin_perp({**ok, **bad})
+
+
+def _wait(sc):
+    for _ in range(200):
+        if not sc._running:
+            return
+        time.sleep(0.01)
+
+
+def test_schedule_once_per_candle_and_switch():
+    with tempfile.TemporaryDirectory() as d:
+        j = VikaJournal(Path(d) / "j.db"); sent = []
+        sc = RS.ReversalScanner(CFG, j, sent.append, api=_Api(_k4()))
+        assert not sc.tick(SLOT + 60_000)  # too early after the close
+        assert sc.tick(SLOT + 300_000); _wait(sc)
+        assert sent and not sc.tick(SLOT + 330_000)  # once per candle
+        assert sc.due_slot(SLOT + H4 + 300_000) == SLOT + H4
+        assert sc.due_slot(SLOT + 2 * H4 + 2 * 3_600_000) is None  # stale candle after a long downtime is skipped
+        sc.set_on(False)
+        assert not sc.is_on() and not sc.tick(SLOT + 3 * H4 + 300_000)
+
+
+def test_failure_is_reported_once_and_does_not_raise():
+    class Bad(_Api):
+        def symbols(self):
+            raise RuntimeError("HTTP 403")
+
+    with tempfile.TemporaryDirectory() as d:
+        j = VikaJournal(Path(d) / "j.db"); sent = []
+        sc = RS.ReversalScanner(CFG, j, sent.append, api=Bad(_k4()))
+        for _ in range(3):
+            sc._next_try_ms = 0
+            sc.tick(SLOT + 300_000); _wait(sc)
+        sc._next_try_ms = 0
+        assert len(sent) == 1 and "403" in sent[0] and not sc.tick(SLOT + 300_000)
+
+
+def test_config_on_for_bybit():
+    c = RS.ScanConfig.from_cfg(_load_cfg()["reversal_scanner"])
+    assert c.enabled and c.min_confirmations == 2 and not RS.ScanConfig.from_cfg(None).enabled
+
+
+def test_status_buttons():
+    from types import SimpleNamespace
+    from ai_trader_v2.telegram_ui import VikaTelegramUI
+    with tempfile.TemporaryDirectory() as d:
+        j = VikaJournal(Path(d) / "j.db")
+        sc = RS.ReversalScanner(CFG, j, lambda t: None, api=_Api(_k4()))
+        said = []
+        ui = SimpleNamespace(journal=j, rev_scanner=sc, _news_freezes=lambda: [], cfg={}, executor=None,
+                             is_authorized=lambda *a: True, _answer_callback=lambda i, t="": said.append(t), format_status=lambda: "s",
+                             edit_message_text=lambda *a, **k: None, send_message=lambda *a, **k: None)
+        ui._status_inline_keyboard = lambda: VikaTelegramUI._status_inline_keyboard(ui)
+        btn = lambda: [b for r in ui._status_inline_keyboard()["inline_keyboard"] for b in r if b["callback_data"].startswith("rev_")]
+        press = lambda c: VikaTelegramUI._handle_update(ui, {"callback_query": {"id": "c", "data": c, "from": {"id": 1}, "message": {"chat": {"id": 1}, "message_id": 5}}})
+        assert [b["callback_data"] for b in btn()] == ["rev_toggle", "rev_now"] and btn()[0]["text"].endswith(": ВКЛ")
+        press("rev_toggle")
+        assert not sc.is_on() and btn()[0]["text"].endswith("ВЫКЛ")
+        press("rev_now"); _wait(sc)
+        assert "пару минут" in said[-1]

@@ -53,6 +53,7 @@ from ai_trader_v2.btc_chase_filter import ChaseConfig, OversoldConfig, btc_move_
 from ai_trader_v2.diagnostics import BotDiagnostics
 from ai_trader_v2 import quality_monitor as QM
 from ai_trader_v2 import news_watch as NW
+from ai_trader_v2 import reversal_scanner as RS
 from ai_trader_v2 import variant7 as V7
 from ai_trader_v2 import mode_alerts as MA
 from ai_trader_v2 import own_rules as OWN
@@ -486,6 +487,9 @@ class VikaRunner:
         )
         self.tg.news = self.news
         self.tg.skipped = self.skipped
+        # 4h reversal scanner: Telegram information only, never touches trades
+        self.rev_scanner = RS.ReversalScanner(RS.ScanConfig.from_cfg(cfg.get("reversal_scanner")), self.journal, send_fn=self._notify)
+        self.tg.rev_scanner = self.rev_scanner
         self._news_lock = threading.Lock()
         self._news_running = False
         self._news_last_mono: Optional[float] = None
@@ -1132,6 +1136,7 @@ class VikaRunner:
                     logger.error("Sync loop exception: %s", exc)
                 last_sync_ts = time.monotonic()
                 self._maybe_poll_news()
+                self.rev_scanner.tick(now_ms)
 
             cur_bucket = now_ms // M15_MS
             ms_into_bar = now_ms % M15_MS
