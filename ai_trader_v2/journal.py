@@ -1067,6 +1067,15 @@ class VikaJournal:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def get_closed_since(self, since_ms: int) -> List[Dict[str, Any]]:
+        """All trades closed at or after `since_ms`, oldest first (read only)."""
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM positions WHERE status = 'CLOSED' AND closed_at >= ? ORDER BY closed_at, id",
+                (int(since_ms),),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
     def get_rolling_quality(self, window: int = 50) -> Dict[str, Any]:
         """Last `window` closed trades since the stats reset (same base as "Итого", SYNC_MISSING excluded):
         win rate and hard-stop rate in %."""
