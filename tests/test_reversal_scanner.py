@@ -36,7 +36,7 @@ class _Api:
         if s in self.fail:
             raise RuntimeError("timeout")
         if s == "BTCUSDT":
-            return np.array([[SLOT - 2 * H4, 1, 1, 1, 100.0, 1], [SLOT - H4, 1, 1, 1, 99.9, 1]])
+            return np.array([[SLOT - i * H4, 1, 1, 1, 99.9 if i == 1 else 100.0, 1] for i in range(limit, 0, -1)])
         if minutes == 60:
             k = np.zeros((100, 6)); k[:, 0] = SLOT - RS.H1_MS * np.arange(100, 0, -1); k[:, 1:5] = 100.0
             return k
@@ -138,8 +138,27 @@ def test_status_buttons():
         ui._status_inline_keyboard = lambda: VikaTelegramUI._status_inline_keyboard(ui)
         btn = lambda: [b for r in ui._status_inline_keyboard()["inline_keyboard"] for b in r if b["callback_data"].startswith("rev_")]
         press = lambda c: VikaTelegramUI._handle_update(ui, {"callback_query": {"id": "c", "data": c, "from": {"id": 1}, "message": {"chat": {"id": 1}, "message_id": 5}}})
-        assert [b["callback_data"] for b in btn()] == ["rev_toggle", "rev_now"] and btn()[0]["text"].endswith(": ВКЛ")
+        assert [b["callback_data"] for b in btn()] == ["rev_toggle", "rev_now", "rev_test"] and btn()[0]["text"].endswith(": ВКЛ")
         press("rev_toggle")
         assert not sc.is_on() and btn()[0]["text"].endswith("ВЫКЛ")
         press("rev_now"); _wait(sc)
         assert "пару минут" in said[-1]
+
+
+def test_test_run_looks_back_and_does_not_touch_the_schedule():
+    k = _k4()
+    k[-4, 1:] = [100.0, 100.2, 89.5, 90.0, 100.0]   # an older pattern, two candles earlier
+    k[-3, 1:] = [90.0, 90.6, 88.0, 90.1, 40.0]
+    res = RS.scan(_Api(k), SLOT, RS.ScanConfig(enabled=True, big_body_atr=1.0, min_confirmations=1), candles=6)
+    assert {x.slot for x in res["signals"] if x.symbol == "AAAUSDT"} >= {SLOT, SLOT - 2 * H4} and res["shapes"]["доджи"] == 3
+    txt = RS.format_messages(res, CFG)[0]
+    assert "ТЕСТ СКАНЕРА" in txt and "не для входа" in txt and "доджи 3" in txt and "Свеча закрылась" in txt
+    with tempfile.TemporaryDirectory() as d:
+        j = VikaJournal(Path(d) / "j.db"); sent = []
+        sc = RS.ReversalScanner(CFG, j, sent.append)
+        real = _Api(k)
+        now = int(time.time() * 1000) // H4 * H4
+        sc.api = type("A", (), {"klines": lambda self, s, m, e, limit=200: (lambda q: np.c_[q[:, 0] + now - SLOT, q[:, 1:]])(real.klines(s, m, SLOT, limit)),
+                                "symbols": lambda self: real.symbols(), "turnovers": lambda self: real.turnovers()})()
+        assert sc.run_now(test=True); _wait(sc)
+        assert "ТЕСТ" in sent[0] and j.get_kv(RS.KV_SLOT, "") in ("", None)

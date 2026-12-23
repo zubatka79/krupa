@@ -9,7 +9,7 @@ import html
 import logging
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
@@ -69,6 +69,7 @@ class Signal:
     ok_btc: bool
     ok_div: bool
     turnover: float = 0.0
+    slot: int = 0  # close time of the doji / hammer candle
 
     @property
     def confirmations(self) -> int:
@@ -90,6 +91,22 @@ def _atr(k: np.ndarray, n: int = 14) -> np.ndarray:
     return pd.Series(tr).ewm(alpha=1 / n, adjust=False).mean().to_numpy()
 
 
+def candle_shape(row: np.ndarray) -> str:
+    """'доджи', 'молот' (long lower tail), 'перевёрнутый молот' (long upper tail) or ''."""
+    o, h, l, c = row[1:5]
+    rng = h - l
+    if rng <= 0:
+        return ""
+    b, up, lo = abs(c - o), h - max(o, c), min(o, c) - l
+    if b <= 0.1 * rng:
+        return "доджи"
+    if lo >= 2 * b and up <= 0.15 * rng:
+        return "молот"
+    if up >= 2 * b and lo <= 0.15 * rng:
+        return "перевёрнутый молот"
+    return ""
+
+
 def find_pattern(k4: np.ndarray, cfg: ScanConfig) -> Optional[Tuple[int, str]]:
     """k4 rows: ts, open, high, low, close, volume (closed 4h candles). Returns (side, pattern) for the last candle."""
     if len(k4) < 60 or k4[-1, 0] - k4[-2, 0] != H4_MS:
@@ -98,17 +115,9 @@ def find_pattern(k4: np.ndarray, cfg: ScanConfig) -> Optional[Tuple[int, str]]:
     if body == 0 or abs(body) < cfg.big_body_atr * _atr(k4)[-2]:
         return None
     side = 1 if body < 0 else -1
-    o, h, l, c = k4[-1, 1:5]
-    rng = h - l
-    if rng <= 0:
-        return None
-    b = abs(c - o)
-    up, lo = h - max(o, c), min(o, c) - l
-    tail, other = (lo, up) if side > 0 else (up, lo)
-    if b <= 0.1 * rng:
-        return side, "доджи"
-    if tail >= 2 * b and other <= 0.15 * rng:
-        return side, "молот" if side > 0 else "перевёрнутый молот"
+    shape = candle_shape(k4[-1])
+    if shape == "доджи" or shape == ("молот" if side > 0 else "перевёрнутый молот"):
+        return side, shape
     return None
 
 
@@ -207,40 +216,54 @@ def is_altcoin_perp(x: Dict[str, Any]) -> bool:
 
 
 # ---------------------------------------------------------------- scan + text
-def scan(api: Any, slot_end_ms: int, cfg: ScanConfig) -> Dict[str, Any]:
-    """Scan the 4h candle that closed at slot_end_ms."""
-    btc = api.klines("BTCUSDT", 240, slot_end_ms, 5)
-    if len(btc) < 2 or btc[-1, 0] + H4_MS != slot_end_ms:
+def scan(api: Any, slot_end_ms: int, cfg: ScanConfig, candles: int = 1) -> Dict[str, Any]:
+    """Scan the 4h candle that closed at slot_end_ms (and candles-1 candles before it in the test run)."""
+    slots = [slot_end_ms - i * H4_MS for i in range(candles)]
+    btc = api.klines("BTCUSDT", 240, slot_end_ms, candles + 4)
+    close = {int(x[0]) + H4_MS: float(x[4]) for x in btc}
+    if any(t not in close or t - H4_MS not in close for t in slots):
         raise RuntimeError("нет закрытой 4ч свечи BTC")
-    btc_pct = float((btc[-1, 4] / btc[-2, 4] - 1) * 100)
+    btc_pct = {t: (close[t] / close[t - H4_MS] - 1) * 100 for t in slots}
     syms = api.symbols()
     if not syms:
         raise RuntimeError("пустой список пар")
     turn = api.turnovers()
     sig: List[Signal] = []
+    shapes = {"доджи": 0, "молот": 0, "перевёрнутый молот": 0}
     checked = failed = 0
     for s in syms:
         try:
-            k4 = api.klines(s, 240, slot_end_ms)
+            full4 = api.klines(s, 240, slot_end_ms)
             checked += 1
-            if len(k4) < 60 or k4[-1, 0] + H4_MS != slot_end_ms:
+            if len(full4) < 60 or full4[-1, 0] + H4_MS != slot_end_ms:
                 continue
-            p = find_pattern(k4, cfg)
-            if p is None:
-                continue
-            k1 = api.klines(s, 60, slot_end_ms)
-            if len(k1) and k1[-1, 0] + H1_MS != slot_end_ms:
-                k1 = None
-            x = build_signal(s, k4, k1, btc_pct, turn.get(s, 0.0), p[0], p[1], cfg)
-            if x is not None:
-                sig.append(x)
+            shape = candle_shape(full4[-1])
+            if shape:
+                shapes[shape] += 1
+            full1: Optional[np.ndarray] = None
+            for t in slots:
+                k4 = full4[full4[:, 0] + H4_MS <= t]
+                if len(k4) < 60 or k4[-1, 0] + H4_MS != t:
+                    continue
+                p = find_pattern(k4, cfg)
+                if p is None:
+                    continue
+                if full1 is None:
+                    full1 = api.klines(s, 60, slot_end_ms)
+                k1: Optional[np.ndarray] = full1[full1[:, 0] + H1_MS <= t] if len(full1) else None
+                if k1 is not None and (not len(k1) or k1[-1, 0] + H1_MS != t):
+                    k1 = None
+                x = build_signal(s, k4, k1, btc_pct[t], turn.get(s, 0.0), p[0], p[1], cfg)
+                if x is not None:
+                    sig.append(replace(x, slot=t))
         except Exception as exc:
             failed += 1
             logger.info("Reversal scan %s: %s", s, exc)
     if failed > len(syms) / 2:
         raise RuntimeError(f"не загрузилось {failed} пар из {len(syms)}")
     sig.sort(key=lambda x: (-x.confirmations, -x.turnover))
-    return {"slot": slot_end_ms, "checked": checked, "failed": failed, "signals": sig, "btc_pct": btc_pct}
+    return {"slot": slot_end_ms, "checked": checked, "failed": failed, "signals": sig, "btc_pct": btc_pct[slot_end_ms],
+            "shapes": shapes, "candles": candles}
 
 
 def _px(v: float) -> str:
@@ -248,11 +271,15 @@ def _px(v: float) -> str:
 
 
 def format_messages(res: Dict[str, Any], cfg: ScanConfig) -> List[str]:
-    t = datetime.fromtimestamp(res["slot"] / 1000, tz=WARSAW).strftime("%d.%m %H:%M")
+    hm = lambda ms: datetime.fromtimestamp(ms / 1000, tz=WARSAW).strftime("%d.%m %H:%M")
+    t, test, sh = hm(res["slot"]), res.get("candles", 1) > 1, res.get("shapes")
     sig: List[Signal] = res["signals"]
-    head = (f"🔎 <b>РАЗВОРОТЫ 4ч | свеча закрылась {t}</b>\n"
-            f"Проверено монет: {res['checked']}" + (f", не загрузилось: {res['failed']}" if res["failed"] else "")
-            + f" | BTC за 4ч: {res['btc_pct']:+.2f}%\n")
+    head = ((f"🧪 <b>ТЕСТ СКАНЕРА | последние {res['candles']} свечей, до {t}</b>\n"
+             f"Условия ослаблены: только для проверки, не для входа\n" if test else
+             f"🔎 <b>РАЗВОРОТЫ 4ч | свеча закрылась {t}</b>\n")
+            + f"Проверено монет: {res['checked']}" + (f", не загрузилось: {res['failed']}" if res["failed"] else "")
+            + f" | BTC за 4ч: {res['btc_pct']:+.2f}%\n"
+            + (f"На свече {t[-5:]}: доджи {sh['доджи']}, молотов {sh['молот']}, перевёрнутых {sh['перевёрнутый молот']}\n" if sh else ""))
     if not sig:
         return [head + "Сигналов нет."]
     blocks = [head + f"Сигналов: <b>{len(sig)}</b>" + (f", показаны первые {cfg.max_signals}" if len(sig) > cfg.max_signals else "")]
@@ -268,6 +295,7 @@ def format_messages(res: Dict[str, Any], cfg: ScanConfig) -> List[str]:
             f"{i}. {'🟢 ЛОНГ' if x.side == 'LONG' else '🔴 ШОРТ'} "
             f"<a href=\"https://www.bybit.com/trade/usdt/{html.escape(x.symbol)}\"><b>{coin}</b></a> — {x.pattern}, "
             f"подтверждений <b>{x.confirmations} из 4</b>\n"
+            + (f"Свеча закрылась {hm(x.slot)}\n" if test else "") +
             f"Вход <code>{_px(x.entry)}</code>\n"
             f"Тейк <code>{_px(x.take)}</code> (+{x.take_pct:.1f}%)\n"
             f"Стоп <code>{_px(x.stop)}</code> (−{x.stop_pct:.1f}%)\n"
@@ -326,28 +354,31 @@ class ReversalScanner:
             logger.warning("Reversal scanner tick failed (no trading impact): %s", exc)
             return False
 
-    def run_now(self) -> bool:
-        """Manual run from Telegram for the last closed 4h candle. False when a scan is already running."""
-        return self._start(int(time.time() * 1000) // H4_MS * H4_MS, manual=True)
+    def run_now(self, test: bool = False) -> bool:
+        """Manual run from Telegram for the last closed 4h candle. False when a scan is already running.
+        test: weak conditions over the last 6 candles, to compare the found dojis / hammers with a chart."""
+        return self._start(int(time.time() * 1000) // H4_MS * H4_MS, manual=True, test=test)
 
-    def _start(self, slot: int, manual: bool) -> bool:
+    def _start(self, slot: int, manual: bool, test: bool = False) -> bool:
         with self._lock:
             if self._running:
                 return False
             self._running = True
         try:
-            threading.Thread(target=self._work, args=(slot, manual), name="reversal-scan", daemon=True).start()
+            threading.Thread(target=self._work, args=(slot, manual, test), name="reversal-scan", daemon=True).start()
         except Exception:
             self._running = False
             raise
         return True
 
-    def _work(self, slot: int, manual: bool) -> None:
+    def _work(self, slot: int, manual: bool, test: bool = False) -> None:
         try:
-            res = scan(self.api or BybitPublic(self.cfg.requests_per_sec), slot, self.cfg)
-            for part in format_messages(res, self.cfg):
+            cfg = replace(self.cfg, big_body_atr=1.0, min_confirmations=1, max_signals=10) if test else self.cfg
+            res = scan(self.api or BybitPublic(self.cfg.requests_per_sec), slot, cfg, candles=6 if test else 1)
+            for part in format_messages(res, cfg):
                 self.send_fn(part)
-            self.journal.set_kv(KV_SLOT, str(slot))
+            if not test:
+                self.journal.set_kv(KV_SLOT, str(slot))
             logger.info("Reversal scan done: %d coins, %d signals", res["checked"], len(res["signals"]))
         except Exception as exc:
             logger.warning("Reversal scan failed (no trading impact): %s", exc)
