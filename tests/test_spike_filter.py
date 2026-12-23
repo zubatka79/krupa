@@ -52,7 +52,7 @@ def test_configs_enable_filter():
     for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
         cfg = json.loads((Path(__file__).parents[1] / "ai_trader_v2" / name).read_text())
         assert cfg["spike_filter"] == {"enabled": True, "vol_mult": 3.0, "buy_share": 0.53,
-                                       "sell_share": 0.47, "hold_bars": 16}
+                                       "sell_share": 0.47, "hold_bars": 8}
 
 
 def _signal(ex):
