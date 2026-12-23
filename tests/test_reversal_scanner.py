@@ -122,7 +122,7 @@ def test_failure_is_reported_once_and_does_not_raise():
 
 def test_config_on_for_bybit():
     c = RS.ScanConfig.from_cfg(_load_cfg()["reversal_scanner"])
-    assert c.enabled and c.min_confirmations == 2 and c.min_turnover_usd == 5e6 and c.big_body_atr == 1.0 and not RS.ScanConfig.from_cfg(None).enabled
+    assert c.enabled and c.min_confirmations == 2 and c.min_turnover_usd == 5e6 and c.big_body_atr == 0.8 and not RS.ScanConfig.from_cfg(None).enabled
 
 
 def test_status_buttons():
@@ -175,3 +175,21 @@ def test_changed_rules_rescan_the_last_candle_once():
         assert sent and not sc.tick(late + 60_000)
         assert not RS.ReversalScanner(CFG, j, sent.append, api=_Api(_k4())).tick(late + 60_000)  # a restart does not repeat it
         assert RS.ReversalScanner(RS.ScanConfig(enabled=True, big_body_atr=1.4), j, sent.append).due_slot(late + 60_000) == SLOT
+
+
+def test_star_goes_first():
+    from dataclasses import replace
+    a = RS.scan(_Api(_k4()), SLOT, CFG)["signals"][0]
+    assert "⭐" not in RS.format_messages({"slot": SLOT, "checked": 3, "failed": 0, "btc_pct": 0.0, "signals": [a]}, CFG)[0]
+
+    class Div(_Api):  # 1h divergence only for BBB
+        def klines(self, s, minutes, end, limit=200):
+            k = super().klines(s, minutes, end, limit)
+            if minutes == 60 and s == "BBBUSDT":
+                k = k.copy(); c = np.full(100, 100.0); c[60:75] = np.linspace(100, 80, 15); c[75:92] = np.linspace(80, 95, 17); c[92:] = np.linspace(94, 79, 8)
+                k[:, 1] = k[:, 4] = c; k[:, 2] = c + 0.1; k[:, 3] = c - 0.1
+            return k
+    res = RS.scan(Div(_k4()), SLOT, CFG)
+    assert res["signals"][0].symbol == "BBBUSDT" and res["signals"][0].ok_div and res["signals"][0].confirmations == 4
+    txt = RS.format_messages(res, CFG)[0]
+    assert "1. ⭐ 🟢 ЛОНГ" in txt and txt.count("⭐") == 2 and "2. 🟢 ЛОНГ" in txt
