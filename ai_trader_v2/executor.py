@@ -2550,7 +2550,7 @@ class VikaExecutor:
         badge = "🟢 LONG" if is_l else "🔴 SHORT"
         # time exit: 72h after entry, at a closed bar -> market close (sync records the result)
         hold_h = float(st.max_hold_h or self.own.max_hold_hours)
-        if bar_close - entry_close >= int(hold_h * 3_600_000):
+        if bar_close - entry_close >= int(hold_h * 3_600_000) and OWN.time_exit_on(self.journal):
             if self.journal.get_kv(f"own_timeexit_{int(pos['id'])}", "") == "1":
                 return False
             if not self.dry_run and self.client.has_credentials:

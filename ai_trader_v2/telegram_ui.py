@@ -1281,6 +1281,23 @@ class VikaTelegramUI:
                     self.edit_message_text(cid, msg_id, txt, reply_markup=kb)
                 else:
                     self.send_message(txt, reply_markup=kb, chat_id=cid)
+            elif cdata == "own_time_exit":
+                new_on = not OWN.time_exit_on(self.journal)
+                self.journal.set_kv("own_time_exit", "1" if new_on else "0")
+                hh = f"{self.executor.own.max_hold_hours:g}"
+                self._answer_callback(cq["id"], f"⏱ Выход через {hh}ч: {'ВКЛ' if new_on else 'ВЫКЛ'}")
+                logger.info("Own-rules time exit switched %s (Telegram)", "ON" if new_on else "OFF")
+                kb = self._status_inline_keyboard(); txt = self.format_status()
+                if msg_id > 0:
+                    self.edit_message_text(cid, msg_id, txt, reply_markup=kb)
+                else:
+                    self.send_message(txt, reply_markup=kb, chat_id=cid)
+                self.send_message(
+                    (f"⏱ <b>Свои монеты: выход через {hh}ч ВКЛЮЧЁН</b>\nСделки своих монет старше {hh}ч закроются по рынку в ближайшие 15 минут."
+                     if new_on else
+                     f"⏱ <b>Свои монеты: выход через {hh}ч ВЫКЛЮЧЕН</b>\nСделки ждут тейк или стоп, сколько бы ни прошло. Стопы на бирже стоят как раньше."),
+                    chat_id=cid,
+                )
             elif cdata == "own_list" or cdata.startswith("own_t:"):
                 if cdata.startswith("own_t:"):
                     k = cdata.split(":", 1)[1]
