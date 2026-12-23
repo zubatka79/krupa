@@ -39,6 +39,7 @@ class ScanConfig:
     enabled: bool = False
     min_confirmations: int = 2
     big_body_atr: float = 0.8
+    min_body_pct: float = 0.0     # and at least this % of price: 2.5 leaves about 1% net at the middle of the candle
     min_take_pct: float = 0.5
     delay_sec: int = 240          # after the 4h close, so it never competes with the trading scan
     requests_per_sec: float = 8.0
@@ -119,7 +120,7 @@ def find_pattern(k4: np.ndarray, cfg: ScanConfig) -> Optional[Tuple[int, str]]:
     if len(k4) < 60 or k4[-1, 0] - k4[-2, 0] != cfg.tf_ms:
         return None
     body = k4[-2, 4] - k4[-2, 1]
-    if body == 0 or abs(body) < cfg.big_body_atr * _atr(k4)[-2]:
+    if body == 0 or abs(body) < cfg.big_body_atr * _atr(k4)[-2] or abs(body) / k4[-2, 1] * 100 < cfg.min_body_pct:
         return None
     side = 1 if body < 0 else -1
     shape = candle_shape(k4[-1])
@@ -338,7 +339,7 @@ class ReversalScanner:
 
     def _rules(self) -> str:
         c = self.cfg
-        return f"{c.big_body_atr:g}|{c.min_confirmations}|{c.min_take_pct:g}|{c.min_turnover_usd:g}"
+        return f"{c.big_body_atr:g}|{c.min_confirmations}|{c.min_take_pct:g}|{c.min_turnover_usd:g}|{c.min_body_pct:g}"
 
     def _mark_done(self, slot: int) -> None:
         self.journal.set_kv(self.kv_slot, str(slot))
@@ -392,7 +393,7 @@ class ReversalScanner:
 
     def _work(self, slot: int, manual: bool, test: bool = False) -> None:
         try:
-            cfg = replace(self.cfg, big_body_atr=0.5, min_confirmations=1, min_take_pct=0.3, max_signals=10) if test else self.cfg
+            cfg = replace(self.cfg, big_body_atr=0.5, min_body_pct=0.0, min_confirmations=1, min_take_pct=0.3, max_signals=10) if test else self.cfg
             res = scan(self.api or BybitPublic(self.cfg.requests_per_sec), slot, cfg, test=test)
             new_rules = (self.journal.get_kv(self.kv_rules, "") or "") != self._rules()  # first run: show that it works
             if res["signals"] or cfg.send_empty or manual or new_rules:
