@@ -1127,6 +1127,9 @@ class VikaRunner:
         )
         stall_guard.start()
 
+        threading.Thread(target=RS.run_scheduler, name="reversal-clock", daemon=True,
+                         args=([self.rev_scanner, self.rev_scanner_1h, *self.rev_big.values()], self._stop_evt)).start()
+
         while not self._stop_evt.is_set():
             stall_guard.beat()
             now_mono = time.monotonic()
@@ -1141,10 +1144,6 @@ class VikaRunner:
                     logger.error("Sync loop exception: %s", exc)
                 last_sync_ts = time.monotonic()
                 self._maybe_poll_news()
-                self.rev_scanner.tick(now_ms)
-                self.rev_scanner_1h.tick(now_ms)
-                for sc in self.rev_big.values():
-                    sc.tick(now_ms)
 
             cur_bucket = now_ms // M15_MS
             ms_into_bar = now_ms % M15_MS

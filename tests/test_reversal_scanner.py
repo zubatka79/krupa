@@ -222,7 +222,7 @@ def test_hourly_scan_is_separate_and_silent_when_empty():
         j = VikaJournal(Path(d) / "j.db"); sent = []
         h1 = RS.ReversalScanner(CFG1, j, sent.append, api=_Api1(_k4()))
         t = SLOT + H1
-        assert not h1.tick(t + 60_000) and h1.tick(t + 130_000); _wait(h1)
+        assert not h1.tick(t + 2_000) and h1.tick(t + 130_000); _wait(h1)
         assert "РАЗВОРОТЫ 1 ЧАС" in sent[0] and "· <b>1 ЧАС</b>" in sent[0] and "RSI 1ч" in sent[0] and "дивергенция на 15 минутах" in sent[0] and _Api1.asked == 4  # turnover from 1M: the 4.9M coin is scanned too
         assert not h1.tick(t + 200_000) and h1.due_slot(t + H1 + 130_000) == t + H1 and h1.due_slot(t + 2 * H1 + 40 * 60_000) is None
         flat = _k4(); flat[-2, 1:] = [100.0, 100.5, 99.5, 100.0, 50.0]
@@ -367,3 +367,26 @@ def test_two_and_three_figures_in_a_row():
     assert RS.find_pattern(hammers, CFG) == (1, "3 молота подряд")
     broken = two.copy(); broken[-2, 1:] = [90.0, 93.0, 89.8, 92.8, 40.0]  # an ordinary candle in between
     assert RS.find_pattern(broken, CFG) == (-1, "доджи")  # it is itself a big candle: a new single pattern
+
+
+def test_report_shows_delay_and_why_not_sent():
+    from dataclasses import replace
+    with tempfile.TemporaryDirectory() as d:
+        j = VikaJournal(Path(d) / "j.db"); sent = []
+        cfg = replace(CFG, min_take_pct=50.0)
+        sc = RS.ReversalScanner(cfg, j, sent.append, api=_Api(_k4(), fail=("CCCUSDT",)))
+        assert "ещё не проверял" in RS.status_report([sc], [], SLOT + 10_000)
+        assert sc.tick(SLOT + 300_000); _wait(sc)
+        txt = RS.status_report([sc], ["24.12 20:00 тест"], SLOT + 300_000)
+        assert "цель меньше 50%: AAA, BBB" in txt and "не загрузились: CCC" in txt and "24.12 20:00 тест" in txt and "после закрытия" in txt
+        class Bad(_Api):
+            def symbols(self):
+                raise RuntimeError("HTTP 403")
+        sc.api = Bad(_k4())
+        assert sc.tick(SLOT + H4 + 300_000); _wait(sc)
+        assert "ошибка проверки" in RS.status_report([sc], [], SLOT + H4 + 300_000)
+
+
+def test_fast_after_close():
+    for name in ("", "_1h", "_1d", "_1w", "_1mo"):
+        assert RS.ScanConfig.from_cfg(_load_cfg()["reversal_scanner" + name]).delay_sec <= 10
