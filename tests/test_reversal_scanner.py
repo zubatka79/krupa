@@ -216,8 +216,8 @@ class _Api1(_Api):
         return k
 
 
-def test_hourly_scan_is_separate_and_silent_when_empty():
-    assert CFG1.enabled and CFG1.tf_min == 60 and CFG1.div_tf_min == 15 and CFG1.big_body_atr == 0.5 and not CFG1.send_empty
+def test_hourly_scan_is_separate_and_reports_empty():
+    assert CFG1.enabled and CFG1.tf_min == 60 and CFG1.div_tf_min == 15 and CFG1.big_body_atr == 0.5 and CFG1.send_empty
     with tempfile.TemporaryDirectory() as d:
         j = VikaJournal(Path(d) / "j.db"); sent = []
         h1 = RS.ReversalScanner(CFG1, j, sent.append, api=_Api1(_k4()))
@@ -228,7 +228,8 @@ def test_hourly_scan_is_separate_and_silent_when_empty():
         flat = _k4(); flat[-2, 1:] = [100.0, 100.5, 99.5, 100.0, 50.0]
         n = len(sent); h1.api = _Api1(flat)
         assert h1.tick(t + 3 * H1 + 130_000); _wait(h1)
-        assert len(sent) == n and int(j.get_kv(h1.kv_slot)) == t + 3 * H1  # nothing found: no message
+        assert len(sent) == n + 1 and "Сигналов нет" in sent[-1] and int(j.get_kv(h1.kv_slot)) == t + 3 * H1
+        assert not h1.tick(t + 3 * H1 + 200_000)  # once per candle
         h1.set_on(False)
         h4 = RS.ReversalScanner(CFG, j, sent.append, api=_Api(_k4()))
         assert h4.is_on() and not h1.is_on() and h4.due_slot(SLOT + 300_000) == SLOT
