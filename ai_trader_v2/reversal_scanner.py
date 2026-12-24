@@ -6,9 +6,11 @@ Telegram message. It never opens, closes or blocks trades: it has no access to t
 from __future__ import annotations
 
 import html
+import json
 import logging
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -55,7 +57,8 @@ class ScanConfig:
     min_take_pct: float = 0.5
     tail_rejection: bool = False  # heavy volume is a plus, not a minus, when the tail is at least half of the candle
     delay_sec: int = 240          # after the 4h close, so it never competes with the trading scan
-    requests_per_sec: float = 8.0
+    requests_per_sec: float = 25.0  # one limit for all scanners together (Bybit allows 120 per IP)
+    workers: int = 6              # coins loaded in parallel, so a message is out within a minute of the close
     min_turnover_usd: float = 5_000_000.0  # 24h turnover; smaller coins are not scanned
     max_signals: int = 20
     max_weak: int = 0             # how many signals with one confirmation less are listed below, marked as weak (0 = none)
@@ -230,18 +233,34 @@ def build_signal(symbol: str, k4: np.ndarray, k1: Optional[np.ndarray], btc_pct:
 
 # ---------------------------------------------------------------- Bybit public data
 class BybitPublic:
+    retry_wait = 5.0  # before asking again for coins whose closed candle was not there yet
+    _lock = threading.Lock()  # class-wide: the scanners of all timeframes share one request limit
+    _next = 0.0
+
     def __init__(self, rps: float, session: Any = None) -> None:
-        self.s = session or requests.Session()
+        self._session = session
+        self._local = threading.local()
         self.gap = 1.0 / max(rps, 0.5)
-        self._last = 0.0
+
+    @property
+    def s(self) -> Any:
+        if self._session is not None:
+            return self._session
+        if not hasattr(self._local, "s"):
+            self._local.s = requests.Session()
+        return self._local.s
+
+    def _wait_turn(self) -> None:
+        with BybitPublic._lock:
+            at = max(time.monotonic(), BybitPublic._next)
+            BybitPublic._next = at + self.gap
+        if at > time.monotonic():
+            time.sleep(at - time.monotonic())
 
     def get(self, path: str, **params: Any) -> Dict[str, Any]:
         err: Any = None
         for attempt in range(3):
-            wait = self._last + self.gap - time.monotonic()
-            if wait > 0:
-                time.sleep(wait)
-            self._last = time.monotonic()
+            self._wait_turn()
             try:
                 r = self.s.get(BASE_URL + path, params=params, timeout=10)
                 if r.status_code == 200:
@@ -302,35 +321,63 @@ def scan(api: Any, slot_end_ms: int, cfg: ScanConfig, test: bool = False) -> Dic
         raise RuntimeError("пустой список пар")
     sig: List[Signal] = []
     shapes: Dict[str, List[str]] = {"доджи": [], "молот": [], "перевёрнутый молот": []}
-    checked = failed = 0
-    for s in syms:
+    def one(s: str) -> Tuple[str, str, str, Optional[Signal]]:
+        """(status, shape, why not sent, signal) of one coin; status: ok / missing / failed."""
         try:
             k4 = api.klines(s, cfg.tf_min, slot_end_ms)
-            checked += 1
-            if len(k4) < cfg.min_bars or close_time(k4[-1, 0], cfg.tf_min) != slot_end_ms:
-                continue
+            if not len(k4) or close_time(k4[-1, 0], cfg.tf_min) != slot_end_ms:
+                return "missing", "", "", None
+            if len(k4) < cfg.min_bars:
+                return "ok", "", "", None
             shape = candle_shape(k4[-1])
-            if shape:
-                shapes[shape].append(s)
             p = find_pattern(k4, cfg)
             if p is None:
-                continue
+                return "ok", shape, "nobig" if shape else "", None
             k1: Optional[np.ndarray] = api.klines(s, cfg.div_tf_min, slot_end_ms)
             if k1 is not None and (not len(k1) or close_time(k1[-1, 0], cfg.div_tf_min) != last_close(slot_end_ms, cfg.div_tf_min)):
                 k1 = None
             x = build_signal(s, k4, k1, btc_pct, turn.get(s, 0.0), p[0], p[1], cfg)
             if x is not None:
-                sig.append(x)
+                return "ok", shape, "", x
+            raw = build_signal(s, k4, k1, btc_pct, 0.0, p[0], p[1], replace(cfg, min_take_pct=-1e9, min_confirmations=0, max_weak=0))
+            small = raw is not None and raw.take_pct < cfg.min_take_pct
+            return "ok", shape, "take" if small else "noconf", None
         except Exception as exc:
-            failed += 1
             logger.info("Reversal scan %s: %s", s, exc)
+            return "failed", "", "", None
+
+    with ThreadPoolExecutor(max_workers=max(cfg.workers, 1), thread_name_prefix="reversal-load") as pool:
+        got = dict(zip(syms, pool.map(one, syms)))
+        late = [s for s in syms if got[s][0] != "ok"]
+        if late:  # right after the close a candle can be a few seconds late
+            time.sleep(getattr(api, "retry_wait", 0.0))
+            got.update(zip(late, pool.map(one, late)))
+    rejected: Dict[str, List[str]] = {"nobig": [], "take": [], "noconf": []}
+    checked = failed = 0
+    errors: List[str] = []
+    for s in syms:
+        status, shape, why, x = got[s]
+        if status == "failed":
+            failed += 1
+            errors.append(s)
+            continue
+        checked += 1
+        if status == "missing":
+            errors.append(s)
+            continue
+        if shape:
+            shapes[shape].append(s)
+        if why:
+            rejected[why].append(s)
+        if x is not None:
+            sig.append(x)
     if failed > len(syms) / 2:
         raise RuntimeError(f"не загрузилось {failed} пар из {len(syms)}")
     sig.sort(key=lambda x: (not x.ok_div, -x.confirmations, -x.turnover))  # 1h divergence first: best hit rate in history
     weak = sorted((x for x in sig if x.confirmations < cfg.min_confirmations), key=lambda x: -x.turnover)
     sig = [x for x in sig if x.confirmations >= cfg.min_confirmations]
     return {"slot": slot_end_ms, "checked": checked, "failed": failed, "signals": sig, "weak": weak, "btc_pct": btc_pct,
-            "shapes": shapes, "test": test}
+            "shapes": shapes, "test": test, "rejected": rejected, "errors": errors}
 
 
 def _px(v: float) -> str:
@@ -395,6 +442,57 @@ def format_messages(res: Dict[str, Any], cfg: ScanConfig) -> List[str]:
     return out
 
 
+def _names(syms: List[str], limit: int = 12) -> str:
+    txt = ", ".join(html.escape(s.removesuffix("USDT")) for s in syms[:limit])
+    return txt + (f" и ещё {len(syms) - limit}" if len(syms) > limit else "")
+
+
+def status_report(scanners: List["ReversalScanner"], send_errors: List[str], now_ms: int) -> str:
+    """What the last scan of every timeframe did: delay, coins not loaded, patterns that were not sent and why."""
+    out = ["🛠 <b>СКАНЕР: проверка</b>"]
+    for sc in scanners:
+        c = sc.cfg
+        if not c.enabled:
+            continue
+        head = f"\n<b>{TF_TEXT[c.tf_min][1]}</b>"
+        if not sc.is_on():
+            out.append(head + ": выключен")
+            continue
+        r = json.loads(sc.journal.get_kv(sc.kv_report, "") or "null")
+        slot = last_close(now_ms, c.tf_min)
+        fail = sc.journal.get_kv(sc.kv_error, "") or ""
+        lines = [head]
+        if fail:
+            lines.append("⚠️ " + html.escape(fail))
+        if not r:
+            lines.append("ещё не проверял после обновления")
+        else:
+            t = datetime.fromtimestamp(r["slot"] / 1000, tz=WARSAW).strftime("%d.%m %H:%M")
+            sec = max(0, int((r["done"] - r["slot"]) / 1000))
+            lines.append(f"свеча {t}, " + ("проверено вручную" if r["manual"] else f"готово через {sec} с после закрытия")
+                         + f": монет {r['checked']}, сигналов {r['signals']}, слабых {r['weak']}")
+            if r["slot"] < slot and now_ms - slot > 3 * 60_000 and sc.due_slot(now_ms) is not None:
+                lines.append("⚠️ последняя свеча ещё не проверена")
+            if r["errors"]:
+                lines.append(f"⚠️ не загрузились: {_names(r['errors'])}")
+            rej = r["rejected"]
+            for key, why in (("take", f"цель меньше {c.min_take_pct:g}%"), ("noconf", "нет ни одного подтверждения"),
+                             ("cut", "слабые, не поместились в сообщение"), ("nobig", "нет большой свечи перед фигурой")):
+                if rej.get(key):
+                    lines.append(f"• {why}: {_names(rej[key])}")
+        out.append("\n".join(lines))
+    out.append("\n<b>Не дошли до Telegram:</b> " + ("нет" if not send_errors else "\n" + "\n".join(html.escape(x) for x in send_errors[-5:])))
+    return "\n".join(out)[:4000]
+
+
+def run_scheduler(scanners: List["ReversalScanner"], stop: threading.Event, every: float = 2.0) -> None:
+    """Own clock, so a message never waits for the trading loop."""
+    while not stop.is_set():
+        for sc in scanners:
+            sc.tick(int(time.time() * 1000))
+        stop.wait(every)
+
+
 # ---------------------------------------------------------------- background job
 class ReversalScanner:
     def __init__(self, cfg: ScanConfig, journal: Any, send_fn: Callable[[str], None], api: Any = None) -> None:
@@ -402,6 +500,7 @@ class ReversalScanner:
         self.api = api
         sfx = "" if cfg.tf_min == 240 else f"_{cfg.tf_min}m"
         self.kv_on, self.kv_slot, self.kv_rules = KV_ON + sfx, KV_SLOT + sfx, KV_RULES + sfx
+        self.kv_report, self.kv_error = "rev_report" + sfx, "rev_error" + sfx
         self._lock = threading.Lock()
         self._running = False
         self._fails: Dict[int, int] = {}
@@ -475,11 +574,18 @@ class ReversalScanner:
                     self.send_fn(part)
             if not test:
                 self._mark_done(slot)
+                rej = dict(res["rejected"], cut=[x.symbol for x in res["weak"][cfg.max_weak:]])
+                self.journal.set_kv(self.kv_report, json.dumps({
+                    "slot": slot, "done": int(time.time() * 1000), "manual": manual, "checked": res["checked"],
+                    "signals": len(res["signals"]), "weak": len(res["weak"]), "errors": res["errors"], "rejected": rej}))
+                self.journal.set_kv(self.kv_error, "")
             logger.info("Reversal scan %dm done: %d coins, %d signals", cfg.tf_min, res["checked"], len(res["signals"]))
         except Exception as exc:
             logger.warning("Reversal scan failed (no trading impact): %s", exc)
             n = self._fails[slot] = self._fails.get(slot, 0) + 1
-            self._next_try_ms = int(time.time() * 1000) + 5 * 60_000
+            self._next_try_ms = int(time.time() * 1000) + (30_000 if n < 3 else 5 * 60_000)
+            when = datetime.now(WARSAW).strftime("%d.%m %H:%M")
+            self.journal.set_kv(self.kv_error, f"ошибка проверки {when}: {str(exc)[:150]}")
             if manual or n >= 3:
                 if not manual:
                     self._mark_done(slot)

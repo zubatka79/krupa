@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import queue
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -25,6 +26,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
 
+from ai_trader_v2 import reversal_scanner as RS
 from ai_trader_v2 import variant7 as V7
 from ai_trader_v2 import own_rules as OWN
 
@@ -265,6 +267,11 @@ class VikaTelegramUI:
         except queue.Full:
             logger.warning("Telegram outgoing queue full (%d) - dropping notification", TG_QUEUE_MAX)
 
+    def _note_send_error(self, text: str) -> None:
+        """Kept for the scanner check button: which messages Telegram did not take."""
+        line = datetime.now(WARSAW_TZ).strftime("%d.%m %H:%M ") + re.sub(r"<[^>]+>", "", text.split("\n", 1)[0])[:80]
+        self.send_errors = (getattr(self, "send_errors", []) + [line])[-10:]
+
     def _ensure_out_worker(self) -> None:
         with self._out_thread_lock:
             if self._out_thread is not None and self._out_thread.is_alive():
@@ -281,9 +288,11 @@ class VikaTelegramUI:
                     return
                 continue
             try:
-                self.send_message(text)
+                if not self.send_message(text):
+                    self._note_send_error(text)
             except Exception as exc:  # never let the worker die
                 logger.warning("Telegram outgoing worker error: %s", exc)
+                self._note_send_error(text)
             time.sleep(TG_MIN_SEND_INTERVAL_SEC)
 
     def _answer_callback(self, callback_id: str, text: str = "") -> None:
@@ -370,6 +379,10 @@ class VikaTelegramUI:
                     [[{"text": f"📅 День / неделя / месяц: {'ВКЛ' if any(x.is_on() for x in big.values()) else 'ВЫКЛ'}", "callback_data": "revb_toggle"}],
                      [{"text": label, "callback_data": f"revb_{k}"} for k, label in (("1d", "📅 День"), ("1w", "🗓 Неделя"), ("1mo", "🌙 Месяц")) if k in big]]
                     if (big := {k: v for k, v in getattr(self, "rev_big", {}).items() if v.cfg.enabled}) else []
+                ),
+                *(
+                    [[{"text": "🛠 Ошибки сканера и отсеянное", "callback_data": "scan_errors"}]]
+                    if getattr(self, "rev_scanner", None) is not None else []
                 ),
                 *(
                     [[{"text": "📅 Снять только дневной стоп", "callback_data": "reset_daily_prompt"}]]
@@ -1312,6 +1325,10 @@ class VikaTelegramUI:
             elif cdata == "rev1_now" and self.rev_scanner_1h is not None:
                 started = self.rev_scanner_1h.run_now()
                 self._answer_callback(cq["id"], "⏱ Проверяю часовую свечу, ответ через минуту" if started else "⏱ Проверка уже идёт")
+            elif cdata == "scan_errors" and self.rev_scanner is not None:
+                scanners = [x for x in (getattr(self, "rev_scanner_1h", None), self.rev_scanner, *getattr(self, "rev_big", {}).values()) if x is not None]
+                self._answer_callback(cq["id"], "🛠 Собираю отчёт")
+                self.send_message(RS.status_report(scanners, list(getattr(self, "send_errors", [])), int(time.time() * 1000)), chat_id=cid)
             elif cdata == "revb_toggle" and self.rev_big:
                 new_on = not any(x.is_on() for x in self.rev_big.values())
                 for x in self.rev_big.values():
