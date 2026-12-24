@@ -58,6 +58,16 @@ BTN_BOT_ERRORS = "🩺 Ошибки бота"
 BTN_SKIPPED = "🗂 Отсечённые сигналы"
 BTN_PANIC = "🛑 Panic Close"
 
+# The pattern scanner can live in its own Telegram group (same bot): /skaner typed there by the owner links it.
+SCANNER_CMD = "/skaner"
+KV_SCANNER_CHAT = "scanner_chat_id"
+SCANNER_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки сканера", "callback_data": "scanner_panel"}]]}
+SCANNER_CALLBACKS = ("rev_toggle", "rev_now", "rev_test", "rev1_toggle", "rev1_now", "revb_toggle", "scan_errors", "scanner_panel")
+
+
+def is_scanner_callback(cdata: str) -> bool:
+    return cdata in SCANNER_CALLBACKS or cdata.startswith("revb_")
+
 
 def visible_scan_candidates(cands: Any, disabled_keys: Any, storm_hidden: Any) -> List[Any]:
     """Candidates shown in the scan report: drop disabled keys and, during a storm, coins that cannot open now."""
@@ -204,6 +214,8 @@ class VikaTelegramUI:
         target_chat = str(chat_id or self.chat_id or next(iter(self.allowed_users), "")).strip()
         if not target_chat:
             return False
+        if reply_markup is None and target_chat == VikaTelegramUI.scanner_chat(self):
+            reply_markup = SCANNER_PANEL_KB  # the trading menu never appears in the scanner group
         payload: Dict[str, Any] = {
             "chat_id": target_chat,
             "text": text[:4090],
@@ -242,6 +254,9 @@ class VikaTelegramUI:
                 time.sleep(wait)
                 continue
             logger.warning("Telegram sendMessage failed (chat=%s): %s", target_chat, data)
+            moved = (data.get("parameters") or {}).get("migrate_to_chat_id")
+            if moved and target_chat == self.scanner_chat():
+                self.journal.set_kv(KV_SCANNER_CHAT, str(moved))
             if parse_mode == "HTML" and r.status_code == 400:
                 # Fallback to plain text if any dynamic string had unexpected HTML characters
                 plain_payload = dict(payload)
@@ -269,7 +284,7 @@ class VikaTelegramUI:
 
     def _note_send_error(self, text: str) -> None:
         """Kept for the scanner check button: which messages Telegram did not take."""
-        line = datetime.now(WARSAW_TZ).strftime("%d.%m %H:%M ") + re.sub(r"<[^>]+>", "", text.split("\n", 1)[0])[:80]
+        line = datetime.now(RS.WARSAW).strftime("%d.%m %H:%M ") + re.sub(r"<[^>]+>", "", text.split("\n", 1)[0])[:80]
         self.send_errors = (getattr(self, "send_errors", []) + [line])[-10:]
 
     def _ensure_out_worker(self) -> None:
@@ -287,8 +302,11 @@ class VikaTelegramUI:
                 if self._stop_evt.is_set():
                     return
                 continue
+            scanner = isinstance(text, tuple)
+            if scanner:
+                text = text[1]
             try:
-                if not self.send_message(text):
+                if not (self.send_scanner(text) if scanner else self.send_message(text)):
                     self._note_send_error(text)
             except Exception as exc:  # never let the worker die
                 logger.warning("Telegram outgoing worker error: %s", exc)
@@ -364,26 +382,7 @@ class VikaTelegramUI:
                 *(
                     OWN.status_rows(getattr(getattr(self, "executor", None), "own", OWN.OwnConfig(False, 0.1, 72, ())), self.journal)
                 ),
-                *(
-                    [[{"text": f"🔎 Развороты 4ч: {'ВКЛ' if rs.is_on() else 'ВЫКЛ'}", "callback_data": "rev_toggle"},
-                      {"text": "🔄 Проверить сейчас", "callback_data": "rev_now"}],
-                     [{"text": "🧪 Тест сканера (слабые условия)", "callback_data": "rev_test"}]]
-                    if (rs := getattr(self, "rev_scanner", None)) is not None and rs.cfg.enabled else []
-                ),
-                *(
-                    [[{"text": f"⏱ Развороты 1ч: {'ВКЛ' if r1.is_on() else 'ВЫКЛ'}", "callback_data": "rev1_toggle"},
-                      {"text": "🔄 Час сейчас", "callback_data": "rev1_now"}]]
-                    if (r1 := getattr(self, "rev_scanner_1h", None)) is not None and r1.cfg.enabled else []
-                ),
-                *(
-                    [[{"text": f"📅 День / неделя / месяц: {'ВКЛ' if any(x.is_on() for x in big.values()) else 'ВЫКЛ'}", "callback_data": "revb_toggle"}],
-                     [{"text": label, "callback_data": f"revb_{k}"} for k, label in (("1d", "📅 День"), ("1w", "🗓 Неделя"), ("1mo", "🌙 Месяц")) if k in big]]
-                    if (big := {k: v for k, v in getattr(self, "rev_big", {}).items() if v.cfg.enabled}) else []
-                ),
-                *(
-                    [[{"text": "🛠 Ошибки сканера и отсеянное", "callback_data": "scan_errors"}]]
-                    if getattr(self, "rev_scanner", None) is not None else []
-                ),
+                *VikaTelegramUI._menu_scanner_rows(self),
                 *(
                     [[{"text": "📅 Снять только дневной стоп", "callback_data": "reset_daily_prompt"}]]
                     if self.journal.is_daily_halted() else []
@@ -401,6 +400,112 @@ class VikaTelegramUI:
                 [{"text": "🧹 Сброс статистики", "callback_data": "reset_stats_prompt"}],
             ]
         }
+
+    def _scanner_rows(self) -> List[List[Dict[str, str]]]:
+        rows: List[List[Dict[str, str]]] = []
+        rs = getattr(self, "rev_scanner", None)
+        if rs is not None and rs.cfg.enabled:
+            rows.append([{"text": f"🔎 Развороты 4ч: {'ВКЛ' if rs.is_on() else 'ВЫКЛ'}", "callback_data": "rev_toggle"},
+                         {"text": "🔄 Проверить сейчас", "callback_data": "rev_now"}])
+            rows.append([{"text": "🧪 Тест сканера (слабые условия)", "callback_data": "rev_test"}])
+        r1 = getattr(self, "rev_scanner_1h", None)
+        if r1 is not None and r1.cfg.enabled:
+            rows.append([{"text": f"⏱ Развороты 1ч: {'ВКЛ' if r1.is_on() else 'ВЫКЛ'}", "callback_data": "rev1_toggle"},
+                         {"text": "🔄 Час сейчас", "callback_data": "rev1_now"}])
+        big = {k: v for k, v in getattr(self, "rev_big", {}).items() if v.cfg.enabled}
+        if big:
+            rows.append([{"text": f"📅 День / неделя / месяц: {'ВКЛ' if any(x.is_on() for x in big.values()) else 'ВЫКЛ'}", "callback_data": "revb_toggle"}])
+            rows.append([{"text": label, "callback_data": f"revb_{k}"} for k, label in (("1d", "📅 День"), ("1w", "🗓 Неделя"), ("1mo", "🌙 Месяц")) if k in big])
+        if rs is not None:
+            rows.append([{"text": "🛠 Ошибки сканера и отсеянное", "callback_data": "scan_errors"}])
+        return rows
+
+    def _menu_scanner_rows(self) -> List[List[Dict[str, str]]]:
+        """Scanner buttons of the trading menu: none once the scanner has its own group."""
+        return [] if VikaTelegramUI.scanner_chat(self) else VikaTelegramUI._scanner_rows(self)
+
+    # ---- scanner group -------------------------------------------------
+    def scanner_chat(self) -> str:
+        journal = getattr(self, "journal", None)
+        try:
+            return str(journal.get_kv(KV_SCANNER_CHAT, "") or "") if journal is not None else ""
+        except Exception:
+            return ""
+
+    def is_owner(self, user: Dict[str, Any]) -> bool:
+        """The person who may link the scanner group and press its buttons."""
+        uid = str(user.get("id", ""))
+        if not uid:
+            return False
+        if uid == self.chat_id or uid in self.allowed_users:
+            return True
+        if self.chat_id.startswith("-"):  # the trading chat is itself a group: its admins are the owners
+            try:
+                r = self._poll_session.get(f"{self.api_base}/getChatMember",
+                                           params={"chat_id": self.chat_id, "user_id": uid}, timeout=10).json()
+                return (r.get("result") or {}).get("status") in ("creator", "administrator")
+            except Exception as exc:
+                logger.warning("Telegram getChatMember failed: %s", exc)
+        return False
+
+    def register_scanner_commands(self) -> None:
+        """In the scanner group the command menu shows the scanner only, never the trading commands."""
+        cid = self.scanner_chat()
+        if not (self.enabled and cid):
+            return
+        try:
+            with self._send_lock:
+                self._send_session.post(f"{self.api_base}/setMyCommands", timeout=15, json={
+                    "commands": [{"command": SCANNER_CMD[1:], "description": "Настройки сканера паттернов"}],
+                    "scope": {"type": "chat", "chat_id": cid}})
+        except Exception as exc:
+            logger.warning("Telegram scanner commands: %s", exc)
+
+    def format_scanner_panel(self) -> str:
+        named = [("1 час", getattr(self, "rev_scanner_1h", None)), ("4 часа", getattr(self, "rev_scanner", None))]
+        named += [(label, getattr(self, "rev_big", {}).get(k)) for k, label in (("1d", "День"), ("1w", "Неделя"), ("1mo", "Месяц"))]
+        lines = ["🔎 <b>СКАНЕР ПАТТЕРНОВ</b>", "Только сигналы, сделки по ним не открываются.", ""]
+        lines += [f"{'🟢' if sc.is_on() else '⚪'} {name}: {'ВКЛ' if sc.is_on() else 'ВЫКЛ'}"
+                  for name, sc in named if sc is not None and sc.cfg.enabled]
+        return "\n".join(lines)
+
+    def send_scanner_panel(self, chat_id: str) -> bool:
+        return self.send_message(self.format_scanner_panel(), reply_markup={"inline_keyboard": self._scanner_rows()}, chat_id=chat_id)
+
+    def send_scanner(self, text: str) -> bool:
+        """A scanner message: to the linked group, to the trading chat when there is none or the group refuses it."""
+        cid = self.scanner_chat()
+        if not cid:
+            return self.send_message(text)
+        if self.send_message(text, reply_markup=SCANNER_PANEL_KB, chat_id=cid):
+            return True
+        new_cid = self.scanner_chat()
+        if new_cid != cid and self.send_message(text, reply_markup=SCANNER_PANEL_KB, chat_id=new_cid):
+            return True
+        self._note_send_error(text)
+        return self.send_message("⚠️ <i>Не дошло в группу сканера, присылаю сюда.</i>\n" + text)
+
+    def enqueue_scanner(self, text: str) -> None:
+        if not self.enabled:
+            self.send_message(text)
+            return
+        self._ensure_out_worker()
+        try:
+            self._out_q.put_nowait(("scanner", text))
+        except queue.Full:
+            logger.warning("Telegram outgoing queue full (%d) - dropping scanner message", TG_QUEUE_MAX)
+
+    def _scanner_panel_reply(self, cid: str, msg_id: int) -> None:
+        if cid == self.scanner_chat():
+            kb = {"inline_keyboard": self._scanner_rows()}
+            txt = self.format_scanner_panel()
+        else:
+            kb = self._status_inline_keyboard()
+            txt = self.format_status()
+        if msg_id > 0:
+            self.edit_message_text(cid, msg_id, txt, reply_markup=kb)
+        else:
+            self.send_message(txt, reply_markup=kb, chat_id=cid)
 
     def _macro_inline_keyboard(self) -> Dict[str, Any]:
         return {
@@ -1266,7 +1371,57 @@ class VikaTelegramUI:
                 logger.warning("Telegram poll retry: %s", exc)
                 time.sleep(3)
 
+    def _handle_scanner_chat(self, upd: Dict[str, Any]) -> bool:
+        """Linking the scanner group and everything typed or pressed there. True: the update is dealt with."""
+        linked = self.scanner_chat()
+        if "callback_query" in upd:
+            cq = upd["callback_query"]
+            cq_msg = cq.get("message", {}) or {}
+            cid = str((cq_msg.get("chat") or {}).get("id", ""))
+            cdata = cq.get("data", "")
+            if linked and cid == linked:
+                if not self.is_owner(cq.get("from", {}) or {}):
+                    self._answer_callback(cq["id"], "Кнопки только для владельца")
+                elif cdata == "scanner_panel":
+                    self._answer_callback(cq["id"])
+                    self.send_scanner_panel(cid)
+                elif is_scanner_callback(cdata):
+                    self._handle_callback(cq, cid, int(cq_msg.get("message_id") or 0), cdata)
+                return True
+            if linked and is_scanner_callback(cdata):  # an old button left in the trading chat
+                self._answer_callback(cq["id"], "Кнопки сканера теперь в группе сканера")
+                return True
+            return False
+        msg = upd.get("message") or {}
+        chat = msg.get("chat", {}) or {}
+        cid = str(chat.get("id", ""))
+        if linked and cid == linked and msg.get("migrate_to_chat_id"):
+            self.journal.set_kv(KV_SCANNER_CHAT, str(msg["migrate_to_chat_id"]))
+            self.register_scanner_commands()
+            return True
+        words = (msg.get("text") or "").split()
+        cmd = words[0].split("@")[0].lower() if words else ""
+        if cmd == SCANNER_CMD:
+            if not self.is_owner(msg.get("from", {}) or {}):
+                return True
+            if chat.get("type") not in ("group", "supergroup") or cid == self.chat_id:
+                self.send_message("Создайте новую группу, добавьте туда этого бота и напишите там /skaner", chat_id=cid)
+                return True
+            first = cid != linked
+            self.journal.set_kv(KV_SCANNER_CHAT, cid)
+            if first:
+                self.register_scanner_commands()
+                self.send_message("✅ Сканер переехал в эту группу: сюда приходят сигналы и здесь его настройки. "
+                                  "Вызвать настройки: /skaner", reply_markup={"remove_keyboard": True}, chat_id=cid)
+                if self.chat_id:
+                    self.send_message("🔎 Сканер паттернов переехал в отдельную группу. Здесь остаётся только торговый бот.")
+            self.send_scanner_panel(cid)
+            return True
+        return bool(linked and cid == linked)  # no trading commands in the scanner group
+
     def _handle_update(self, upd: Dict[str, Any]) -> None:
+        if self._handle_scanner_chat(upd):
+            return
         if "callback_query" in upd:
             cq = upd["callback_query"]
             cq_msg = cq.get("message", {}) or {}
@@ -1276,7 +1431,11 @@ class VikaTelegramUI:
                 return
             cid = str(chat.get("id", ""))
             msg_id = int(cq_msg.get("message_id") or 0)
-            cdata = cq.get("data", "")
+            self._handle_callback(cq, cid, msg_id, cq.get("data", ""))
+            return
+        self._handle_message(upd)
+
+    def _handle_callback(self, cq: Dict[str, Any], cid: str, msg_id: int, cdata: str) -> None:
             if cdata == "panic_confirm":
                 self._answer_callback(cq["id"])
                 self.send_message(self.executor.panic_close_all(), chat_id=cid)
@@ -1317,11 +1476,7 @@ class VikaTelegramUI:
                 new_on = not self.rev_scanner_1h.is_on()
                 self.rev_scanner_1h.set_on(new_on)
                 self._answer_callback(cq["id"], f"⏱ Развороты 1ч: {'ВКЛ' if new_on else 'ВЫКЛ'}")
-                kb = self._status_inline_keyboard(); txt = self.format_status()
-                if msg_id > 0:
-                    self.edit_message_text(cid, msg_id, txt, reply_markup=kb)
-                else:
-                    self.send_message(txt, reply_markup=kb, chat_id=cid)
+                self._scanner_panel_reply(cid, msg_id)
             elif cdata == "rev1_now" and self.rev_scanner_1h is not None:
                 started = self.rev_scanner_1h.run_now()
                 self._answer_callback(cq["id"], "⏱ Проверяю часовую свечу, ответ через минуту" if started else "⏱ Проверка уже идёт")
@@ -1334,11 +1489,7 @@ class VikaTelegramUI:
                 for x in self.rev_big.values():
                     x.set_on(new_on)
                 self._answer_callback(cq["id"], f"📅 День / неделя / месяц: {'ВКЛ' if new_on else 'ВЫКЛ'}")
-                kb = self._status_inline_keyboard(); txt = self.format_status()
-                if msg_id > 0:
-                    self.edit_message_text(cid, msg_id, txt, reply_markup=kb)
-                else:
-                    self.send_message(txt, reply_markup=kb, chat_id=cid)
+                self._scanner_panel_reply(cid, msg_id)
             elif cdata.startswith("revb_") and cdata[5:] in self.rev_big:
                 started = self.rev_big[cdata[5:]].run_now()
                 self._answer_callback(cq["id"], "🔎 Проверяю, ответ через пару минут" if started else "🔎 Проверка уже идёт")
@@ -1346,11 +1497,7 @@ class VikaTelegramUI:
                 new_on = not self.rev_scanner.is_on()
                 self.rev_scanner.set_on(new_on)
                 self._answer_callback(cq["id"], f"🔎 Развороты 4ч: {'ВКЛ' if new_on else 'ВЫКЛ'}")
-                kb = self._status_inline_keyboard(); txt = self.format_status()
-                if msg_id > 0:
-                    self.edit_message_text(cid, msg_id, txt, reply_markup=kb)
-                else:
-                    self.send_message(txt, reply_markup=kb, chat_id=cid)
+                self._scanner_panel_reply(cid, msg_id)
             elif cdata in ("rev_now", "rev_test") and self.rev_scanner is not None:
                 started = self.rev_scanner.run_now(test=cdata == "rev_test")
                 self._answer_callback(cq["id"], "🔎 Проверяю, ответ через пару минут" if started else "🔎 Проверка уже идёт")
@@ -1534,6 +1681,7 @@ class VikaTelegramUI:
                 )
             return
 
+    def _handle_message(self, upd: Dict[str, Any]) -> None:
         msg = upd.get("message")
         if not msg:
             return
