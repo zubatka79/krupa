@@ -315,7 +315,7 @@ def format_messages(res: Dict[str, Any], cfg: ScanConfig) -> List[str]:
             warn += "\n⚠️ стоп далеко: на плече 10 ликвидация будет раньше"
         blocks.append(
             f"{i}. {'⭐ ' if x.ok_div else ''}{'🟢 ЛОНГ' if x.side == 'LONG' else '🔴 ШОРТ'} "
-            f"{_link(x.symbol)} — {x.pattern}, "
+            f"{_link(x.symbol)} · <b>{'1 ЧАС' if cfg.tf_min == 60 else '4 ЧАСА'}</b> — {x.pattern}, "
             f"подтверждений <b>{x.confirmations} из 4</b>\n"
             f"Вход <code>{_px(x.entry)}</code>\n"
             f"Тейк <code>{_px(x.take)}</code> (+{x.take_pct:.1f}%)\n"

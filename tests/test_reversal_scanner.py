@@ -223,7 +223,7 @@ def test_hourly_scan_is_separate_and_silent_when_empty():
         h1 = RS.ReversalScanner(CFG1, j, sent.append, api=_Api1(_k4()))
         t = SLOT + H1
         assert not h1.tick(t + 60_000) and h1.tick(t + 130_000); _wait(h1)
-        assert "РАЗВОРОТЫ 1 ЧАС" in sent[0] and "RSI 1ч" in sent[0] and "дивергенция на 15 минутах" in sent[0] and _Api1.asked == 4  # turnover from 2.5M: the 4.9M coin is scanned too
+        assert "РАЗВОРОТЫ 1 ЧАС" in sent[0] and "· <b>1 ЧАС</b>" in sent[0] and "RSI 1ч" in sent[0] and "дивергенция на 15 минутах" in sent[0] and _Api1.asked == 4  # turnover from 2.5M: the 4.9M coin is scanned too
         assert not h1.tick(t + 200_000) and h1.due_slot(t + H1 + 130_000) == t + H1 and h1.due_slot(t + 2 * H1 + 40 * 60_000) is None
         flat = _k4(); flat[-2, 1:] = [100.0, 100.5, 99.5, 100.0, 50.0]
         n = len(sent); h1.api = _Api1(flat)
@@ -237,7 +237,7 @@ def test_hourly_scan_is_separate_and_silent_when_empty():
 def test_only_candles_with_one_percent_net():
     for name in ("reversal_scanner", "reversal_scanner_1h"):
         c = RS.ScanConfig.from_cfg(_load_cfg()[name])
-        assert c.min_body_pct == 2.5 and c.min_take_pct == 1.2 and c.min_turnover_usd == 2.5e6
+        assert c.min_body_pct == 2.0 and c.min_take_pct == 1.0 and c.min_turnover_usd == 2.5e6
     c = RS.ScanConfig(enabled=True, min_body_pct=2.5, min_take_pct=1.2)
     calm = _k4()
     calm[:-2, 2], calm[:-2, 3] = 100.1, 99.9                      # a calm coin: 2% is big for it, but too small for us
