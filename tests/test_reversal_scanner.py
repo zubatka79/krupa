@@ -123,7 +123,7 @@ def test_failure_is_reported_once_and_does_not_raise():
 
 def test_config_on_for_bybit():
     c = RS.ScanConfig.from_cfg(_load_cfg()["reversal_scanner"])
-    assert c.enabled and c.min_confirmations == 2 and c.min_turnover_usd == 2.5e6 and c.big_body_atr == 0.5 and c.tail_rejection and not RS.ScanConfig.from_cfg(None).enabled
+    assert c.enabled and c.min_confirmations == 2 and c.min_turnover_usd == 1e6 and c.big_body_atr == 0.5 and c.tail_rejection and not RS.ScanConfig.from_cfg(None).enabled
 
 
 def test_status_buttons():
@@ -223,7 +223,7 @@ def test_hourly_scan_is_separate_and_silent_when_empty():
         h1 = RS.ReversalScanner(CFG1, j, sent.append, api=_Api1(_k4()))
         t = SLOT + H1
         assert not h1.tick(t + 60_000) and h1.tick(t + 130_000); _wait(h1)
-        assert "РАЗВОРОТЫ 1 ЧАС" in sent[0] and "· <b>1 ЧАС</b>" in sent[0] and "RSI 1ч" in sent[0] and "дивергенция на 15 минутах" in sent[0] and _Api1.asked == 4  # turnover from 2.5M: the 4.9M coin is scanned too
+        assert "РАЗВОРОТЫ 1 ЧАС" in sent[0] and "· <b>1 ЧАС</b>" in sent[0] and "RSI 1ч" in sent[0] and "дивергенция на 15 минутах" in sent[0] and _Api1.asked == 4  # turnover from 1M: the 4.9M coin is scanned too
         assert not h1.tick(t + 200_000) and h1.due_slot(t + H1 + 130_000) == t + H1 and h1.due_slot(t + 2 * H1 + 40 * 60_000) is None
         flat = _k4(); flat[-2, 1:] = [100.0, 100.5, 99.5, 100.0, 50.0]
         n = len(sent); h1.api = _Api1(flat)
@@ -237,7 +237,7 @@ def test_hourly_scan_is_separate_and_silent_when_empty():
 def test_only_candles_with_one_percent_net():
     for name in ("reversal_scanner", "reversal_scanner_1h"):
         c = RS.ScanConfig.from_cfg(_load_cfg()[name])
-        assert c.min_body_pct == 2.0 and c.min_take_pct == 1.0 and c.min_turnover_usd == 2.5e6
+        assert c.min_body_pct == 2.0 and c.min_take_pct == 1.0 and c.min_turnover_usd == 1e6
     c = RS.ScanConfig(enabled=True, min_body_pct=2.5, min_take_pct=1.2)
     calm = _k4()
     calm[:-2, 2], calm[:-2, 3] = 100.1, 99.9                      # a calm coin: 2% is big for it, but too small for us
@@ -347,3 +347,23 @@ def test_day_week_month_buttons():
         assert [b["callback_data"] for b in btn()] == ["revb_toggle", "revb_1d", "revb_1w", "revb_1mo"]
         VikaTelegramUI._handle_update(ui, {"callback_query": {"id": "c", "data": "revb_toggle", "from": {"id": 1}, "message": {"chat": {"id": 1}, "message_id": 5}}})
         assert not any(x.is_on() for x in big.values()) and btn()[0]["text"].endswith("ВЫКЛ")
+
+
+def test_two_and_three_figures_in_a_row():
+    from dataclasses import replace
+    two = _k4()
+    two[-3, 1:] = [100.0, 100.2, 89.5, 90.0, 100.0]   # big red, doji, doji
+    two[-2, 1:] = [90.0, 90.6, 86.0, 90.1, 40.0]
+    assert RS.find_pattern(two, CFG) == (1, "2 доджи подряд")
+    x = RS.build_signal("AAAUSDT", two, None, 0.0, 9e6, 1, "2 доджи подряд", CFG)
+    assert x.take == 95.0 and abs(x.stop - 86.0 * 0.999) < 1e-9  # the lowest tail of the two
+    three = _k4()
+    three[-4, 1:] = [100.0, 100.2, 89.5, 90.0, 100.0]
+    three[-3, 1:] = [90.0, 90.7, 87.0, 90.6, 40.0]
+    three[-2, 1:] = [90.0, 90.7, 87.0, 90.6, 40.0]
+    assert RS.find_pattern(three, CFG) == (1, "молот + молот + доджи")
+    assert RS.find_pattern(three, replace(CFG, max_figures=2)) is None
+    hammers = three.copy(); hammers[-1, 1:] = [90.0, 90.7, 87.0, 90.6, 40.0]
+    assert RS.find_pattern(hammers, CFG) == (1, "3 молота подряд")
+    broken = two.copy(); broken[-2, 1:] = [90.0, 93.0, 89.8, 92.8, 40.0]  # an ordinary candle in between
+    assert RS.find_pattern(broken, CFG) == (-1, "доджи")  # it is itself a big candle: a new single pattern

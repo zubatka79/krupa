@@ -62,6 +62,7 @@ class ScanConfig:
     tf_min: int = 240             # candles of the pattern: 240 (4h) or 60 (1h)
     div_tf_min: int = 60          # RSI divergence timeframe: 60 for the 4h scan, 15 for the 1h scan
     send_empty: bool = True       # False: stay silent when there is nothing to show
+    max_figures: int = 3          # up to this many dojis / hammers in a row after the big candle
     min_bars: int = 60            # closed candles a coin needs; fewer on week / month, young coins have no 60 of them
 
     @property
@@ -148,18 +149,43 @@ def candle_shape(row: np.ndarray) -> str:
     return ""
 
 
-def find_pattern(k4: np.ndarray, cfg: ScanConfig) -> Optional[Tuple[int, str]]:
-    """k4 rows: ts, open, high, low, close, volume (closed 4h candles). Returns (side, pattern) for the last candle."""
-    if len(k4) < cfg.min_bars or close_time(k4[-2, 0], cfg.tf_min) != k4[-1, 0]:
+def figures(k4: np.ndarray, cfg: ScanConfig) -> Optional[Tuple[int, List[str]]]:
+    """A big candle followed by 1..max_figures dojis / hammers in a row, the last one just closed.
+    Returns (side, shapes oldest first) or None."""
+    if len(k4) < cfg.min_bars:
         return None
-    body = k4[-2, 4] - k4[-2, 1]
-    if body == 0 or abs(body) < cfg.big_body_atr * _atr(k4)[-2] or abs(body) / k4[-2, 1] * 100 < cfg.min_body_pct:
-        return None
-    side = 1 if body < 0 else -1
-    shape = candle_shape(k4[-1])
-    if shape == "доджи" or shape == ("молот" if side > 0 else "перевёрнутый молот"):
-        return side, shape
+    atr = None
+    for n in range(1, cfg.max_figures + 1):
+        big, first = k4[-n - 1], k4[-n]
+        if close_time(big[0], cfg.tf_min) != first[0]:
+            return None
+        body = big[4] - big[1]
+        if atr is None:
+            atr = _atr(k4)
+        side = 1 if body < 0 else -1
+        shapes = [candle_shape(row) for row in k4[-n:]]
+        hammer = "молот" if side > 0 else "перевёрнутый молот"
+        if (body != 0 and abs(body) >= cfg.big_body_atr * atr[-n - 1] and abs(body) / big[1] * 100 >= cfg.min_body_pct
+                and all(x in ("доджи", hammer) for x in shapes)):
+            return side, shapes
+        if not candle_shape(big):  # only dojis / hammers may stand between the big candle and the last one
+            return None
     return None
+
+
+def pattern_name(shapes: List[str]) -> str:
+    if len(shapes) == 1:
+        return shapes[0]
+    if len(set(shapes)) > 1:
+        return " + ".join(shapes)
+    many = {"доджи": "доджи", "молот": "молота", "перевёрнутый молот": "перевёрнутых молота"}[shapes[0]]
+    return f"{len(shapes)} {many} подряд"
+
+
+def find_pattern(k4: np.ndarray, cfg: ScanConfig) -> Optional[Tuple[int, str]]:
+    """k4 rows: ts, open, high, low, close, volume (closed candles). Returns (side, pattern) for the last candle."""
+    p = figures(k4, cfg)
+    return None if p is None else (p[0], pattern_name(p[1]))
 
 
 def has_divergence(k1: np.ndarray, side: int) -> bool:
@@ -179,9 +205,11 @@ def has_divergence(k1: np.ndarray, side: int) -> bool:
 
 def build_signal(symbol: str, k4: np.ndarray, k1: Optional[np.ndarray], btc_pct: float, turnover: float,
                  side: int, pattern: str, cfg: ScanConfig) -> Optional[Signal]:
-    big, last = k4[-2], k4[-1]
+    p = figures(k4, cfg)
+    n = len(p[1]) if p else 1
+    big, last = k4[-n - 1], k4[-1]
     entry, take = float(last[4]), float((big[1] + big[4]) / 2)
-    stop = float(last[3] * 0.999 if side > 0 else last[2] * 1.001)
+    stop = float(k4[-n:, 3].min() * 0.999 if side > 0 else k4[-n:, 2].max() * 1.001)  # beyond the tails of all of them
     take_pct, stop_pct = side * (take / entry - 1) * 100, side * (1 - stop / entry) * 100
     if take_pct < cfg.min_take_pct:
         return None
