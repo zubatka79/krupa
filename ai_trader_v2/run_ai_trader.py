@@ -488,11 +488,11 @@ class VikaRunner:
         self.tg.news = self.news
         self.tg.skipped = self.skipped
         # 4h reversal scanner: Telegram information only, never touches trades
-        self.rev_scanner = RS.ReversalScanner(RS.ScanConfig.from_cfg(cfg.get("reversal_scanner")), self.journal, send_fn=self._notify)
+        self.rev_scanner = RS.ReversalScanner(RS.ScanConfig.from_cfg(cfg.get("reversal_scanner")), self.journal, send_fn=self._notify_scanner)
         self.tg.rev_scanner = self.rev_scanner
-        self.rev_scanner_1h = RS.ReversalScanner(RS.ScanConfig.from_cfg(cfg.get("reversal_scanner_1h")), self.journal, send_fn=self._notify)
+        self.rev_scanner_1h = RS.ReversalScanner(RS.ScanConfig.from_cfg(cfg.get("reversal_scanner_1h")), self.journal, send_fn=self._notify_scanner)
         self.tg.rev_scanner_1h = self.rev_scanner_1h
-        self.rev_big = {k: RS.ReversalScanner(RS.ScanConfig.from_cfg(cfg.get(f"reversal_scanner_{k}")), self.journal, send_fn=self._notify)
+        self.rev_big = {k: RS.ReversalScanner(RS.ScanConfig.from_cfg(cfg.get(f"reversal_scanner_{k}")), self.journal, send_fn=self._notify_scanner)
                         for k in ("1d", "1w", "1mo")}  # day, week, month
         self.tg.rev_big = self.rev_big
         self._news_lock = threading.Lock()
@@ -530,6 +530,10 @@ class VikaRunner:
     def _notify(self, text: str) -> None:
         if self.tg is not None:
             self.tg.enqueue_message(text)
+
+    def _notify_scanner(self, text: str) -> None:
+        if self.tg is not None:
+            self.tg.enqueue_scanner(text)
 
     def get_latest_evals(self) -> Dict[str, CoinEvaluation]:
         with self._evals_lock:
@@ -1109,6 +1113,7 @@ class VikaRunner:
 
         if self.tg is not None:
             self.tg.register_commands()
+            self.tg.register_scanner_commands()
             welcome = self.tg.format_startup_welcome(lev_status) + f"\nВерсия: <code>{self.version}</code>"
             note = self.run_state.startup_note() if self.run_state else ""
             if note:

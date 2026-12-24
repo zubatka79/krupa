@@ -39,6 +39,8 @@ def test_button_and_texts():
             edit_message_text=lambda *a, **k: None, send_message=lambda t, **k: sent.append(t),
             _is_authorized=lambda *a, **k: True, is_authorized=lambda *a, **k: True,
         )
+        for n in ("scanner_chat", "_handle_scanner_chat", "_handle_callback", "_handle_message"):
+            setattr(ui, n, getattr(VikaTelegramUI, n).__get__(ui))
         btn = lambda: OWN.status_rows(oc, j)[1][0]
         assert btn() == {"text": "⏱ Свои монеты, выход через 72ч: ВКЛ", "callback_data": "own_time_exit"}
         assert "выход через 72ч" in OWN.info_line(oc, j)

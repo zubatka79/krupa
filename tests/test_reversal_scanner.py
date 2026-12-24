@@ -137,6 +137,8 @@ def test_status_buttons():
                              is_authorized=lambda *a: True, _answer_callback=lambda i, t="": said.append(t), format_status=lambda: "s",
                              edit_message_text=lambda *a, **k: None, send_message=lambda *a, **k: None)
         ui._status_inline_keyboard = lambda: VikaTelegramUI._status_inline_keyboard(ui)
+        for _n in ("scanner_chat", "_scanner_rows", "_handle_scanner_chat", "_handle_callback", "_handle_message", "_scanner_panel_reply"):
+            setattr(ui, _n, getattr(VikaTelegramUI, _n).__get__(ui))
         btn = lambda: [b for r in ui._status_inline_keyboard()["inline_keyboard"] for b in r if b["callback_data"].startswith("rev_")]
         press = lambda c: VikaTelegramUI._handle_update(ui, {"callback_query": {"id": "c", "data": c, "from": {"id": 1}, "message": {"chat": {"id": 1}, "message_id": 5}}})
         assert [b["callback_data"] for b in btn()] == ["rev_toggle", "rev_now", "rev_test"] and btn()[0]["text"].endswith(": ВКЛ")
@@ -344,6 +346,8 @@ def test_day_week_month_buttons():
                              is_authorized=lambda *a: True, _answer_callback=lambda *a: None, format_status=lambda: "s",
                              edit_message_text=lambda *a, **k: None, send_message=lambda *a, **k: None)
         ui._status_inline_keyboard = lambda: VikaTelegramUI._status_inline_keyboard(ui)
+        for _n in ("scanner_chat", "_scanner_rows", "_handle_scanner_chat", "_handle_callback", "_handle_message", "_scanner_panel_reply"):
+            setattr(ui, _n, getattr(VikaTelegramUI, _n).__get__(ui))
         btn = lambda: [b for r in ui._status_inline_keyboard()["inline_keyboard"] for b in r if b["callback_data"].startswith("revb_")]
         assert [b["callback_data"] for b in btn()] == ["revb_toggle", "revb_1d", "revb_1w", "revb_1mo"]
         VikaTelegramUI._handle_update(ui, {"callback_query": {"id": "c", "data": "revb_toggle", "from": {"id": 1}, "message": {"chat": {"id": 1}, "message_id": 5}}})
