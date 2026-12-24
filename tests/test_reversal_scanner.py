@@ -284,3 +284,66 @@ def test_weak_signals_go_below():
     k = _k4(last=(90.0, 90.6, 88.0, 90.1, 40.0)); k[:-2, 1:5] *= 0.6
     res = RS.scan(_Api(k), SLOT, replace(c, min_confirmations=4))
     assert not res["signals"] and all(x.confirmations == 3 for x in res["weak"])
+
+
+def test_day_week_month_candle_times():
+    from datetime import datetime, timezone
+    ms = lambda *a: int(datetime(*a, tzinfo=timezone.utc).timestamp() * 1000)
+    now = ms(2026, 12, 24, 17, 30)
+    assert RS.last_close(now, RS.D_MIN) == ms(2026, 12, 24)
+    assert RS.last_close(now, RS.W_MIN) == ms(2026, 12, 21)  # Monday
+    assert RS.last_close(now, RS.MONTH_MIN) == ms(2026, 12, 1)
+    assert RS.close_time(ms(2026, 12, 1), RS.MONTH_MIN) == ms(2027, 1, 1)
+    assert RS.close_time(ms(2026, 11, 1), RS.MONTH_MIN) == ms(2026, 12, 1)
+
+
+def test_day_week_month_scan_and_text():
+    from datetime import datetime, timezone
+    now = int(datetime(2026, 12, 24, 17, 30, tzinfo=timezone.utc).timestamp() * 1000)
+
+    def rows(end, minutes, data):
+        ends, t = [], end
+        for _ in data:
+            o = RS.last_close(t - 1, minutes)
+            ends.append(o); t = o
+        k = data.copy(); k[:, 0] = ends[::-1]
+        return k
+
+    class Api(_Api):
+        def klines(self, s, minutes, end, limit=200):
+            end = RS.last_close(end, minutes)
+            if s == "BTCUSDT":
+                assert minutes == 240
+                return rows(end, minutes, np.tile([0, 100.0, 100, 100, 100, 1], (limit, 1)))
+            if minutes == self.tf:
+                return rows(end, minutes, self.k4)
+            return rows(end, minutes, np.tile([0, 100.0, 100, 100, 100, 1], (100, 1)))
+
+    for name, label in (("1d", "1 ДЕНЬ"), ("1w", "1 НЕДЕЛЯ"), ("1mo", "1 МЕСЯЦ")):
+        c = RS.ScanConfig.from_cfg(_load_cfg()[f"reversal_scanner_{name}"])
+        assert c.enabled and c.send_empty
+        api = Api(_k4()[-c.min_bars:]); api.tf = c.tf_min
+        res = RS.scan(api, RS.last_close(now, c.tf_min), c)
+        assert res["signals"], name
+        assert f"· <b>{label}</b>" in "".join(RS.format_messages(res, c))
+        with tempfile.TemporaryDirectory() as d:
+            j = VikaJournal(Path(d) / "j.db"); sent = []
+            sc = RS.ReversalScanner(c, j, sent.append, api=api)
+            assert sc.tick(now); _wait(sc)
+            assert sent and not sc.tick(now + 60_000)
+
+
+def test_day_week_month_buttons():
+    from types import SimpleNamespace
+    from ai_trader_v2.telegram_ui import VikaTelegramUI
+    with tempfile.TemporaryDirectory() as d:
+        j = VikaJournal(Path(d) / "j.db")
+        big = {k: RS.ReversalScanner(RS.ScanConfig.from_cfg(_load_cfg()[f"reversal_scanner_{k}"]), j, lambda t: None) for k in ("1d", "1w", "1mo")}
+        ui = SimpleNamespace(journal=j, rev_big=big, _news_freezes=lambda: [], cfg={}, executor=None,
+                             is_authorized=lambda *a: True, _answer_callback=lambda *a: None, format_status=lambda: "s",
+                             edit_message_text=lambda *a, **k: None, send_message=lambda *a, **k: None)
+        ui._status_inline_keyboard = lambda: VikaTelegramUI._status_inline_keyboard(ui)
+        btn = lambda: [b for r in ui._status_inline_keyboard()["inline_keyboard"] for b in r if b["callback_data"].startswith("revb_")]
+        assert [b["callback_data"] for b in btn()] == ["revb_toggle", "revb_1d", "revb_1w", "revb_1mo"]
+        VikaTelegramUI._handle_update(ui, {"callback_query": {"id": "c", "data": "revb_toggle", "from": {"id": 1}, "message": {"chat": {"id": 1}, "message_id": 5}}})
+        assert not any(x.is_on() for x in big.values()) and btn()[0]["text"].endswith("ВЫКЛ")

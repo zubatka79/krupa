@@ -492,6 +492,9 @@ class VikaRunner:
         self.tg.rev_scanner = self.rev_scanner
         self.rev_scanner_1h = RS.ReversalScanner(RS.ScanConfig.from_cfg(cfg.get("reversal_scanner_1h")), self.journal, send_fn=self._notify)
         self.tg.rev_scanner_1h = self.rev_scanner_1h
+        self.rev_big = {k: RS.ReversalScanner(RS.ScanConfig.from_cfg(cfg.get(f"reversal_scanner_{k}")), self.journal, send_fn=self._notify)
+                        for k in ("1d", "1w", "1mo")}  # day, week, month
+        self.tg.rev_big = self.rev_big
         self._news_lock = threading.Lock()
         self._news_running = False
         self._news_last_mono: Optional[float] = None
@@ -1140,6 +1143,8 @@ class VikaRunner:
                 self._maybe_poll_news()
                 self.rev_scanner.tick(now_ms)
                 self.rev_scanner_1h.tick(now_ms)
+                for sc in self.rev_big.values():
+                    sc.tick(now_ms)
 
             cur_bucket = now_ms // M15_MS
             ms_into_bar = now_ms % M15_MS
