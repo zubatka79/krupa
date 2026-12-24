@@ -248,6 +248,8 @@ class VikaExecutor:
         # Symbols whose leverage / isolated margin Bybit did not confirm: no entries there
         self.setup_failed: Dict[str, str] = {}
         self._setup_retry_ts: Dict[str, float] = {}
+        # Symbols that had an open position at setup: leverage / margin left exactly as the owner set it
+        self.leverage_kept: set[str] = set()
         self._sl_alert_ts: Dict[str, float] = {}
         self.last_skip_reason: Optional[str] = None
         if self.daily_loss_limit_pct <= 0:
@@ -466,6 +468,14 @@ class VikaExecutor:
             auto_margin_fn = getattr(priv, "set_auto_add_margin", None)
             iso_fail_cnt = 0
 
+            # A restart must not change an open position (the owner may have lowered its leverage by hand).
+            held: set[str] = set()
+            held_err = ""
+            try:
+                held = {str(p.get("symbol")) for p in self.client.get_positions()}
+            except Exception as exc:
+                held_err = str(exc)
+
             for sym in symbols:
                 eff_lev = self._effective_leverage(sym)
                 self.symbol_leverage[sym] = eff_lev
@@ -473,6 +483,12 @@ class VikaExecutor:
                 try:
                     if pos_mode_err:
                         raise RuntimeError(f"ONE_WAY_MODE_REQUIRED: {pos_mode_err}")
+                    if held_err:
+                        raise RuntimeError(f"POSITIONS_UNKNOWN: {held_err}")
+                    if sym in held:
+                        self.leverage_kept.add(sym)
+                        results[sym] = "OK (open position, leverage left as is)"
+                        continue
 
                     classic_iso_ok = False
                     sw_err = ""
@@ -508,6 +524,7 @@ class VikaExecutor:
                             pass
 
                     self.client.set_leverage(sym, eff_lev)
+                    self.leverage_kept.discard(sym)
                     results[sym] = f"OK ({eff_lev}x {mode_lbl})"
                 except Exception as exc:
                     results[sym] = f"ERR ({exc})"
@@ -1281,6 +1298,16 @@ class VikaExecutor:
                 self.last_skip_reason = "SYMBOL_ACTIVE"
                 logger.info("Skip %s %s: symbol already active", sym, side)
                 return None
+            if sym in self.leverage_kept:
+                # Put the configured leverage back before a new entry; impossible while a position is still open
+                self.ensure_margin_and_leverage([sym])
+                if sym in self.setup_failed:
+                    self.last_skip_reason = "SETUP_FAILED"
+                    return None
+                if sym in self.leverage_kept:
+                    self.last_skip_reason = "SYMBOL_ACTIVE"
+                    logger.info("Skip %s %s: a position outside the bot is open on the exchange", sym, side)
+                    return None
             if len(active) >= self.max_open:
                 self.last_skip_reason = "MAX_SLOTS"
                 logger.info("Skip %s %s: max total slots %d/%d reached", sym, side, len(active), self.max_open)
