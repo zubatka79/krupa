@@ -46,7 +46,9 @@ SHELF_BARS = 100      # equal highs / lows are searched in the last N candles be
 SHELF_TOL_ATR = 0.25  # two swing points closer than this count as equal
 LEVEL_SIDE = 5        # a single top / bottom is a level when it is the extreme of 5 candles on each side
 LEVEL_PULLBACK_ATR = 2.0  # and the price moved away from it by this much
-CHECKS = 7            # confirmations in a signal: four signs of exhaustion, RSI, divergence on the coin and on Bitcoin
+FLUSH_OI_PCT, FLUSH_VOLUME = -3.0, 2.0  # positions were thrown out: open interest fell on a candle with twice the usual volume
+CROWD_LONG, CROWD_SHORT = 0.02, -0.01  # funding in % per 8 hours: the usual one is 0.01
+TIRED, CHECKS = 6, 10                  # signs of exhaustion; all confirmations
 BASE_URL = "https://api.bybit.com"
 BINANCE_KLINES = "https://fapi.binance.com/fapi/v1/klines"  # public, no keys: Bybit candles have no buyer / seller split
 BINANCE_INTERVAL = {60: "1h", 240: "4h", D_MIN: "1d", W_MIN: "1w", MONTH_MIN: "1M"}
@@ -117,6 +119,19 @@ class Signal:
     shelf_equal: bool = False          # True: equal highs / lows, False: one earlier top / bottom
     taker_buy: Optional[float] = None  # share of market buys on the dojis / hammers, None = no data
     oi_pct: Optional[float] = None     # open interest change on the dojis / hammers, None = no data
+    oi_big_pct: Optional[float] = None  # the same on the big candle before them
+    big_volume: float = 0.0            # volume of the big candle against the average of 20 candles before it
+    funding: Optional[float] = None    # % per 8 hours, None = no data
+    confirmed: bool = False            # the candle after the dojis / hammers closed back inside the big one
+
+    @property
+    def ok_flush(self) -> bool:
+        """Liquidations are not published by candles; a sharp fall of the open interest on heavy volume shows them."""
+        return self.oi_big_pct is not None and self.oi_big_pct <= FLUSH_OI_PCT and self.big_volume >= FLUSH_VOLUME
+
+    @property
+    def ok_funding(self) -> bool:
+        return self.funding is not None and (self.funding <= CROWD_SHORT if self.side == "LONG" else self.funding >= CROWD_LONG)
 
     @property
     def ok_shelf(self) -> bool:
@@ -132,17 +147,17 @@ class Signal:
 
     @property
     def tired(self) -> int:
-        """Signs that the side that pushed the price is exhausted, out of 4."""
-        return int(self.ok_vol) + int(self.ok_shelf) + int(self.ok_taker) + int(self.ok_oi)
+        """Signs that the side that pushed the price is exhausted, out of TIRED."""
+        return sum((self.ok_vol, self.ok_shelf, self.ok_taker, self.ok_oi, self.ok_flush, self.ok_funding))
 
     @property
     def strength(self) -> int:
-        """1..5: the number of confirmations, five and more is the strongest."""
-        return min(max(self.confirmations, 1), 5)
+        """1..10: simply the number of confirmations."""
+        return max(self.confirmations, 1)
 
     @property
     def confirmations(self) -> int:
-        return self.tired + int(self.ok_rsi) + int(self.ok_btc) + int(self.ok_div)
+        return self.tired + int(self.ok_rsi) + int(self.ok_btc) + int(self.ok_div) + int(self.confirmed)
 
 
 # ---------------------------------------------------------------- rules (pure)
@@ -365,6 +380,8 @@ def build_signal(symbol: str, k4: np.ndarray, k1: Optional[np.ndarray], btc_pct:
     div = tuple((tf,) + find_divergence(k, side, big[0]) for tf, k in frames if k is not None)
     btc_div = tuple((tf,) + find_divergence(k, side, big[0]) for tf, k in btc or [])
     level, equal = level_sweep(k4, n, side, pair=eng)
+    before = k4[max(0, len(k4) - n - 21):-n - 1, 5]
+    usual = float(before.mean()) if len(before) else 0.0
     s = Signal(
         symbol=symbol, side="LONG" if side > 0 else "SHORT", pattern=pattern, entry=entry, take=take, stop=stop,
         take_pct=take_pct, stop_pct=stop_pct, vol_pct=float(last[5] / big[5] * 100) if big[5] > 0 else 999.0,
@@ -373,7 +390,7 @@ def build_signal(symbol: str, k4: np.ndarray, k1: Optional[np.ndarray], btc_pct:
         ok_rsi=bool(r.min() < 30 if side > 0 else r.max() > 70),
         ok_btc=any(names for _, names, _ in btc_div),
         ok_div=any(names for _, names, _ in div), turnover=turnover, rejected=rejected, div=div, btc_div=btc_div,
-        shelf=level, shelf_equal=equal,
+        shelf=level, shelf_equal=equal, big_volume=float(big[5] / usual) if usual > 0 else 0.0,
     )
     return s if s.confirmations >= cfg.min_confirmations - (1 if cfg.max_weak else 0) else None
 
@@ -389,6 +406,7 @@ class BybitPublic:
         self._local = threading.local()
         self.gap = 1.0 / max(rps, 0.5)
         self._binance_fails = 0
+        self.funding: Dict[str, float] = {}  # % per 8 hours, comes with turnovers()
 
     @property
     def s(self) -> Any:
@@ -438,6 +456,11 @@ class BybitPublic:
 
     def turnovers(self) -> Dict[str, float]:
         res = self.get("/v5/market/tickers", category="linear")
+        for x in res.get("list") or []:
+            try:
+                self.funding[str(x["symbol"])] = float(x["fundingRate"]) * 100 * 8 / float(x.get("fundingIntervalHour") or 8)
+            except (KeyError, TypeError, ValueError, ZeroDivisionError):
+                continue
         return {str(x["symbol"]): float(x.get("turnover24h") or 0) for x in res.get("list") or []}
 
     def klines(self, symbol: str, minutes: int, end_ms: int, limit: int = 200) -> np.ndarray:
@@ -447,19 +470,15 @@ class BybitPublic:
         rows = [x for x in rows if close_time(x[0], minutes) <= end_ms]
         return np.array(rows, dtype=float) if rows else np.empty((0, 6))
 
-    def open_interest_change(self, symbol: str, start_ms: int, end_ms: int) -> Optional[float]:
-        """Change of the open interest in % between two moments, None when Bybit has no data for them."""
-        span = end_ms - start_ms
-        name, step = next((x for x in (("5min", 300_000), ("1h", H1_MS), ("1d", 24 * H1_MS)) if span / x[1] <= 190), ("1d", 24 * H1_MS))
+    def open_interest_at(self, symbol: str, moments: List[int]) -> List[Optional[float]]:
+        """Open interest at the given moments (oldest first), None where Bybit has no data."""
+        span = moments[-1] - moments[0]
+        name, step = next((x for x in (("5min", 300_000), ("15min", 900_000), ("1h", H1_MS)) if span / x[1] <= 190), ("1d", 24 * H1_MS))
         res = self.get("/v5/market/open-interest", category="linear", symbol=symbol, intervalTime=name,
-                       startTime=start_ms - 2 * step, endTime=end_ms, limit=200)
+                       startTime=moments[0] - 2 * step, endTime=moments[-1], limit=200)
         rows = sorted((int(x["timestamp"]), float(x["openInterest"])) for x in res.get("list") or [])
-
-        def at(moment: int) -> Optional[float]:
-            v = [q for q in rows if moment - 2 * step <= q[0] <= moment]
-            return v[-1][1] if v else None
-        a, b = at(start_ms), at(end_ms)
-        return None if not a or b is None else (b / a - 1) * 100
+        found = [[v for t, v in rows if m - 2 * step <= t <= m] for m in moments]
+        return [v[-1] if v else None for v in found]
 
     def taker_buy_share(self, symbol: str, minutes: int, start_ms: int, n: int, price: float) -> Optional[float]:
         """Share of market buys in n candles from start_ms (Binance futures). None: no such coin there or no data."""
@@ -495,15 +514,36 @@ def is_altcoin_perp(x: Dict[str, Any]) -> bool:
 
 # ---------------------------------------------------------------- scan + text
 def _add_flow(api: Any, x: Signal, k4: np.ndarray, n: int, slot_end_ms: int, cfg: ScanConfig) -> Signal:
-    """Market buys / sells and open interest on the dojis / hammers. A failure leaves "no data", the signal is kept."""
-    start, got = int(k4[-n, 0]), {}
-    for key, call in (("taker_buy", lambda: api.taker_buy_share(x.symbol, cfg.tf_min, start, n, x.entry)),
-                      ("oi_pct", lambda: api.open_interest_change(x.symbol, start, slot_end_ms))):
-        try:
-            got[key] = call()
-        except Exception as exc:
-            logger.info("Reversal scan %s, %s: %s", x.symbol, key, exc)
-    return replace(x, **got)
+    """Market buys / sells, open interest and funding. A failure leaves "no data", the signal is kept."""
+    big, start = int(k4[-n - 1, 0]), int(k4[-n, 0])
+    taker, oi = None, [None, None, None]
+    try:
+        taker = api.taker_buy_share(x.symbol, cfg.tf_min, start, n, x.entry)
+    except Exception as exc:
+        logger.info("Reversal scan %s, market buys: %s", x.symbol, exc)
+    try:
+        oi = api.open_interest_at(x.symbol, [big, start, slot_end_ms])
+    except Exception as exc:
+        logger.info("Reversal scan %s, open interest: %s", x.symbol, exc)
+    change = lambda a, b: None if not a or b is None else (b / a - 1) * 100
+    return replace(x, taker_buy=taker, oi_big_pct=change(oi[0], oi[1]), oi_pct=change(oi[1], oi[2]),
+                   funding=(getattr(api, "funding", None) or {}).get(x.symbol))
+
+
+def confirmed_before(k4: np.ndarray, cfg: ScanConfig) -> Optional[Tuple[int, str, int]]:
+    """Dojis / hammers one candle ago and the last candle closed back inside the big one, in our direction:
+    (side, name, number of figures) or None. Not when the stop or the target was already touched."""
+    p = figures(k4[:-1], cfg)
+    if p is None or close_time(k4[-2, 0], cfg.tf_min) != k4[-1, 0]:
+        return None
+    side, n, last = p[0], len(p[1]), k4[-1]
+    big, tails = k4[-n - 2], k4[-n - 1:-1]
+    middle = (big[1] + big[4]) / 2
+    if (last[4] - last[1]) * side <= 0 or (last[4] - big[4]) * side <= 0:
+        return None
+    stop_hit = last[3] <= tails[:, 3].min() if side > 0 else last[2] >= tails[:, 2].max()
+    target_hit = last[2] >= middle if side > 0 else last[3] <= middle
+    return None if stop_hit or target_hit else (side, pattern_name(p[1]), n)
 
 
 def scan(api: Any, slot_end_ms: int, cfg: ScanConfig, test: bool = False) -> Dict[str, Any]:
@@ -546,6 +586,20 @@ def scan(api: Any, slot_end_ms: int, cfg: ScanConfig, test: bool = False) -> Dic
                 return "ok", "", "", None
             shape = candle_shape(k4[-1])
             p = find_pattern(k4, cfg)
+            again = confirmed_before(k4, cfg) if p is None and not test else None
+            if again is not None:  # second signal for the pattern of the previous candle
+                side, name, n = again
+                was, end = k4[:-1], int(k4[-1, 0])
+                cut = lambda k, minutes: None if k is None else k[[close_time(t, minutes) <= end for t in k[:, 0]]]
+                x = build_signal(s, was, cut(lower(s, cfg.div_tf_min), cfg.div_tf_min), btc_pct, turn.get(s, 0.0), side, name,
+                                 replace(cfg, min_confirmations=0, max_weak=0, min_take_pct=-1e9),
+                                 cut(lower(s, EXTRA_DIV[cfg.tf_min]), EXTRA_DIV[cfg.tf_min]) if cfg.tf_min in EXTRA_DIV else None,
+                                 [(minutes, cut(k, minutes)) for minutes, k in btc_frames])
+                entry = float(k4[-1, 4])
+                take_pct = side * (x.take / entry - 1) * 100
+                if take_pct >= cfg.min_take_pct:
+                    x = _add_flow(api, x, was, n, end, cfg)
+                    return "ok", shape, "", replace(x, entry=entry, take_pct=take_pct, stop_pct=side * (1 - x.stop / entry) * 100, confirmed=True)
             if p is None:
                 return "ok", shape, ("shadow" if figures(k4, cfg, any_shadow=True) else "nobig") if shape else "", None
             shape = shape if p[1] != ENGULFING else ENGULFING
@@ -652,21 +706,25 @@ def format_messages(res: Dict[str, Any], cfg: ScanConfig) -> List[str]:
             warn += "\n⚠️ стоп далеко: на плече 10 ликвидация будет раньше"
         blocks.append(
             f"{i}. {'⭐ ' if x.ok_div else ''}{'🟢 ЛОНГ' if x.side == 'LONG' else '🔴 ШОРТ'} "
-            f"{_link(x.symbol)} · <b>{line_tf}</b> — {x.pattern}, "
-            f"подтверждений <b>{x.confirmations} из {CHECKS}</b>\n"
-            f"💪 Сила сигнала: <b>{x.strength} из 5</b> {'🟩' * x.strength}{'⬜' * (5 - x.strength)}\n"
+            f"{_link(x.symbol)} · <b>{line_tf}</b> — {x.pattern}{', второй сигнал' if x.confirmed else ''}\n"
+            f"💪 Сила сигнала: <b>{x.strength} из {CHECKS}</b>\n{'🟩' * x.strength}{'⬜' * (CHECKS - x.strength)}\n"
             f"Вход <code>{_px(x.entry)}</code>\n"
             f"Тейк <code>{_px(x.take)}</code> (+{x.take_pct:.1f}%)\n"
             f"Стоп <code>{_px(x.stop)}</code> (−{x.stop_pct:.1f}%)\n"
-            f"\n<b>{'Продавцы' if x.side == 'LONG' else 'Покупатели'} выдохлись: {x.tired} из 4</b>\n"
+            f"\n<b>{'Продавцы' if x.side == 'LONG' else 'Покупатели'} выдохлись: {x.tired} из {TIRED}</b>\n"
             f"{m(x.ok_vol)} объём {x.vol_pct:.0f}% от {'прошлой' if x.pattern == ENGULFING else 'большой'} свечи{', длинный хвост: движение не удержали' if x.rejected else ''}\n"
             f"{m(x.ok_shelf)} уровень: " + (f"тень проколола {_level_name(x)} {_px(x.shelf)} и вернулась" if x.ok_shelf else "прокола нет") + "\n"
             + (f"{m(x.ok_taker)} по рынку: покупок {x.taker_buy * 100:.0f}%, продаж {100 - x.taker_buy * 100:.0f}%\n" if x.taker_buy is not None else "➖ по рынку: нет данных\n")
             + (f"{m(x.ok_oi)} открытый интерес {x.oi_pct:+.1f}%\n" if x.oi_pct is not None else "➖ открытый интерес: нет данных\n")
-            + f"\n<b>Ещё подтверждения: {x.confirmations - x.tired} из 3</b>\n"
+            + f"{m(x.ok_flush)} выбило {'лонги' if x.side == 'LONG' else 'шорты'} на {'прошлой' if x.pattern == ENGULFING else 'большой'} свече: "
+            + (f"интерес {x.oi_big_pct:+.1f}%, объём в {x.big_volume:.1f} раза от обычного\n" if x.oi_big_pct is not None else "нет данных\n")
+            + (f"{m(x.ok_funding)} фандинг {x.funding:+.3f}% за 8ч\n" if x.funding is not None else "➖ фандинг: нет данных\n")
+            + f"\n<b>Ещё подтверждения: {x.confirmations - x.tired} из {CHECKS - TIRED}</b>\n"
             f"{m(x.ok_rsi)} RSI {tf}: {x.rsi4h:.0f}\n"
             f"{m(x.ok_div)} дивергенция на монете{_div_lines(x.div, m)}\n"
-            f"{m(x.ok_btc)} дивергенция на биткоине{_div_lines(x.btc_div, m) if x.ok_btc else ''}{warn}"
+            f"{m(x.ok_btc)} дивергенция на биткоине{_div_lines(x.btc_div, m) if x.ok_btc else ''}\n"
+            + ("✅ свеча подтверждения закрылась" if x.confirmed else
+               "➖ свеча подтверждения: для поглощения не нужна" if x.pattern == ENGULFING else "⏳ свеча подтверждения: ждём следующую") + warn
         )
     blocks.append(("⭐ есть свежая дивергенция на монете.\n" if any(x.ok_div for x in shown + weak[: cfg.max_weak]) else "")
                   + "ℹ️ Это подсказка. Бот по этим сигналам не торгует.")
@@ -751,7 +809,7 @@ class ReversalScanner:
 
     def _rules(self) -> str:
         c = self.cfg
-        return f"{c.big_body_atr:g}|{c.min_confirmations}|{c.min_take_pct:g}|{c.min_turnover_usd:g}|{c.min_body_pct:g}|{int(c.tail_rejection)}|{c.max_weak}|engulfing"
+        return f"{c.big_body_atr:g}|{c.min_confirmations}|{c.min_take_pct:g}|{c.min_turnover_usd:g}|{c.min_body_pct:g}|{int(c.tail_rejection)}|{c.max_weak}|10 checks"
 
     def _mark_done(self, slot: int) -> None:
         self.journal.set_kv(self.kv_slot, str(slot))

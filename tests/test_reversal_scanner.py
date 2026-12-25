@@ -67,7 +67,7 @@ def test_scan_levels_and_message():
     assert x.side == "LONG" and x.take == 95.0 and abs(x.stop - 88.0 * 0.999) < 1e-9
     assert (x.ok_vol, x.ok_rsi, x.ok_btc, x.ok_div) == (True, True, False, False) and x.confirmations == 2
     txt = "\n".join(RS.format_messages(res, CFG))
-    assert "ЛОНГ" in txt and "подтверждений <b>2 из 7</b>" in txt and txt.count("нет данных") == 4 and "оборот от 5 млн $" in txt and "SMALL" not in txt and "не торгует" in txt
+    assert "ЛОНГ" in txt and "Сила сигнала: <b>2 из 10</b>" in txt and txt.count("нет данных") == 8 and "оборот от 5 млн $" in txt and "SMALL" not in txt and "не торгует" in txt
     assert not RS.scan(_Api(_k4()), SLOT, RS.ScanConfig(enabled=True, min_confirmations=4))["signals"]
 
 
@@ -539,19 +539,20 @@ def test_exhaustion_signs_in_the_signal():
         def taker_buy_share(self, s, minutes, start, n, price):
             assert minutes == 240 and n == 1 and start == SLOT - H4
             return {"AAAUSDT": 0.44, "BBBUSDT": 0.6}.get(s)
-        def open_interest_change(self, s, start, end):
-            assert (start, end) == (SLOT - H4, SLOT)
+        def open_interest_at(self, s, moments):
+            assert moments == [SLOT - 2 * H4, SLOT - H4, SLOT]
             if s == "CCCUSDT":
                 raise RuntimeError("timeout")
-            return {"AAAUSDT": -2.34, "BBBUSDT": 1.0}.get(s)
+            return {"AAAUSDT": [100.0, 96.0, 93.75], "BBBUSDT": [100.0, 98.0, 98.98]}[s]
+        funding = {"AAAUSDT": 0.03, "BBBUSDT": 0.01}
     res = RS.scan(Flow(_shelf_k4()), SLOT, CFG)
     x, y, z = (next(q for q in res["signals"] + res["weak"] if q.symbol == n) for n in ("AAAUSDT", "BBBUSDT", "CCCUSDT"))
-    assert x.side == "SHORT" and (x.ok_vol, x.ok_shelf, x.ok_taker, x.ok_oi) == (True,) * 4 and x.tired == 4
-    assert y.ok_shelf and not y.ok_taker and not y.ok_oi and y.tired == 2      # more buys and new positions
+    assert x.side == "SHORT" and (x.ok_vol, x.ok_shelf, x.ok_taker, x.ok_oi) == (True,) * 4 and x.ok_flush and x.ok_funding and x.tired == 6
+    assert y.ok_shelf and not y.ok_taker and not y.ok_oi and not y.ok_flush and not y.ok_funding and y.tired == 2  # more buys, new positions
     assert z.taker_buy is None and z.oi_pct is None and z.tired == 2           # no data is not a confirmation, the signal stays
     assert res["no_taker"] == ["CCCUSDT"] and res["no_oi"] == ["CCCUSDT"]
     txt = "\n".join(RS.format_messages(res, CFG))
-    assert "Покупатели выдохлись: 4 из 4" in txt and "✅ уровень: тень проколола полку, равные вершины 104.1" in txt and "✅ по рынку: покупок 44%, продаж 56%" in txt
+    assert "Покупатели выдохлись: 6 из 6" in txt and "✅ выбило шорты на большой свече: интерес -4.0%, объём в 2.0 раза" in txt and "✅ фандинг +0.030% за 8ч" in txt and "✅ уровень: тень проколола полку, равные вершины 104.1" in txt and "✅ по рынку: покупок 44%, продаж 56%" in txt
     assert "✅ открытый интерес -2.3%" in txt and "❌ открытый интерес +1.0%" in txt and "➖ по рынку: нет данных" in txt
 
 
@@ -597,22 +598,23 @@ def test_open_interest_change():
         rows = [{"timestamp": str(SLOT - i * m5), "openInterest": str(90 if i <= 1 else 100)} for i in range(1, 60)]  # the last point is not there yet
         return _Resp({"retCode": 0, "result": {"list": [r for r in rows if p["startTime"] <= int(r["timestamp"]) <= p["endTime"]]}})
     api = RS.BybitPublic(1000, _Session(answer))
-    assert abs(api.open_interest_change("AAAUSDT", SLOT - H4, SLOT) + 10) < 1e-9
+    assert api.open_interest_at("AAAUSDT", [SLOT - H4, SLOT - RS.H1_MS, SLOT]) == [100.0, 100.0, 90.0]
     empty = RS.BybitPublic(1000, _Session(lambda u, p: _Resp({"retCode": 0, "result": {"list": []}})))
-    assert empty.open_interest_change("AAAUSDT", SLOT - H4, SLOT) is None
+    assert empty.open_interest_at("AAAUSDT", [SLOT - H4, SLOT]) == [None, None]
 
 
-def test_strength_from_one_to_five():
+def test_strength_from_one_to_ten():
     from dataclasses import replace
     x = RS.scan(_Api(_k4()), SLOT, CFG)["signals"][0]
     none = replace(x, ok_vol=False, ok_rsi=False, ok_btc=False, ok_div=False, shelf=None)
-    steps = [dict(ok_vol=True), dict(ok_rsi=True), dict(ok_div=True), dict(ok_btc=True), dict(shelf=88.5), dict(taker_buy=0.6), dict(oi_pct=-1.0)]
+    steps = [dict(ok_vol=True), dict(ok_rsi=True), dict(ok_div=True), dict(ok_btc=True), dict(shelf=88.5), dict(taker_buy=0.6), dict(oi_pct=-1.0),
+             dict(oi_big_pct=-5.0, big_volume=3.0), dict(funding=-0.02), dict(confirmed=True)]
     y, seen = none, []
     for st in steps:
         y = replace(y, **st); seen.append((y.confirmations, y.strength))
-    assert seen == [(1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 5), (7, 5)]
+    assert seen == [(i, i) for i in range(1, 11)]
     txt = RS.format_messages({"slot": SLOT, "checked": 1, "failed": 0, "btc_pct": 0.0, "signals": [y, x]}, CFG)[0]
-    assert "Сила сигнала: <b>5 из 5</b> 🟩🟩🟩🟩🟩\n" in txt and "Сила сигнала: <b>2 из 5</b> 🟩🟩⬜⬜⬜" in txt and "Ещё подтверждения: 3 из 3" in txt
+    assert "Сила сигнала: <b>10 из 10</b>\n" + "🟩" * 10 + "\n" in txt and "Сила сигнала: <b>2 из 10</b>\n🟩🟩" + "⬜" * 8 in txt and "Ещё подтверждения: 4 из 4" in txt
 
 
 def _engulf_k4(short=True):
@@ -645,8 +647,8 @@ def test_engulfing_signal_and_message():
         def taker_buy_share(self, s, minutes, start, n, price):
             assert n == 1 and start == SLOT - H4
             return 0.4
-        def open_interest_change(self, s, start, end):
-            return -1.0
+        def open_interest_at(self, s, moments):
+            return [100.0, 100.0, 99.0]
     res = RS.scan(Flow(_engulf_k4()), SLOT, CFG)
     x = res["signals"][0]
     assert x.pattern == "поглощение" and x.side == "SHORT" and x.entry == 98.0 and x.take == 96.0  # half of its body more
@@ -658,3 +660,48 @@ def test_engulfing_signal_and_message():
     level = _engulf_k4(); level[80, 2] = level[88, 2] = 102.5; level[-1, 2] = 102.3              # pierced by the first candle of the pair
     y = RS.build_signal("AAAUSDT", level, None, 0.0, 9e6, -1, "поглощение", CFG)
     assert y.shelf == 102.5 and y.shelf_equal
+
+
+def _confirm_k4(last, short=True):
+    """the pattern of _k4 one candle earlier (mirrored for a short), then `last`"""
+    k = _k4(up=short)
+    k[:-1, 1:] = k[1:, 1:].copy()
+    k[-1, 1:] = last
+    return k
+
+
+def test_confirmation_candle_gives_a_second_signal():
+    good = _confirm_k4((109.9, 110.5, 107.5, 108.0, 60.0))        # big green 100 -> 110, doji to 112, then red inside the big one
+    assert RS.find_pattern(good, CFG) is None and RS.confirmed_before(good, CFG) == (-1, "доджи", 1)
+
+    class Flow(_Api):
+        def taker_buy_share(self, s, minutes, start, n, price):
+            assert start == SLOT - 2 * H4 and price == 109.9        # the doji, not the confirmation candle
+            return 0.4
+        def open_interest_at(self, s, moments):
+            assert moments == [SLOT - 3 * H4, SLOT - 2 * H4, SLOT - H4]
+            return [100.0, 95.0, 94.0]
+    res = RS.scan(Flow(good), SLOT, CFG)
+    x = res["signals"][0]
+    assert x.confirmed and x.side == "SHORT" and x.entry == 108.0 and x.take == 105.0 and abs(x.stop - 112.0 * 1.001) < 1e-9
+    assert abs(x.take_pct - (1 - 105.0 / 108.0) * 100) < 1e-9 and x.stop_pct > 0
+    txt = RS.format_messages(res, CFG)[0]
+    assert "доджи, второй сигнал" in txt and "✅ свеча подтверждения закрылась" in txt
+    assert "⏳ свеча подтверждения" in RS.format_messages(RS.scan(_Api(_k4()), SLOT, CFG), CFG)[0]
+    lng = _confirm_k4((90.1, 92.5, 89.5, 92.0, 60.0), short=False)
+    assert RS.confirmed_before(lng, CFG) == (1, "доджи", 1)
+    for last in ((109.9, 111.0, 109.0, 110.4, 60.0),               # green
+                 (110.4, 110.6, 109.9, 110.1, 60.0),               # red, but not below the close of the big one
+                 (109.9, 112.5, 107.5, 108.0, 60.0),               # the stop was already hit
+                 (109.9, 110.5, 104.5, 108.0, 60.0)):              # the target was already reached
+        assert RS.confirmed_before(_confirm_k4(last), CFG) is None
+    close_to_target = _confirm_k4((109.9, 110.2, 105.4, 105.5, 60.0))
+    assert not RS.scan(_Api(close_to_target), SLOT, CFG)["signals"]
+
+
+def test_funding_is_read_with_the_turnovers():
+    rows = [{"symbol": "AAAUSDT", "turnover24h": "5", "fundingRate": "0.0002", "fundingIntervalHour": "4"},
+            {"symbol": "BBBUSDT", "turnover24h": "6", "fundingRate": "-0.0001"}, {"symbol": "CCCUSDT", "turnover24h": "7", "fundingRate": ""}]
+    api = RS.BybitPublic(1000, _Session(lambda u, p: _Resp({"retCode": 0, "result": {"list": rows}})))
+    assert api.turnovers() == {"AAAUSDT": 5.0, "BBBUSDT": 6.0, "CCCUSDT": 7.0}
+    assert abs(api.funding["AAAUSDT"] - 0.04) < 1e-9 and abs(api.funding["BBBUSDT"] + 0.01) < 1e-9 and "CCCUSDT" not in api.funding
