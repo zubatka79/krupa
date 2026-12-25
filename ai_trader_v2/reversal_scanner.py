@@ -40,6 +40,7 @@ EXTRA_DIV = {240: 15}     # one more lower timeframe for these scans
 DIV_NAMES = ("RSI", "MACD", "стох")
 DIV_BACK = 50                      # the older peak at most this many candles before the newer one
 DIV_PULLBACK_ATR = 2.0             # pullback between the two peaks
+BTC_DIV_CANDLES = 3                # Bitcoin: the newer peak within the last N candles of the scan, the same for every coin
 HAMMER_BODY = 0.2     # the body of a hammer is at most this part of the whole candle
 ENGULFING = "поглощение"
 TREND_TF = {60: 240, 240: D_MIN, D_MIN: W_MIN, W_MIN: MONTH_MIN}  # an engulfing against the trend of this timeframe is not sent
@@ -372,7 +373,7 @@ def level_sweep(k: np.ndarray, n: int, side: int, pair: bool = False) -> Tuple[O
 
 def build_signal(symbol: str, k4: np.ndarray, k1: Optional[np.ndarray], btc_pct: float, turnover: float,
                  side: int, pattern: str, cfg: ScanConfig, extra: Optional[np.ndarray] = None,
-                 btc: Optional[List[Tuple[int, np.ndarray]]] = None) -> Optional[Signal]:
+                 btc: Optional[List[Tuple[int, np.ndarray]]] = None, btc_since: Optional[float] = None) -> Optional[Signal]:
     p = figures(k4, cfg)
     n = len(p[1]) if p else 1
     big, last = k4[-n - 1], k4[-1]
@@ -393,7 +394,9 @@ def build_signal(symbol: str, k4: np.ndarray, k1: Optional[np.ndarray], btc_pct:
     if cfg.tf_min in EXTRA_DIV:
         frames = [(EXTRA_DIV[cfg.tf_min], extra)] + frames
     div = tuple((tf,) + find_divergence(k, side, big[0]) for tf, k in frames if k is not None)
-    btc_div = tuple((tf,) + find_divergence(k, side, big[0]) for tf, k in btc or [])
+    if btc_since is None:
+        btc_since = k4[-BTC_DIV_CANDLES, 0]
+    btc_div = tuple((tf,) + find_divergence(k, side, btc_since) for tf, k in btc or [])
     level, equal = level_sweep(k4, n, side, pair=eng)
     before = k4[max(0, len(k4) - n - 21):-n - 1, 5]
     usual = float(before.mean()) if len(before) else 0.0
@@ -609,7 +612,7 @@ def scan(api: Any, slot_end_ms: int, cfg: ScanConfig, test: bool = False) -> Dic
                 x = build_signal(s, was, cut(lower(s, cfg.div_tf_min), cfg.div_tf_min), btc_pct, turn.get(s, 0.0), side, name,
                                  replace(cfg, min_confirmations=0, max_weak=0, min_take_pct=-1e9),
                                  cut(lower(s, EXTRA_DIV[cfg.tf_min]), EXTRA_DIV[cfg.tf_min]) if cfg.tf_min in EXTRA_DIV else None,
-                                 [(minutes, cut(k, minutes)) for minutes, k in btc_frames])
+                                 btc_frames, k4[-BTC_DIV_CANDLES, 0])
                 entry = float(k4[-1, 4])
                 take_pct = side * (x.take / entry - 1) * 100
                 if take_pct >= cfg.min_take_pct:
@@ -829,7 +832,7 @@ class ReversalScanner:
 
     def _rules(self) -> str:
         c = self.cfg
-        return f"{c.big_body_atr:g}|{c.min_confirmations}|{c.min_take_pct:g}|{c.min_turnover_usd:g}|{c.min_body_pct:g}|{int(c.tail_rejection)}|{c.max_weak}|10 checks, cards, trend, hammer, last shadow"
+        return f"{c.big_body_atr:g}|{c.min_confirmations}|{c.min_take_pct:g}|{c.min_turnover_usd:g}|{c.min_body_pct:g}|{int(c.tail_rejection)}|{c.max_weak}|10 checks, cards, trend, hammer, last shadow, btc window"
 
     def _mark_done(self, slot: int) -> None:
         self.journal.set_kv(self.kv_slot, str(slot))
