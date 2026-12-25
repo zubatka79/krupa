@@ -757,3 +757,19 @@ def test_the_last_doji_must_reach_beyond_the_big_candle():
         mid = (big[2] + big[3]) / 2
         doji[1:5] = [mid, mid + 0.3, mid - 0.3, mid]
         assert RS.figures(np.vstack([k, doji]), CFG) is None
+
+
+def test_bitcoin_divergence_has_the_same_window_for_every_coin(monkeypatch):
+    """A one-figure and a three-figure pattern ask Bitcoin from the same candle: the third from the end."""
+    seen = []
+    real = RS.find_divergence
+    monkeypatch.setattr(RS, "find_divergence", lambda k, side, since: (seen.append((len(k), since)), real(k, side, since))[1])
+    marker = _two_tops()
+    short_k = _k4()
+    long_k = _k4()
+    long_k[-3, 1:] = [100.0, 100.2, 89.5, 90.0, 100.0]
+    long_k[-2, 1:] = [90.0, 90.6, 89.6, 90.05, 40.0]
+    for k in (short_k, long_k):
+        RS.build_signal("A", k, None, 0.0, 1.0, 1, "доджи", CFG, btc=[(60, marker)])
+    assert [since for n, since in seen if n == len(marker)] == [short_k[-3, 0], long_k[-3, 0]]
+    assert short_k[-3, 0] == long_k[-3, 0]
