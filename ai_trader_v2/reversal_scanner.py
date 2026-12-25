@@ -37,10 +37,11 @@ TF_TEXT = {  # minutes: (header, signal line, RSI label)
 DIV_TF_TEXT = {15: "15м", 60: "1ч", 240: "4ч", D_MIN: "день", W_MIN: "неделя"}
 SAME_TF_DIV = (60, 240)  # these scans look for divergence on the pattern's own candles too
 EXTRA_DIV = {240: 15}     # one more lower timeframe for these scans
+BTC_DIV_RETRACE = 0.20  # Bitcoin: the divergence is over once a close won back this part of the move from the newer peak
 DIV_NAMES = ("RSI", "MACD", "стох")
 DIV_BACK = 50                      # the older peak at most this many candles before the newer one
 DIV_PULLBACK_ATR = 2.0             # pullback between the two peaks
-BTC_DIV_CANDLES = {15: 3, 60: 4, 240: 2}  # Bitcoin: the newer peak within the last N closed candles of that chart (else 3), same for every coin
+BTC_DIV_CANDLES = {15: 5, 60: 4, 240: 4}  # Bitcoin: the newer peak within the last N closed candles of that chart (else 3), same for every coin
 HAMMER_BODY = 0.2     # the body of a hammer is at most this part of the whole candle
 ENGULFING = "поглощение"
 TREND_TF = {60: 240, 240: D_MIN, D_MIN: W_MIN, W_MIN: MONTH_MIN}  # an engulfing against the trend of this timeframe is not sent
@@ -304,11 +305,25 @@ def _line_clean(y: np.ndarray, i: int, j: int, tolerance: float) -> bool:
     return bool((y[i + 1:j] <= line + tolerance + 1e-12).all())
 
 
-def find_divergence(k: np.ndarray, side: int, since: float) -> Tuple[Tuple[str, ...], int]:
+def _played_out(top: np.ndarray, close: np.ndarray, a: int, part: float) -> bool:
+    """Peaks only (longs are mirrored). After the peak at `a`: price went above it, or a close won back at least
+    `part` of the way from the peak down to the lowest close so far."""
+    low = None
+    for i in range(a + 1, len(top)):
+        if top[i] > top[a]:
+            return True
+        low = close[i] if low is None else min(low, close[i])
+        if close[i] > low and close[i] - low >= part * (top[a] - low):
+            return True
+    return False
+
+
+def find_divergence(k: np.ndarray, side: int, since: float, retrace: float = 0.0) -> Tuple[Tuple[str, ...], int]:
     """Two peaks (short) or two bottoms (long) with a pullback between them; price goes further, the indicator does not,
     and neither the candles nor the indicator cross the line between the two points. Only a fresh divergence counts: the
     newer point must be on the candles of the pattern itself (opened at `since` or later), the older one is searched
-    for. The pair confirmed by most indicators wins. Returns (indicator names, candles between the points)."""
+    for. With `retrace` a newer point that already played out (see _played_out) does not count.
+    The pair confirmed by most indicators wins. Returns (indicator names, candles between the points)."""
     n = len(k)
     recent = int((k[:, 0] >= since).sum())  # candles of the pattern on this timeframe
     if n < 60 or not recent:
@@ -325,6 +340,8 @@ def find_divergence(k: np.ndarray, side: int, since: float) -> Tuple[Tuple[str, 
         if a in tried:
             continue
         tried.add(a)
+        if retrace and _played_out(top, k[:, 4] * -side, a, retrace):
+            continue
         for p in range(a - 4, max(3, a - DIV_BACK) - 1, -1):
             if top[p] < top[max(0, p - 3):p + 4].max() or top[a] <= top[p]:
                 continue
@@ -394,7 +411,7 @@ def build_signal(symbol: str, k4: np.ndarray, k1: Optional[np.ndarray], btc_pct:
     if cfg.tf_min in EXTRA_DIV:
         frames = [(EXTRA_DIV[cfg.tf_min], extra)] + frames
     div = tuple((tf,) + find_divergence(k, side, big[0]) for tf, k in frames if k is not None)
-    btc_div = tuple((tf,) + find_divergence(k, side, k[-BTC_DIV_CANDLES.get(tf, 3), 0]) for tf, k in btc or [])
+    btc_div = tuple((tf,) + find_divergence(k, side, k[-BTC_DIV_CANDLES.get(tf, 3), 0], BTC_DIV_RETRACE) for tf, k in btc or [])
     level, equal = level_sweep(k4, n, side, pair=eng)
     before = k4[max(0, len(k4) - n - 21):-n - 1, 5]
     usual = float(before.mean()) if len(before) else 0.0
@@ -830,7 +847,7 @@ class ReversalScanner:
 
     def _rules(self) -> str:
         c = self.cfg
-        return f"{c.big_body_atr:g}|{c.min_confirmations}|{c.min_take_pct:g}|{c.min_turnover_usd:g}|{c.min_body_pct:g}|{int(c.tail_rejection)}|{c.max_weak}|10 checks, cards, trend, hammer, last shadow, btc window by chart"
+        return f"{c.big_body_atr:g}|{c.min_confirmations}|{c.min_take_pct:g}|{c.min_turnover_usd:g}|{c.min_body_pct:g}|{int(c.tail_rejection)}|{c.max_weak}|10 checks, cards, trend, hammer, last shadow, btc window by chart, retrace 20"
 
     def _mark_done(self, slot: int) -> None:
         self.journal.set_kv(self.kv_slot, str(slot))
