@@ -761,7 +761,7 @@ def test_the_last_doji_must_reach_beyond_the_big_candle():
 
 
 def test_bitcoin_divergence_window_depends_only_on_the_bitcoin_chart(monkeypatch):
-    """The newer peak within the last 3 (15m), 2 (1h), 2 (4h) closed candles closed candles. The coin's pattern does not matter."""
+    """The newer peak within the last 3 (15m), 4 (1h), 2 (4h) closed candles closed candles. The coin's pattern does not matter."""
     seen = []
     real = RS.find_divergence
     monkeypatch.setattr(RS, "find_divergence", lambda k, side, since: (seen.append((len(k), since)), real(k, side, since))[1])
@@ -770,7 +770,7 @@ def test_bitcoin_divergence_window_depends_only_on_the_bitcoin_chart(monkeypatch
     long_k[-3, 1:] = [100.0, 100.2, 89.5, 90.0, 100.0]
     long_k[-2, 1:] = [90.0, 90.6, 89.6, 90.05, 40.0]
     for k in (_k4(), long_k):
-        for tf, n in ((15, 3), (60, 2), (240, 2)):
+        for tf, n in ((15, 3), (60, 4), (240, 2)):
             seen.clear()
             RS.build_signal("A", k, None, 0.0, 1.0, 1, "доджи", CFG, btc=[(tf, marker)])
             assert [since for size, since in seen if size == len(marker)] == [marker[-n, 0]]
