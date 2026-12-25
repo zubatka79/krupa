@@ -40,7 +40,14 @@ EXTRA_DIV = {240: 15}     # one more lower timeframe for these scans
 DIV_NAMES = ("RSI", "MACD", "стох")
 DIV_BACK = 50                      # the older peak at most this many candles before the newer one
 DIV_PULLBACK_ATR = 2.0             # pullback between the two peaks
+SHELF_BARS = 100      # equal highs / lows are searched in the last N candles before the big one
+SHELF_TOL_ATR = 0.25  # two swing points closer than this count as equal
+LEVEL_SIDE = 5        # a single top / bottom is a level when it is the extreme of 5 candles on each side
+LEVEL_PULLBACK_ATR = 2.0  # and the price moved away from it by this much
+CHECKS = 7            # confirmations in a signal: four signs of exhaustion, RSI, divergence on the coin and on Bitcoin
 BASE_URL = "https://api.bybit.com"
+BINANCE_KLINES = "https://fapi.binance.com/fapi/v1/klines"  # public, no keys: Bybit candles have no buyer / seller split
+BINANCE_INTERVAL = {60: "1h", 240: "4h", D_MIN: "1d", W_MIN: "1w", MONTH_MIN: "1M"}
 KV_ON = "rev_scan_on"
 KV_SLOT = "rev_scan_slot"
 KV_RULES = "rev_scan_rules"  # rules of the last scan: after a change the last closed candle is scanned again
@@ -104,10 +111,36 @@ class Signal:
     rejected: bool = False  # volume confirmation given by a long tail on heavy volume
     div: Tuple = ()  # ((candle minutes, names of the indicators that diverge, candles between the peaks), ...)
     btc_div: Tuple = ()  # the same for Bitcoin
+    shelf: Optional[float] = None      # level pierced by the shadow while the price closed back
+    shelf_equal: bool = False          # True: equal highs / lows, False: one earlier top / bottom
+    taker_buy: Optional[float] = None  # share of market buys on the dojis / hammers, None = no data
+    oi_pct: Optional[float] = None     # open interest change on the dojis / hammers, None = no data
+
+    @property
+    def ok_shelf(self) -> bool:
+        return self.shelf is not None
+
+    @property
+    def ok_taker(self) -> bool:
+        return self.taker_buy is not None and (self.taker_buy > 0.5 if self.side == "LONG" else self.taker_buy < 0.5)
+
+    @property
+    def ok_oi(self) -> bool:
+        return self.oi_pct is not None and self.oi_pct <= 0
+
+    @property
+    def tired(self) -> int:
+        """Signs that the side that pushed the price is exhausted, out of 4."""
+        return int(self.ok_vol) + int(self.ok_shelf) + int(self.ok_taker) + int(self.ok_oi)
+
+    @property
+    def strength(self) -> int:
+        """1..5: the number of confirmations, five and more is the strongest."""
+        return min(max(self.confirmations, 1), 5)
 
     @property
     def confirmations(self) -> int:
-        return int(self.ok_vol) + int(self.ok_rsi) + int(self.ok_btc) + int(self.ok_div)
+        return self.tired + int(self.ok_rsi) + int(self.ok_btc) + int(self.ok_div)
 
 
 # ---------------------------------------------------------------- rules (pure)
@@ -257,6 +290,31 @@ def find_divergence(k: np.ndarray, side: int, since: float) -> Tuple[Tuple[str, 
     return best
 
 
+def level_sweep(k: np.ndarray, n: int, side: int) -> Tuple[Optional[float], bool]:
+    """Level that the shadow of the last n candles pierced while the price closed back: (level, is it equal highs / lows).
+    Equal highs (short) / lows (long) come first: two swing points before the big candle. Otherwise one notable earlier
+    top / bottom that the price moved away from. The level must not have been traded through before the big candle."""
+    top, close, pull = (-k[:, 3], -k[:, 4], -k[:, 2]) if side > 0 else (k[:, 2], k[:, 4], k[:, 3])
+    big = len(k) - n - 1
+    first = max(LEVEL_SIDE, big - SHELF_BARS)
+    if big - first < 10:
+        return None, False
+    atr = _atr(k)[big - 1]
+    extreme = top[-n:].max()
+
+    def pierced(i: int, level: float) -> bool:
+        return bool(extreme > level > close[-1] and top[i:big].max() <= level)
+
+    swings = [i for i in range(first, big - 3) if top[i] >= top[i - 3:i + 4].max()]
+    equal = [max(top[i], top[j]) for a, i in enumerate(swings) for j in swings[a + 1:]
+             if j - i >= 3 and abs(top[i] - top[j]) <= SHELF_TOL_ATR * atr and pierced(i, max(top[i], top[j]))]
+    if equal:
+        return float(abs(max(equal))), True
+    single = [top[i] for i in range(first, big - LEVEL_SIDE) if top[i] >= top[i - LEVEL_SIDE:i + LEVEL_SIDE + 1].max()
+              and pierced(i, top[i]) and top[i] - pull[i + 1:big].min() >= LEVEL_PULLBACK_ATR * atr]
+    return (float(abs(max(single))), False) if single else (None, False)
+
+
 def build_signal(symbol: str, k4: np.ndarray, k1: Optional[np.ndarray], btc_pct: float, turnover: float,
                  side: int, pattern: str, cfg: ScanConfig, extra: Optional[np.ndarray] = None,
                  btc: Optional[List[Tuple[int, np.ndarray]]] = None) -> Optional[Signal]:
@@ -277,6 +335,7 @@ def build_signal(symbol: str, k4: np.ndarray, k1: Optional[np.ndarray], btc_pct:
         frames = [(EXTRA_DIV[cfg.tf_min], extra)] + frames
     div = tuple((tf,) + find_divergence(k, side, big[0]) for tf, k in frames if k is not None)
     btc_div = tuple((tf,) + find_divergence(k, side, big[0]) for tf, k in btc or [])
+    level, equal = level_sweep(k4, n, side)
     s = Signal(
         symbol=symbol, side="LONG" if side > 0 else "SHORT", pattern=pattern, entry=entry, take=take, stop=stop,
         take_pct=take_pct, stop_pct=stop_pct, vol_pct=float(last[5] / big[5] * 100) if big[5] > 0 else 999.0,
@@ -284,6 +343,7 @@ def build_signal(symbol: str, k4: np.ndarray, k1: Optional[np.ndarray], btc_pct:
         ok_vol=bool(last[5] < big[5]) or rejected, ok_rsi=bool(r.min() < 30 if side > 0 else r.max() > 70),
         ok_btc=any(names for _, names, _ in btc_div),
         ok_div=any(names for _, names, _ in div), turnover=turnover, rejected=rejected, div=div, btc_div=btc_div,
+        shelf=level, shelf_equal=equal,
     )
     return s if s.confirmations >= cfg.min_confirmations - (1 if cfg.max_weak else 0) else None
 
@@ -298,6 +358,7 @@ class BybitPublic:
         self._session = session
         self._local = threading.local()
         self.gap = 1.0 / max(rps, 0.5)
+        self._binance_fails = 0
 
     @property
     def s(self) -> Any:
@@ -356,6 +417,45 @@ class BybitPublic:
         rows = [x for x in rows if close_time(x[0], minutes) <= end_ms]
         return np.array(rows, dtype=float) if rows else np.empty((0, 6))
 
+    def open_interest_change(self, symbol: str, start_ms: int, end_ms: int) -> Optional[float]:
+        """Change of the open interest in % between two moments, None when Bybit has no data for them."""
+        span = end_ms - start_ms
+        name, step = next((x for x in (("5min", 300_000), ("1h", H1_MS), ("1d", 24 * H1_MS)) if span / x[1] <= 190), ("1d", 24 * H1_MS))
+        res = self.get("/v5/market/open-interest", category="linear", symbol=symbol, intervalTime=name,
+                       startTime=start_ms - 2 * step, endTime=end_ms, limit=200)
+        rows = sorted((int(x["timestamp"]), float(x["openInterest"])) for x in res.get("list") or [])
+
+        def at(moment: int) -> Optional[float]:
+            v = [q for q in rows if moment - 2 * step <= q[0] <= moment]
+            return v[-1][1] if v else None
+        a, b = at(start_ms), at(end_ms)
+        return None if not a or b is None else (b / a - 1) * 100
+
+    def taker_buy_share(self, symbol: str, minutes: int, start_ms: int, n: int, price: float) -> Optional[float]:
+        """Share of market buys in n candles from start_ms (Binance futures). None: no such coin there or no data."""
+        if self._binance_fails >= 3:  # Binance does not answer: do not wait for it on every coin
+            return None
+        base = symbol.removesuffix("USDT")
+        name = {"PUMPFUN": "PUMP"}.get(base, "1000" + base[:-4] if base.endswith("1000") else base) + "USDT"
+        try:
+            r = self.s.get(BINANCE_KLINES, params={"symbol": name, "interval": BINANCE_INTERVAL[minutes], "startTime": start_ms, "limit": n}, timeout=(4, 6))
+        except Exception as exc:
+            self._binance_fails += 1
+            logger.info("Reversal scan, Binance %s: %s", name, exc)
+            return None
+        if r.status_code == 400:  # not traded on Binance
+            return None
+        if r.status_code != 200:
+            self._binance_fails += 1
+            logger.info("Reversal scan, Binance %s: HTTP %s", name, r.status_code)
+            return None
+        rows = r.json()
+        # the same candles and the same coin: a different price means another coin under this name
+        if len(rows) != n or int(rows[0][0]) != start_ms or abs(float(rows[-1][4]) / price - 1) > 0.05:
+            return None
+        vol = sum(float(x[5]) for x in rows)
+        return sum(float(x[9]) for x in rows) / vol if vol > 0 else None
+
 
 def is_altcoin_perp(x: Dict[str, Any]) -> bool:
     base = str(x.get("baseCoin") or "").upper()
@@ -364,6 +464,18 @@ def is_altcoin_perp(x: Dict[str, Any]) -> bool:
 
 
 # ---------------------------------------------------------------- scan + text
+def _add_flow(api: Any, x: Signal, k4: np.ndarray, n: int, slot_end_ms: int, cfg: ScanConfig) -> Signal:
+    """Market buys / sells and open interest on the dojis / hammers. A failure leaves "no data", the signal is kept."""
+    start, got = int(k4[-n, 0]), {}
+    for key, call in (("taker_buy", lambda: api.taker_buy_share(x.symbol, cfg.tf_min, start, n, x.entry)),
+                      ("oi_pct", lambda: api.open_interest_change(x.symbol, start, slot_end_ms))):
+        try:
+            got[key] = call()
+        except Exception as exc:
+            logger.info("Reversal scan %s, %s: %s", x.symbol, key, exc)
+    return replace(x, **got)
+
+
 def scan(api: Any, slot_end_ms: int, cfg: ScanConfig, test: bool = False) -> Dict[str, Any]:
     """Scan the candle (cfg.tf_min) that closed at slot_end_ms."""
     btc_min = min(cfg.tf_min, 240)  # BTC move is always the last 4 hours
@@ -408,12 +520,13 @@ def scan(api: Any, slot_end_ms: int, cfg: ScanConfig, test: bool = False) -> Dic
                 return "ok", shape, ("shadow" if figures(k4, cfg, any_shadow=True) else "nobig") if shape else "", None
             k1 = lower(s, cfg.div_tf_min)
             k15 = lower(s, EXTRA_DIV[cfg.tf_min]) if cfg.tf_min in EXTRA_DIV else None
-            x = build_signal(s, k4, k1, btc_pct, turn.get(s, 0.0), p[0], p[1], cfg, k15, btc_frames)
-            if x is not None:
+            x = build_signal(s, k4, k1, btc_pct, turn.get(s, 0.0), p[0], p[1], replace(cfg, min_confirmations=0, max_weak=0), k15, btc_frames)
+            if x is None:
+                return "ok", shape, "take", None
+            x = _add_flow(api, x, k4, len(figures(k4, cfg)[1]), slot_end_ms, cfg)
+            if x.confirmations >= cfg.min_confirmations - (1 if cfg.max_weak else 0):
                 return "ok", shape, "", x
-            raw = build_signal(s, k4, k1, btc_pct, 0.0, p[0], p[1], replace(cfg, min_take_pct=-1e9, min_confirmations=0, max_weak=0), k15, btc_frames)
-            small = raw is not None and raw.take_pct < cfg.min_take_pct
-            return "ok", shape, "take" if small else "noconf", None
+            return "ok", shape, "noconf", None
         except Exception as exc:
             logger.info("Reversal scan %s: %s", s, exc)
             return "failed", "", "", None
@@ -445,11 +558,12 @@ def scan(api: Any, slot_end_ms: int, cfg: ScanConfig, test: bool = False) -> Dic
             sig.append(x)
     if failed > len(syms) / 2:
         raise RuntimeError(f"не загрузилось {failed} пар из {len(syms)}")
-    sig.sort(key=lambda x: (not x.ok_div, -x.confirmations, -x.turnover))  # signals with a divergence first
+    sig.sort(key=lambda x: (-x.strength, not x.ok_div, -x.confirmations, -x.turnover))  # the strongest first, then with a divergence
     weak = sorted((x for x in sig if x.confirmations < cfg.min_confirmations), key=lambda x: -x.turnover)
     sig = [x for x in sig if x.confirmations >= cfg.min_confirmations]
     return {"slot": slot_end_ms, "checked": checked, "failed": failed, "signals": sig, "weak": weak, "btc_pct": btc_pct,
-            "shapes": shapes, "test": test, "rejected": rejected, "errors": errors}
+            "shapes": shapes, "test": test, "rejected": rejected, "errors": errors,
+            "no_taker": [x.symbol for x in sig + weak if x.taker_buy is None], "no_oi": [x.symbol for x in sig + weak if x.oi_pct is None]}
 
 
 def _px(v: float) -> str:
@@ -468,6 +582,12 @@ def _div_lines(div: Tuple, mark: Callable[[bool], str]) -> str:
         line = f"\n• {DIV_TF_TEXT[tf]}: " + " ".join(f"{n} {mark(n in names)}" for n in DIV_NAMES)
         out.append(line + (f" ({len(names)} из {len(DIV_NAMES)}, между точками {gap} св.)" if names else ""))
     return "".join(out)
+
+
+def _level_name(x: Signal) -> str:
+    if x.shelf_equal:
+        return "полку, равные донья" if x.side == "LONG" else "полку, равные вершины"
+    return "прошлое дно" if x.side == "LONG" else "прошлую вершину"
 
 
 def format_messages(res: Dict[str, Any], cfg: ScanConfig) -> List[str]:
@@ -502,11 +622,17 @@ def format_messages(res: Dict[str, Any], cfg: ScanConfig) -> List[str]:
         blocks.append(
             f"{i}. {'⭐ ' if x.ok_div else ''}{'🟢 ЛОНГ' if x.side == 'LONG' else '🔴 ШОРТ'} "
             f"{_link(x.symbol)} · <b>{line_tf}</b> — {x.pattern}, "
-            f"подтверждений <b>{x.confirmations} из 4</b>\n"
+            f"подтверждений <b>{x.confirmations} из {CHECKS}</b>\n"
+            f"💪 Сила сигнала: <b>{x.strength} из 5</b> {'🟩' * x.strength}{'⬜' * (5 - x.strength)}\n"
             f"Вход <code>{_px(x.entry)}</code>\n"
             f"Тейк <code>{_px(x.take)}</code> (+{x.take_pct:.1f}%)\n"
             f"Стоп <code>{_px(x.stop)}</code> (−{x.stop_pct:.1f}%)\n"
+            f"\n<b>{'Продавцы' if x.side == 'LONG' else 'Покупатели'} выдохлись: {x.tired} из 4</b>\n"
             f"{m(x.ok_vol)} объём {x.vol_pct:.0f}% от большой свечи{', длинный хвост: движение не удержали' if x.rejected else ''}\n"
+            f"{m(x.ok_shelf)} уровень: " + (f"тень проколола {_level_name(x)} {_px(x.shelf)} и вернулась" if x.ok_shelf else "прокола нет") + "\n"
+            + (f"{m(x.ok_taker)} по рынку: покупок {x.taker_buy * 100:.0f}%, продаж {100 - x.taker_buy * 100:.0f}%\n" if x.taker_buy is not None else "➖ по рынку: нет данных\n")
+            + (f"{m(x.ok_oi)} открытый интерес {x.oi_pct:+.1f}%\n" if x.oi_pct is not None else "➖ открытый интерес: нет данных\n")
+            + f"\n<b>Ещё подтверждения: {x.confirmations - x.tired} из 3</b>\n"
             f"{m(x.ok_rsi)} RSI {tf}: {x.rsi4h:.0f}\n"
             f"{m(x.ok_div)} дивергенция на монете{_div_lines(x.div, m)}\n"
             f"{m(x.ok_btc)} дивергенция на биткоине{_div_lines(x.btc_div, m) if x.ok_btc else ''}{warn}"
@@ -555,6 +681,9 @@ def status_report(scanners: List["ReversalScanner"], send_errors: List[str], now
                 lines.append("⚠️ последняя свеча ещё не проверена")
             if r["errors"]:
                 lines.append(f"⚠️ не загрузились: {_names(r['errors'])}")
+            for key, what in (("no_taker", "покупок и продаж по рынку"), ("no_oi", "открытого интереса")):
+                if r.get(key):
+                    lines.append(f"• нет данных {what}: {_names(r[key])}")
             rej = r["rejected"]
             for key, why in (("take", f"цель меньше {c.min_take_pct:g}%"), ("noconf", "нет ни одного подтверждения"),
                              ("cut", "слабые, не поместились в сообщение"), ("shadow", "тень не вышла за край большой свечи"), ("nobig", "нет большой свечи перед фигурой")):
@@ -657,7 +786,8 @@ class ReversalScanner:
                 rej = dict(res["rejected"], cut=[x.symbol for x in res["weak"][cfg.max_weak:]])
                 self.journal.set_kv(self.kv_report, json.dumps({
                     "slot": slot, "done": int(time.time() * 1000), "manual": manual, "checked": res["checked"],
-                    "signals": len(res["signals"]), "weak": len(res["weak"]), "errors": res["errors"], "rejected": rej}))
+                    "signals": len(res["signals"]), "weak": len(res["weak"]), "errors": res["errors"], "rejected": rej,
+                    "no_taker": res["no_taker"], "no_oi": res["no_oi"]}))
                 self.journal.set_kv(self.kv_error, "")
             logger.info("Reversal scan %dm done: %d coins, %d signals", cfg.tf_min, res["checked"], len(res["signals"]))
         except Exception as exc:

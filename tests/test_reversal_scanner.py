@@ -67,7 +67,7 @@ def test_scan_levels_and_message():
     assert x.side == "LONG" and x.take == 95.0 and abs(x.stop - 88.0 * 0.999) < 1e-9
     assert (x.ok_vol, x.ok_rsi, x.ok_btc, x.ok_div) == (True, True, False, False) and x.confirmations == 2
     txt = "\n".join(RS.format_messages(res, CFG))
-    assert "ЛОНГ" in txt and "2 из 4" in txt and "оборот от 5 млн $" in txt and "SMALL" not in txt and "не торгует" in txt
+    assert "ЛОНГ" in txt and "подтверждений <b>2 из 7</b>" in txt and txt.count("нет данных") == 4 and "оборот от 5 млн $" in txt and "SMALL" not in txt and "не торгует" in txt
     assert not RS.scan(_Api(_k4()), SLOT, RS.ScanConfig(enabled=True, min_confirmations=4))["signals"]
 
 
@@ -496,3 +496,120 @@ def test_no_bitcoin_candles_is_an_error_not_a_missing_divergence():
         assert "BTC" in str(exc)
     else:
         raise AssertionError("must fail")
+
+
+def _shelf_k4(up=True):
+    """two equal highs at 104, a big green candle under them, a doji that pierces 104 and closes back"""
+    k = _k4()
+    k[:, 1:5] = [100.0, 100.5, 99.5, 100.0]
+    k[80, 2], k[88, 2] = 104.0, 104.1
+    k[-2, 1:] = [100.0, 103.8, 99.9, 103.5, 100.0]
+    k[-1, 1:] = [103.5, 105.5, 103.2, 103.55, 40.0]
+    if not up:
+        o, h, l, c = (200 - k[:, i] for i in (1, 3, 2, 4))
+        k[:, 1], k[:, 2], k[:, 3], k[:, 4] = o, h, l, c
+    return k
+
+
+def test_level_pierced_by_the_shadow():
+    level, equal = RS.level_sweep(_shelf_k4(), 1, -1)
+    assert abs(level - 104.1) < 1e-9 and equal
+    level, equal = RS.level_sweep(_shelf_k4(up=False), 1, 1)
+    assert abs(level - 95.9) < 1e-9 and equal
+    closed_above = _shelf_k4(); closed_above[-1, 4] = 104.6
+    not_reached = _shelf_k4(); not_reached[-1, 2] = 104.0
+    already_broken = _shelf_k4(); already_broken[93, 2] = 106.0
+    for k in (closed_above, not_reached, already_broken):
+        assert RS.level_sweep(k, 1, -1) == (None, False)
+
+
+def test_one_earlier_top_is_a_level_too():
+    k = _shelf_k4(); k[88, 2] = 100.5                       # only one top left, at 104
+    assert RS.level_sweep(k, 1, -1) == (104.0, False)
+    x = RS.build_signal("AAAUSDT", k, None, 0.0, 9e6, -1, "доджи", CFG)
+    assert x.ok_shelf and "тень проколола прошлую вершину 104 и вернулась" in RS.format_messages({"slot": SLOT, "checked": 1, "failed": 0, "btc_pct": 0.0, "signals": [x]}, CFG)[0]
+    low = _shelf_k4(up=False); low[88, 3] = 99.5
+    assert RS.level_sweep(low, 1, 1) == (96.0, False)
+    near = k.copy(); near[93, 2], near[80, 2] = 104.0, 100.5  # a top with fewer than 5 candles after it is not a level yet
+    assert RS.level_sweep(near, 1, -1) == (None, False)
+
+
+def test_exhaustion_signs_in_the_signal():
+    class Flow(_Api):
+        def taker_buy_share(self, s, minutes, start, n, price):
+            assert minutes == 240 and n == 1 and start == SLOT - H4
+            return {"AAAUSDT": 0.44, "BBBUSDT": 0.6}.get(s)
+        def open_interest_change(self, s, start, end):
+            assert (start, end) == (SLOT - H4, SLOT)
+            if s == "CCCUSDT":
+                raise RuntimeError("timeout")
+            return {"AAAUSDT": -2.34, "BBBUSDT": 1.0}.get(s)
+    res = RS.scan(Flow(_shelf_k4()), SLOT, CFG)
+    x, y, z = (next(q for q in res["signals"] + res["weak"] if q.symbol == n) for n in ("AAAUSDT", "BBBUSDT", "CCCUSDT"))
+    assert x.side == "SHORT" and (x.ok_vol, x.ok_shelf, x.ok_taker, x.ok_oi) == (True,) * 4 and x.tired == 4
+    assert y.ok_shelf and not y.ok_taker and not y.ok_oi and y.tired == 2      # more buys and new positions
+    assert z.taker_buy is None and z.oi_pct is None and z.tired == 2           # no data is not a confirmation, the signal stays
+    assert res["no_taker"] == ["CCCUSDT"] and res["no_oi"] == ["CCCUSDT"]
+    txt = "\n".join(RS.format_messages(res, CFG))
+    assert "Покупатели выдохлись: 4 из 4" in txt and "✅ уровень: тень проколола полку, равные вершины 104.1" in txt and "✅ по рынку: покупок 44%, продаж 56%" in txt
+    assert "✅ открытый интерес -2.3%" in txt and "❌ открытый интерес +1.0%" in txt and "➖ по рынку: нет данных" in txt
+
+
+class _Resp:
+    def __init__(self, data, code=200):
+        self.data, self.status_code = data, code
+
+    def json(self):
+        return self.data
+
+
+class _Session:
+    def __init__(self, answer):
+        self.answer, self.calls = answer, []
+
+    def get(self, url, params=None, timeout=None):
+        self.calls.append((url, params))
+        return self.answer(url, params)
+
+
+def test_binance_buyers_and_sellers():
+    row = lambda t, close, vol, buy: [t, "1", "1", "1", str(close), str(vol), t + 1, "0", 5, str(buy), "0", "0"]
+    ask = lambda api, sym="AAAUSDT", price=10.0: api.taker_buy_share(sym, 240, SLOT - 2 * H4, 2, price)
+    good = [row(SLOT - 2 * H4, 10, 100, 30), row(SLOT - H4, 10, 300, 130)]
+    se = _Session(lambda u, p: _Resp(good)); api = RS.BybitPublic(1000, se)
+    assert ask(api) == 0.4 and se.calls[0][0] == RS.BINANCE_KLINES and se.calls[0][1]["interval"] == "4h"
+    ask(api, "SHIB1000USDT"); ask(api, "PUMPFUNUSDT"); ask(api, "1000PEPEUSDT")
+    assert [c[1]["symbol"] for c in se.calls[1:]] == ["1000SHIBUSDT", "PUMPUSDT", "1000PEPEUSDT"]
+    assert ask(api, price=20.0) is None                                          # another coin under the same name
+    assert ask(RS.BybitPublic(1000, _Session(lambda u, p: _Resp(good[:1])))) is None
+    assert ask(RS.BybitPublic(1000, _Session(lambda u, p: _Resp({"code": -1121}, 400)))) is None
+
+    def down(u, p):
+        raise OSError("no route")
+    se = _Session(down); api = RS.BybitPublic(1000, se)
+    assert [ask(api) for _ in range(10)] == [None] * 10 and len(se.calls) == 3   # it gives up, the scan is not slowed down
+
+
+def test_open_interest_change():
+    m5 = 300_000
+    def answer(u, p):
+        assert u.endswith("/v5/market/open-interest") and p["intervalTime"] == "5min" and p["limit"] == 200
+        rows = [{"timestamp": str(SLOT - i * m5), "openInterest": str(90 if i <= 1 else 100)} for i in range(1, 60)]  # the last point is not there yet
+        return _Resp({"retCode": 0, "result": {"list": [r for r in rows if p["startTime"] <= int(r["timestamp"]) <= p["endTime"]]}})
+    api = RS.BybitPublic(1000, _Session(answer))
+    assert abs(api.open_interest_change("AAAUSDT", SLOT - H4, SLOT) + 10) < 1e-9
+    empty = RS.BybitPublic(1000, _Session(lambda u, p: _Resp({"retCode": 0, "result": {"list": []}})))
+    assert empty.open_interest_change("AAAUSDT", SLOT - H4, SLOT) is None
+
+
+def test_strength_from_one_to_five():
+    from dataclasses import replace
+    x = RS.scan(_Api(_k4()), SLOT, CFG)["signals"][0]
+    none = replace(x, ok_vol=False, ok_rsi=False, ok_btc=False, ok_div=False, shelf=None)
+    steps = [dict(ok_vol=True), dict(ok_rsi=True), dict(ok_div=True), dict(ok_btc=True), dict(shelf=88.5), dict(taker_buy=0.6), dict(oi_pct=-1.0)]
+    y, seen = none, []
+    for st in steps:
+        y = replace(y, **st); seen.append((y.confirmations, y.strength))
+    assert seen == [(1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 5), (7, 5)]
+    txt = RS.format_messages({"slot": SLOT, "checked": 1, "failed": 0, "btc_pct": 0.0, "signals": [y, x]}, CFG)[0]
+    assert "Сила сигнала: <b>5 из 5</b> 🟩🟩🟩🟩🟩\n" in txt and "Сила сигнала: <b>2 из 5</b> 🟩🟩⬜⬜⬜" in txt and "Ещё подтверждения: 3 из 3" in txt
