@@ -98,11 +98,12 @@ class Signal:
     btc_pct: float
     ok_vol: bool
     ok_rsi: bool
-    ok_btc: bool
+    ok_btc: bool  # fresh divergence on Bitcoin in the same direction
     ok_div: bool
     turnover: float = 0.0
     rejected: bool = False  # volume confirmation given by a long tail on heavy volume
     div: Tuple = ()  # ((candle minutes, names of the indicators that diverge, candles between the peaks), ...)
+    btc_div: Tuple = ()  # the same for Bitcoin
 
     @property
     def confirmations(self) -> int:
@@ -157,9 +158,10 @@ def candle_shape(row: np.ndarray) -> str:
     return ""
 
 
-def figures(k4: np.ndarray, cfg: ScanConfig) -> Optional[Tuple[int, List[str]]]:
+def figures(k4: np.ndarray, cfg: ScanConfig, any_shadow: bool = False) -> Optional[Tuple[int, List[str]]]:
     """A big candle followed by 1..max_figures dojis / hammers in a row, the last one just closed.
-    Returns (side, shapes oldest first) or None."""
+    The shadow of at least one of them must go beyond the big candle: above its high for a short, below its low for a long
+    (any_shadow=True skips this check). Returns (side, shapes oldest first) or None."""
     if len(k4) < cfg.min_bars:
         return None
     atr = None
@@ -175,7 +177,8 @@ def figures(k4: np.ndarray, cfg: ScanConfig) -> Optional[Tuple[int, List[str]]]:
         hammer = "молот" if side > 0 else "перевёрнутый молот"
         if (body != 0 and abs(body) >= cfg.big_body_atr * atr[-n - 1] and abs(body) / big[1] * 100 >= cfg.min_body_pct
                 and all(x in ("доджи", hammer) for x in shapes)):
-            return side, shapes
+            beyond = k4[-n:, 3].min() < big[3] if side > 0 else k4[-n:, 2].max() > big[2]
+            return (side, shapes) if beyond or any_shadow else None
         if not candle_shape(big):  # only dojis / hammers may stand between the big candle and the last one
             return None
     return None
@@ -210,7 +213,7 @@ def _stoch(k: np.ndarray) -> np.ndarray:
 def _line_clean(y: np.ndarray, i: int, j: int, tolerance: float) -> bool:
     """Nothing between i and j sticks out above the straight line from y[i] to y[j]."""
     line = y[i] + (y[j] - y[i]) * (np.arange(i + 1, j) - i) / (j - i)
-    return bool((y[i + 1:j] <= line + tolerance).all())
+    return bool((y[i + 1:j] <= line + tolerance + 1e-12).all())
 
 
 def find_divergence(k: np.ndarray, side: int, since: float) -> Tuple[Tuple[str, ...], int]:
@@ -237,7 +240,7 @@ def find_divergence(k: np.ndarray, side: int, since: float) -> Tuple[Tuple[str, 
         for p in range(a - 4, max(3, a - DIV_BACK) - 1, -1):
             if top[p] < top[max(0, p - 3):p + 4].max() or top[a] <= top[p]:
                 continue
-            if top[p] - pull[p + 1:a].min() < DIV_PULLBACK_ATR * atr[a] or not _line_clean(top, p, a, 0.1 * atr[a]):
+            if top[p] - pull[p + 1:a].min() < DIV_PULLBACK_ATR * atr[a] or not _line_clean(top, p, a, 0.0):
                 continue
             names = []
             for name, y, least in lines:  # the indicator's own peaks next to the price peaks
@@ -245,7 +248,7 @@ def find_divergence(k: np.ndarray, side: int, since: float) -> Tuple[Tuple[str, 
                 i = i0 + int(np.argmax(y[i0:p + 3]))
                 j = a - 2 + int(np.argmax(y[a - 2:min(n, a + 3)]))
                 drop = y[i] - y[j]
-                if (drop > 0 if least == 0 else drop >= least) and _line_clean(y, i, j, 0.02 * np.ptp(y[i:j + 1])):
+                if (drop > 0 if least == 0 else drop >= least) and _line_clean(y, i, j, 0.0):
                     names.append(name)
             if len(names) > len(best[0]):
                 best = (tuple(names), a - p)
@@ -255,7 +258,8 @@ def find_divergence(k: np.ndarray, side: int, since: float) -> Tuple[Tuple[str, 
 
 
 def build_signal(symbol: str, k4: np.ndarray, k1: Optional[np.ndarray], btc_pct: float, turnover: float,
-                 side: int, pattern: str, cfg: ScanConfig, extra: Optional[np.ndarray] = None) -> Optional[Signal]:
+                 side: int, pattern: str, cfg: ScanConfig, extra: Optional[np.ndarray] = None,
+                 btc: Optional[List[Tuple[int, np.ndarray]]] = None) -> Optional[Signal]:
     p = figures(k4, cfg)
     n = len(p[1]) if p else 1
     big, last = k4[-n - 1], k4[-1]
@@ -272,13 +276,14 @@ def build_signal(symbol: str, k4: np.ndarray, k1: Optional[np.ndarray], btc_pct:
     if cfg.tf_min in EXTRA_DIV:
         frames = [(EXTRA_DIV[cfg.tf_min], extra)] + frames
     div = tuple((tf,) + find_divergence(k, side, big[0]) for tf, k in frames if k is not None)
+    btc_div = tuple((tf,) + find_divergence(k, side, big[0]) for tf, k in btc or [])
     s = Signal(
         symbol=symbol, side="LONG" if side > 0 else "SHORT", pattern=pattern, entry=entry, take=take, stop=stop,
         take_pct=take_pct, stop_pct=stop_pct, vol_pct=float(last[5] / big[5] * 100) if big[5] > 0 else 999.0,
         rsi4h=float(r.min() if side > 0 else r.max()), btc_pct=btc_pct,
         ok_vol=bool(last[5] < big[5]) or rejected, ok_rsi=bool(r.min() < 30 if side > 0 else r.max() > 70),
-        ok_btc=bool(btc_pct >= -0.5 if side > 0 else btc_pct <= 0.5),
-        ok_div=any(names for _, names, _ in div), turnover=turnover, rejected=rejected, div=div,
+        ok_btc=any(names for _, names, _ in btc_div),
+        ok_div=any(names for _, names, _ in div), turnover=turnover, rejected=rejected, div=div, btc_div=btc_div,
     )
     return s if s.confirmations >= cfg.min_confirmations - (1 if cfg.max_weak else 0) else None
 
@@ -367,6 +372,22 @@ def scan(api: Any, slot_end_ms: int, cfg: ScanConfig, test: bool = False) -> Dic
     if len(btc) < back + 1 or close_time(btc[-1, 0], btc_min) != slot_end_ms:
         raise RuntimeError("нет закрытой свечи BTC")
     btc_pct = float((btc[-1, 4] / btc[-1 - back, 4] - 1) * 100)
+
+    def lower(symbol: str, minutes: int) -> Optional[np.ndarray]:
+        k = api.klines(symbol, minutes, slot_end_ms)
+        if k is None or not len(k) or close_time(k[-1, 0], minutes) != last_close(slot_end_ms, minutes):
+            return None
+        return k
+
+    btc_frames: List[Tuple[int, np.ndarray]] = []  # Bitcoin on the same timeframes as the coins
+    for minutes in ([EXTRA_DIV[cfg.tf_min]] if cfg.tf_min in EXTRA_DIV else []) + [cfg.div_tf_min] + ([cfg.tf_min] if cfg.tf_min in SAME_TF_DIV else []):
+        k = lower("BTCUSDT", minutes)
+        if k is None:  # a few seconds after the close the candle can be late
+            time.sleep(getattr(api, "retry_wait", 0.0))
+            k = lower("BTCUSDT", minutes)
+        if k is None:
+            raise RuntimeError("нет закрытой свечи BTC")
+        btc_frames.append((minutes, k))
     turn = api.turnovers()
     syms = [s for s in api.symbols() if turn.get(s, 0.0) >= cfg.min_turnover_usd]
     if not syms:
@@ -384,19 +405,13 @@ def scan(api: Any, slot_end_ms: int, cfg: ScanConfig, test: bool = False) -> Dic
             shape = candle_shape(k4[-1])
             p = find_pattern(k4, cfg)
             if p is None:
-                return "ok", shape, "nobig" if shape else "", None
-            def lower(minutes: int) -> Optional[np.ndarray]:
-                k = api.klines(s, minutes, slot_end_ms)
-                if k is None or not len(k) or close_time(k[-1, 0], minutes) != last_close(slot_end_ms, minutes):
-                    return None
-                return k
-
-            k1 = lower(cfg.div_tf_min)
-            k15 = lower(EXTRA_DIV[cfg.tf_min]) if cfg.tf_min in EXTRA_DIV else None
-            x = build_signal(s, k4, k1, btc_pct, turn.get(s, 0.0), p[0], p[1], cfg, k15)
+                return "ok", shape, ("shadow" if figures(k4, cfg, any_shadow=True) else "nobig") if shape else "", None
+            k1 = lower(s, cfg.div_tf_min)
+            k15 = lower(s, EXTRA_DIV[cfg.tf_min]) if cfg.tf_min in EXTRA_DIV else None
+            x = build_signal(s, k4, k1, btc_pct, turn.get(s, 0.0), p[0], p[1], cfg, k15, btc_frames)
             if x is not None:
                 return "ok", shape, "", x
-            raw = build_signal(s, k4, k1, btc_pct, 0.0, p[0], p[1], replace(cfg, min_take_pct=-1e9, min_confirmations=0, max_weak=0), k15)
+            raw = build_signal(s, k4, k1, btc_pct, 0.0, p[0], p[1], replace(cfg, min_take_pct=-1e9, min_confirmations=0, max_weak=0), k15, btc_frames)
             small = raw is not None and raw.take_pct < cfg.min_take_pct
             return "ok", shape, "take" if small else "noconf", None
         except Exception as exc:
@@ -409,7 +424,7 @@ def scan(api: Any, slot_end_ms: int, cfg: ScanConfig, test: bool = False) -> Dic
         if late:  # right after the close a candle can be a few seconds late
             time.sleep(getattr(api, "retry_wait", 0.0))
             got.update(zip(late, pool.map(one, late)))
-    rejected: Dict[str, List[str]] = {"nobig": [], "take": [], "noconf": []}
+    rejected: Dict[str, List[str]] = {"nobig": [], "shadow": [], "take": [], "noconf": []}
     checked = failed = 0
     errors: List[str] = []
     for s in syms:
@@ -446,10 +461,10 @@ def _link(symbol: str) -> str:
     return f'<a href="https://www.bybit.com/trade/usdt/{html.escape(symbol)}"><b>{html.escape(symbol.removesuffix("USDT"))}</b></a>'
 
 
-def _div_lines(x: "Signal", mark: Callable[[bool], str]) -> str:
+def _div_lines(div: Tuple, mark: Callable[[bool], str]) -> str:
     """One line per timeframe: which indicators diverge there and how far apart the two peaks are."""
     out = []
-    for tf, names, gap in x.div:
+    for tf, names, gap in div:
         line = f"\n• {DIV_TF_TEXT[tf]}: " + " ".join(f"{n} {mark(n in names)}" for n in DIV_NAMES)
         out.append(line + (f" ({len(names)} из {len(DIV_NAMES)}, между точками {gap} св.)" if names else ""))
     return "".join(out)
@@ -493,10 +508,10 @@ def format_messages(res: Dict[str, Any], cfg: ScanConfig) -> List[str]:
             f"Стоп <code>{_px(x.stop)}</code> (−{x.stop_pct:.1f}%)\n"
             f"{m(x.ok_vol)} объём {x.vol_pct:.0f}% от большой свечи{', длинный хвост: движение не удержали' if x.rejected else ''}\n"
             f"{m(x.ok_rsi)} RSI {tf}: {x.rsi4h:.0f}\n"
-            f"{m(x.ok_btc)} биткоин не против\n"
-            f"{m(x.ok_div)} дивергенция{_div_lines(x, m)}{warn}"
+            f"{m(x.ok_div)} дивергенция на монете{_div_lines(x.div, m)}\n"
+            f"{m(x.ok_btc)} дивергенция на биткоине{_div_lines(x.btc_div, m) if x.ok_btc else ''}{warn}"
         )
-    blocks.append(("⭐ есть свежая дивергенция.\n" if any(x.ok_div for x in shown + weak[: cfg.max_weak]) else "")
+    blocks.append(("⭐ есть свежая дивергенция на монете.\n" if any(x.ok_div for x in shown + weak[: cfg.max_weak]) else "")
                   + "ℹ️ Это подсказка. Бот по этим сигналам не торгует.")
     out: List[str] = []
     for b in blocks:
@@ -542,7 +557,7 @@ def status_report(scanners: List["ReversalScanner"], send_errors: List[str], now
                 lines.append(f"⚠️ не загрузились: {_names(r['errors'])}")
             rej = r["rejected"]
             for key, why in (("take", f"цель меньше {c.min_take_pct:g}%"), ("noconf", "нет ни одного подтверждения"),
-                             ("cut", "слабые, не поместились в сообщение"), ("nobig", "нет большой свечи перед фигурой")):
+                             ("cut", "слабые, не поместились в сообщение"), ("shadow", "тень не вышла за край большой свечи"), ("nobig", "нет большой свечи перед фигурой")):
                 if rej.get(key):
                     lines.append(f"• {why}: {_names(rej[key])}")
         out.append("\n".join(lines))

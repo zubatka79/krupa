@@ -65,9 +65,9 @@ def test_scan_levels_and_message():
     assert res["checked"] == 2 and res["failed"] == 1 and [x.symbol for x in res["signals"]] == ["AAAUSDT", "BBBUSDT"]
     x = res["signals"][0]
     assert x.side == "LONG" and x.take == 95.0 and abs(x.stop - 88.0 * 0.999) < 1e-9
-    assert (x.ok_vol, x.ok_rsi, x.ok_btc, x.ok_div) == (True, True, True, False) and x.confirmations == 3
+    assert (x.ok_vol, x.ok_rsi, x.ok_btc, x.ok_div) == (True, True, False, False) and x.confirmations == 2
     txt = "\n".join(RS.format_messages(res, CFG))
-    assert "ЛОНГ" in txt and "3 из 4" in txt and "оборот от 5 млн $" in txt and "SMALL" not in txt and "не торгует" in txt
+    assert "ЛОНГ" in txt and "2 из 4" in txt and "оборот от 5 млн $" in txt and "SMALL" not in txt and "не торгует" in txt
     assert not RS.scan(_Api(_k4()), SLOT, RS.ScanConfig(enabled=True, min_confirmations=4))["signals"]
 
 
@@ -188,12 +188,15 @@ def test_star_goes_first():
     class Div(_Api):  # 1h divergence only for BBB
         def klines(self, s, minutes, end, limit=200):
             k = super().klines(s, minutes, end, limit)
-            if minutes == 60 and s == "BBBUSDT":
-                k = k.copy(); c = np.full(100, 100.0); c[60:75] = np.linspace(100, 80, 15); c[75:92] = np.linspace(80, 95, 17); c[92:] = np.linspace(94, 79, 8)
-                k[:, 1] = k[:, 4] = c; k[:, 2] = c + 0.1; k[:, 3] = c - 0.1
+            if minutes == 60 and s == "BBBUSDT":  # two bottoms: the price goes lower, the indicators do not
+                t = _two_tops()
+                o, h, l, c = (200 - t[:, i] for i in (1, 3, 2, 4))
+                t[:, 1], t[:, 2], t[:, 3], t[:, 4] = o, h, l, c
+                t[:, 0] = SLOT - RS.H1_MS * np.arange(len(t), 0, -1)
+                return t
             return k
     res = RS.scan(Div(_k4()), SLOT, CFG)
-    assert res["signals"][0].symbol == "BBBUSDT" and res["signals"][0].ok_div and res["signals"][0].confirmations == 4
+    assert res["signals"][0].symbol == "BBBUSDT" and res["signals"][0].ok_div and res["signals"][0].confirmations == 3
     txt = RS.format_messages(res, CFG)[0]
     assert "1. ⭐ 🟢 ЛОНГ" in txt and txt.count("⭐") == 2 and "2. 🟢 ЛОНГ" in txt
 
@@ -316,7 +319,6 @@ def test_day_week_month_scan_and_text():
         def klines(self, s, minutes, end, limit=200):
             end = RS.last_close(end, minutes)
             if s == "BTCUSDT":
-                assert minutes == 240
                 return rows(end, minutes, np.tile([0, 100.0, 100, 100, 100, 1], (limit, 1)))
             if minutes == self.tf:
                 return rows(end, minutes, self.k4)
@@ -371,7 +373,9 @@ def test_two_and_three_figures_in_a_row():
     hammers = three.copy(); hammers[-1, 1:] = [90.0, 90.7, 87.0, 90.6, 40.0]
     assert RS.find_pattern(hammers, CFG) == (1, "3 молота подряд")
     broken = two.copy(); broken[-2, 1:] = [90.0, 93.0, 89.8, 92.8, 40.0]  # an ordinary candle in between
-    assert RS.find_pattern(broken, CFG) == (-1, "доджи")  # it is itself a big candle: a new single pattern
+    assert RS.find_pattern(broken, CFG) is None       # it is itself a big candle, but the doji's shadow is not above it
+    broken[-1, 1:] = [92.8, 95.0, 92.0, 92.85, 40.0]
+    assert RS.find_pattern(broken, CFG) == (-1, "доджи")  # a new single pattern
 
 
 def test_report_shows_delay_and_why_not_sent():
@@ -444,3 +448,51 @@ def test_four_hour_scan_looks_at_three_timeframes():
     low = {m: np.array([[SLOT - m * 60_000 * i, 100, 100, 100, 100, 1] for i in range(100, 0, -1)], float) for m in (15, 60)}
     x = RS.build_signal("AAAUSDT", k4, low[60], 0.0, 1e7, 1, "доджи", CFG, low[15])
     assert [tf for tf, _, _ in x.div] == [15, 60, 240]
+
+
+def test_shadow_must_go_beyond_the_big_candle():
+    doji, hammer = (90.0, 90.6, 89.6, 90.05, 40.0), (90.0, 90.25, 89.55, 90.2, 40.0)  # the big candle's low is 89.5
+    for last, name, mirrored in ((doji, "доджи", "доджи"), (hammer, "молот", "перевёрнутый молот")):
+        for up, side, shape in ((False, 1, name), (True, -1, mirrored)):
+            k = _k4(up=up, last=last)
+            assert RS.candle_shape(k[-1]) == shape
+            assert RS.find_pattern(k, CFG) is None and RS.figures(k, CFG, any_shadow=True) == (side, [shape])
+    res = RS.scan(_Api(_k4(last=doji)), SLOT, CFG)
+    assert not res["signals"] and not res["weak"]
+    deep = _k4(last=doji)                                  # one of several figures is enough
+    deep[-3, 1:] = [100.0, 100.2, 89.5, 90.0, 100.0]; deep[-2, 1:] = [90.0, 90.6, 88.0, 90.1, 40.0]
+    assert RS.find_pattern(deep, CFG) == (1, "2 доджи подряд")
+
+
+def test_bitcoin_divergence_is_the_fourth_confirmation():
+    class Btc(_Api):  # Bitcoin makes two bottoms on 1h candles, the indicators do not go lower
+        def klines(self, s, minutes, end, limit=200):
+            if s == "BTCUSDT" and minutes == 60:
+                t = _two_tops()
+                o, h, l, c = (200 - t[:, i] for i in (1, 3, 2, 4))
+                t[:, 1], t[:, 2], t[:, 3], t[:, 4] = o, h, l, c
+                t[:, 0] = SLOT - RS.H1_MS * np.arange(len(t), 0, -1)
+                return t
+            return super().klines(s, minutes, end, limit)
+    res = RS.scan(Btc(_k4()), SLOT, CFG)
+    x = res["signals"][0]
+    assert x.ok_btc and not x.ok_div and x.confirmations == 3
+    txt = RS.format_messages(res, CFG)[0]
+    assert "✅ дивергенция на биткоине\n• 15 мин" in txt and "❌ дивергенция на монете" in txt and "не против" not in txt and "⭐" not in txt
+    short = RS.scan(Btc(_k4(up=True)), SLOT, CFG)["signals"][0]
+    assert short.side == "SHORT" and not short.ok_btc    # bottoms on Bitcoin say nothing for a short
+
+
+def test_no_bitcoin_candles_is_an_error_not_a_missing_divergence():
+    class NoBtc(_Api):
+        retry_wait = 0.0
+        def klines(self, s, minutes, end, limit=200):
+            if s == "BTCUSDT" and minutes == 15:
+                return np.empty((0, 6))
+            return super().klines(s, minutes, end, limit)
+    try:
+        RS.scan(NoBtc(_k4()), SLOT, CFG)
+    except RuntimeError as exc:
+        assert "BTC" in str(exc)
+    else:
+        raise AssertionError("must fail")
