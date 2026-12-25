@@ -34,13 +34,15 @@ TF_TEXT = {  # minutes: (header, signal line, RSI label)
     W_MIN: ("🗓 <b>РАЗВОРОТЫ НЕДЕЛЯ", "1 НЕДЕЛЯ", "недельный"),
     MONTH_MIN: ("🌙 <b>РАЗВОРОТЫ МЕСЯЦ", "1 МЕСЯЦ", "месячный"),
 }
-DIV_TF_TEXT = {15: "15 мин", 60: "час", 240: "4 часа", D_MIN: "день", W_MIN: "неделя"}
+DIV_TF_TEXT = {15: "15м", 60: "1ч", 240: "4ч", D_MIN: "день", W_MIN: "неделя"}
 SAME_TF_DIV = (60, 240)  # these scans look for divergence on the pattern's own candles too
 EXTRA_DIV = {240: 15}     # one more lower timeframe for these scans
 DIV_NAMES = ("RSI", "MACD", "стох")
 DIV_BACK = 50                      # the older peak at most this many candles before the newer one
 DIV_PULLBACK_ATR = 2.0             # pullback between the two peaks
 ENGULFING = "поглощение"
+TREND_TF = {60: 240, 240: D_MIN, D_MIN: W_MIN, W_MIN: MONTH_MIN}  # an engulfing against the trend of this timeframe is not sent
+TREND_EMA, TREND_MIN_BARS = 20, 5
 ENGULF_EXTREME = 10   # an engulfing counts only at a fresh top / bottom: beyond the N candles before the pair
 SHELF_BARS = 100      # equal highs / lows are searched in the last N candles before the big one
 SHELF_TOL_ATR = 0.25  # two swing points closer than this count as equal
@@ -48,7 +50,8 @@ LEVEL_SIDE = 5        # a single top / bottom is a level when it is the extreme 
 LEVEL_PULLBACK_ATR = 2.0  # and the price moved away from it by this much
 FLUSH_OI_PCT, FLUSH_VOLUME = -3.0, 2.0  # positions were thrown out: open interest fell on a candle with twice the usual volume
 CROWD_LONG, CROWD_SHORT = 0.02, -0.01  # funding in % per 8 hours: the usual one is 0.01
-TIRED, CHECKS = 6, 10                  # signs of exhaustion; all confirmations
+CHECKS = 10    # all confirmations
+MAX_CARDS = 10  # every signal is its own message; Telegram allows about 20 a minute in a group, the rest goes into one list
 BASE_URL = "https://api.bybit.com"
 BINANCE_KLINES = "https://fapi.binance.com/fapi/v1/klines"  # public, no keys: Bybit candles have no buyer / seller split
 BINANCE_INTERVAL = {60: "1h", 240: "4h", D_MIN: "1d", W_MIN: "1w", MONTH_MIN: "1M"}
@@ -147,7 +150,7 @@ class Signal:
 
     @property
     def tired(self) -> int:
-        """Signs that the side that pushed the price is exhausted, out of TIRED."""
+        """Signs that the side that pushed the price is exhausted, out of 6."""
         return sum((self.ok_vol, self.ok_shelf, self.ok_taker, self.ok_oi, self.ok_flush, self.ok_funding))
 
     @property
@@ -260,6 +263,15 @@ def engulfing(k4: np.ndarray, cfg: ScanConfig) -> int:
     older = k4[-2 - ENGULF_EXTREME:-2]
     fresh = k4[-2:, 3].min() <= older[:, 3].min() if side > 0 else k4[-2:, 2].max() >= older[:, 2].max()
     return side if fresh else 0
+
+
+def trend(k: Optional[np.ndarray]) -> int:
+    """1: the price is above a rising average, -1: below a falling one, 0: neither, or too few candles."""
+    if k is None or len(k) < TREND_MIN_BARS:
+        return 0
+    c = k[:, 4]
+    e = pd.Series(c).ewm(span=TREND_EMA, adjust=False).mean().to_numpy()
+    return 1 if c[-1] > e[-1] > e[-2] else -1 if c[-1] < e[-1] < e[-2] else 0
 
 
 def find_pattern(k4: np.ndarray, cfg: ScanConfig) -> Optional[Tuple[int, str]]:
@@ -602,7 +614,10 @@ def scan(api: Any, slot_end_ms: int, cfg: ScanConfig, test: bool = False) -> Dic
                     return "ok", shape, "", replace(x, entry=entry, take_pct=take_pct, stop_pct=side * (1 - x.stop / entry) * 100, confirmed=True)
             if p is None:
                 return "ok", shape, ("shadow" if figures(k4, cfg, any_shadow=True) else "nobig") if shape else "", None
-            shape = shape if p[1] != ENGULFING else ENGULFING
+            if p[1] == ENGULFING:
+                shape = ENGULFING
+                if not test and cfg.tf_min in TREND_TF and trend(lower(s, TREND_TF[cfg.tf_min])) == -p[0]:
+                    return "ok", shape, "trend", None
             k1 = lower(s, cfg.div_tf_min)
             k15 = lower(s, EXTRA_DIV[cfg.tf_min]) if cfg.tf_min in EXTRA_DIV else None
             x = build_signal(s, k4, k1, btc_pct, turn.get(s, 0.0), p[0], p[1], replace(cfg, min_confirmations=0, max_weak=0), k15, btc_frames)
@@ -622,7 +637,7 @@ def scan(api: Any, slot_end_ms: int, cfg: ScanConfig, test: bool = False) -> Dic
         if late:  # right after the close a candle can be a few seconds late
             time.sleep(getattr(api, "retry_wait", 0.0))
             got.update(zip(late, pool.map(one, late)))
-    rejected: Dict[str, List[str]] = {"nobig": [], "shadow": [], "take": [], "noconf": []}
+    rejected: Dict[str, List[str]] = {"nobig": [], "shadow": [], "trend": [], "take": [], "noconf": []}
     checked = failed = 0
     errors: List[str] = []
     for s in syms:
@@ -660,80 +675,82 @@ def _link(symbol: str) -> str:
     return f'<a href="https://www.bybit.com/trade/usdt/{html.escape(symbol)}"><b>{html.escape(symbol.removesuffix("USDT"))}</b></a>'
 
 
-def _div_lines(div: Tuple, mark: Callable[[bool], str]) -> str:
-    """One line per timeframe: which indicators diverge there and how far apart the two peaks are."""
-    out = []
-    for tf, names, gap in div:
-        line = f"\n• {DIV_TF_TEXT[tf]}: " + " ".join(f"{n} {mark(n in names)}" for n in DIV_NAMES)
-        out.append(line + (f" ({len(names)} из {len(DIV_NAMES)}, между точками {gap} св.)" if names else ""))
-    return "".join(out)
+def _div_text(div: Tuple) -> str:
+    return ", ".join(f"{DIV_TF_TEXT[tf]} " + "+".join(names) for tf, names, _ in div if names)
 
 
-def _level_name(x: Signal) -> str:
-    if x.shelf_equal:
-        return "полку, равные донья" if x.side == "LONG" else "полку, равные вершины"
-    return "прошлое дно" if x.side == "LONG" else "прошлую вершину"
+def _side(x: Signal) -> str:
+    return "🟢 ЛОНГ" if x.side == "LONG" else "🔴 ШОРТ"
+
+
+def _checks(x: Signal) -> Tuple[List[str], List[str], List[str]]:
+    """Confirmations in short words: (there, not there, no data)."""
+    long = x.side == "LONG"
+    level = ("равные донья" if long else "равные вершины") if x.shelf_equal else ("прошлое дно" if long else "прошлая вершина")
+    share = 0.0 if x.taker_buy is None else (x.taker_buy if long else 1 - x.taker_buy) * 100
+    yes, no, unknown = [], [], []
+    for ok, known, there, name in (
+        (x.ok_vol, True, "объём, длинный хвост" if x.rejected else f"объём {x.vol_pct:.0f}%", "объём"),
+        (x.ok_shelf, True, f"прокол: {level}", "прокол уровня"),
+        (x.ok_taker, x.taker_buy is not None, f"{'покупок' if long else 'продаж'} {share:.0f}%", "покупки" if long else "продажи"),
+        (x.ok_oi, x.oi_pct is not None, f"интерес {x.oi_pct or 0:+.1f}%", "интерес"),
+        (x.ok_flush, x.oi_big_pct is not None, f"выбило {'лонги' if long else 'шорты'} {x.oi_big_pct or 0:+.1f}%", f"выбило {'лонги' if long else 'шорты'}"),
+        (x.ok_funding, x.funding is not None, f"фандинг {x.funding or 0:+.3f}%", "фандинг"),
+        (x.ok_rsi, True, f"RSI {x.rsi4h:.0f}", f"RSI {x.rsi4h:.0f}"),
+        (x.ok_div, True, f"дивер на монете: {_div_text(x.div)}", "дивер на монете"),
+        (x.ok_btc, True, f"дивер на BTC: {_div_text(x.btc_div)}", "дивер на BTC"),
+        (x.confirmed, True, "свеча подтверждения", "" if x.pattern == ENGULFING else "свеча подтверждения"),
+    ):
+        if ok:
+            yes.append(there)
+        elif name:
+            (no if known else unknown).append(name)
+    return yes, no, unknown
+
+
+def _card(x: Signal, tf: str) -> str:
+    """One signal, one short message."""
+    yes, no, unknown = _checks(x)
+    lines, row = [], ""
+    for item in yes:  # short ones side by side, long ones on their own line
+        if row and len(row) + len(item) > 30:
+            lines.append(row)
+            row = ""
+        row += ("  " if row else "") + "✅ " + item
+    if row:
+        lines.append(row)
+    return (f"{_side(x)} {_link(x.symbol)} · <b>{tf}</b> · сила <b>{x.strength}/{CHECKS}</b>{' ⭐' if x.ok_div else ''}\n"
+            f"{x.pattern}{', второй сигнал' if x.confirmed else ''}\n"
+            f"Вход <code>{_px(x.entry)}</code>\n"
+            f"Тейк <code>{_px(x.take)}</code> +{x.take_pct:.1f}%  Стоп <code>{_px(x.stop)}</code> −{x.stop_pct:.1f}%\n"
+            + "\n".join(lines)
+            + (f"\n❌ {', '.join(no)}" if no else "") + (f"\n➖ нет данных: {', '.join(unknown)}" if unknown else ""))
 
 
 def format_messages(res: Dict[str, Any], cfg: ScanConfig) -> List[str]:
+    """The first message is the summary, then one message per signal, then the weak ones in one short list."""
     t = datetime.fromtimestamp(res["slot"] / 1000, tz=WARSAW).strftime("%d.%m %H:%M")
     test, sh = bool(res.get("test")), res.get("shapes")
-    title_tf, line_tf, tf = TF_TEXT[cfg.tf_min]
+    title_tf, line_tf, _ = TF_TEXT[cfg.tf_min]
     sig: List[Signal] = res["signals"]
-    head = ((f"🧪 <b>ТЕСТ СКАНЕРА | свеча закрылась {t}</b>\n"
-             f"Условия ослаблены: только для проверки, не для входа\n" if test else
+    weak: List[Signal] = res.get("weak") or []
+    head = ((f"🧪 <b>ТЕСТ СКАНЕРА | свеча закрылась {t}</b>\nУсловия ослаблены: только для проверки, не для входа\n" if test else
              f"{title_tf} | свеча закрылась {t}</b>\n")
-            + f"Проверено монет: {res['checked']} (оборот от {cfg.min_turnover_usd / 1e6:g} млн $)" + (f", не загрузилось: {res['failed']}" if res["failed"] else "")
-            + f" | BTC за 4ч: {res['btc_pct']:+.2f}%\n"
-            + (f"На свече {t[-5:]}: доджи {len(sh['доджи'])}, молотов {len(sh['молот'])}, перевёрнутых {len(sh['перевёрнутый молот'])}, поглощений {len(sh.get(ENGULFING, []))}\n" if sh else ""))
+            + f"Монет: {res['checked']}" + (f", не загрузилось: {res['failed']}" if res["failed"] else "") + f" | BTC за 4ч: {res['btc_pct']:+.2f}%\n")
     if test and sh:
         for name, title in (("доджи", "Доджи"), ("молот", "Молот"), ("перевёрнутый молот", "Перевёрнутый молот"), (ENGULFING, "Поглощение")):
             if sh.get(name):
                 head += f"{title}: " + ", ".join(_link(x) for x in sh[name][:12]) + (f" и ещё {len(sh[name]) - 12}" if len(sh[name]) > 12 else "") + "\n"
-    weak: List[Signal] = res.get("weak") or []
     if not sig and not weak:
         return [head + "Сигналов нет."]
-    blocks = [head + (f"Сигналов: <b>{len(sig)}</b>" if sig else "Обычных сигналов нет")
-              + (f", показаны первые {cfg.max_signals}" if len(sig) > cfg.max_signals else "")
-              + (f", слабых: {len(weak)}" + (f" (внизу первые {cfg.max_weak})" if len(weak) > cfg.max_weak else "") if weak else "")]
-    m = lambda ok: "✅" if ok else "❌"
-    shown = sig[: cfg.max_signals]
-    for i, x in enumerate(shown + weak[: cfg.max_weak], 1):
-        if weak and i == len(shown) + 1:
-            blocks.append("🔸 <b>СЛАБЫЕ, только одно подтверждение</b>")
-        warn = ""
-        if x.stop_pct > 8:
-            warn += "\n⚠️ стоп далеко: на плече 10 ликвидация будет раньше"
-        blocks.append(
-            f"{i}. {'⭐ ' if x.ok_div else ''}{'🟢 ЛОНГ' if x.side == 'LONG' else '🔴 ШОРТ'} "
-            f"{_link(x.symbol)} · <b>{line_tf}</b> — {x.pattern}{', второй сигнал' if x.confirmed else ''}\n"
-            f"💪 Сила сигнала: <b>{x.strength} из {CHECKS}</b>\n{'🟩' * x.strength}{'⬜' * (CHECKS - x.strength)}\n"
-            f"Вход <code>{_px(x.entry)}</code>\n"
-            f"Тейк <code>{_px(x.take)}</code> (+{x.take_pct:.1f}%)\n"
-            f"Стоп <code>{_px(x.stop)}</code> (−{x.stop_pct:.1f}%)\n"
-            f"\n<b>{'Продавцы' if x.side == 'LONG' else 'Покупатели'} выдохлись: {x.tired} из {TIRED}</b>\n"
-            f"{m(x.ok_vol)} объём {x.vol_pct:.0f}% от {'прошлой' if x.pattern == ENGULFING else 'большой'} свечи{', длинный хвост: движение не удержали' if x.rejected else ''}\n"
-            f"{m(x.ok_shelf)} уровень: " + (f"тень проколола {_level_name(x)} {_px(x.shelf)} и вернулась" if x.ok_shelf else "прокола нет") + "\n"
-            + (f"{m(x.ok_taker)} по рынку: покупок {x.taker_buy * 100:.0f}%, продаж {100 - x.taker_buy * 100:.0f}%\n" if x.taker_buy is not None else "➖ по рынку: нет данных\n")
-            + (f"{m(x.ok_oi)} открытый интерес {x.oi_pct:+.1f}%\n" if x.oi_pct is not None else "➖ открытый интерес: нет данных\n")
-            + f"{m(x.ok_flush)} выбило {'лонги' if x.side == 'LONG' else 'шорты'} на {'прошлой' if x.pattern == ENGULFING else 'большой'} свече: "
-            + (f"интерес {x.oi_big_pct:+.1f}%, объём в {x.big_volume:.1f} раза от обычного\n" if x.oi_big_pct is not None else "нет данных\n")
-            + (f"{m(x.ok_funding)} фандинг {x.funding:+.3f}% за 8ч\n" if x.funding is not None else "➖ фандинг: нет данных\n")
-            + f"\n<b>Ещё подтверждения: {x.confirmations - x.tired} из {CHECKS - TIRED}</b>\n"
-            f"{m(x.ok_rsi)} RSI {tf}: {x.rsi4h:.0f}\n"
-            f"{m(x.ok_div)} дивергенция на монете{_div_lines(x.div, m)}\n"
-            f"{m(x.ok_btc)} дивергенция на биткоине{_div_lines(x.btc_div, m) if x.ok_btc else ''}\n"
-            + ("✅ свеча подтверждения закрылась" if x.confirmed else
-               "➖ свеча подтверждения: для поглощения не нужна" if x.pattern == ENGULFING else "⏳ свеча подтверждения: ждём следующую") + warn
-        )
-    blocks.append(("⭐ есть свежая дивергенция на монете.\n" if any(x.ok_div for x in shown + weak[: cfg.max_weak]) else "")
-                  + "ℹ️ Это подсказка. Бот по этим сигналам не торгует.")
-    out: List[str] = []
-    for b in blocks:
-        if out and len(out[-1]) + len(b) + 2 <= 3800:
-            out[-1] += "\n\n" + b
-        else:
-            out.append(b)
+    cards, rest = sig[:MAX_CARDS], sig[MAX_CARDS: cfg.max_signals]
+    out = [head + f"Сигналов: <b>{len(sig)}</b>" + (f", слабых: {len(weak)}" if weak else "") + "\nЭто подсказка, бот по ним не торгует."]
+    out += [_card(x, line_tf) for x in cards]
+    short = lambda x: f"{_side(x)} {_link(x.symbol)} <code>{_px(x.entry)}</code>"
+    if rest:
+        out.append("<b>Ещё сигналы</b>\n" + "\n".join(f"{short(x)} · сила {x.strength}/{CHECKS}" for x in rest))
+    if weak and cfg.max_weak:
+        out.append("🔸 <b>Слабые, сила 1</b>\n" + "\n".join(f"{short(x)} · {', '.join(_checks(x)[0])}" for x in weak[: cfg.max_weak]))
     return out
 
 
@@ -775,7 +792,7 @@ def status_report(scanners: List["ReversalScanner"], send_errors: List[str], now
                     lines.append(f"• нет данных {what}: {_names(r[key])}")
             rej = r["rejected"]
             for key, why in (("take", f"цель меньше {c.min_take_pct:g}%"), ("noconf", "нет ни одного подтверждения"),
-                             ("cut", "слабые, не поместились в сообщение"), ("shadow", "тень не вышла за край большой свечи"), ("nobig", "нет большой свечи перед фигурой")):
+                             ("cut", "слабые, не поместились в сообщение"), ("trend", "поглощение против старшего тренда"), ("shadow", "тень не вышла за край большой свечи"), ("nobig", "нет большой свечи перед фигурой")):
                 if rej.get(key):
                     lines.append(f"• {why}: {_names(rej[key])}")
         out.append("\n".join(lines))
@@ -809,7 +826,7 @@ class ReversalScanner:
 
     def _rules(self) -> str:
         c = self.cfg
-        return f"{c.big_body_atr:g}|{c.min_confirmations}|{c.min_take_pct:g}|{c.min_turnover_usd:g}|{c.min_body_pct:g}|{int(c.tail_rejection)}|{c.max_weak}|10 checks"
+        return f"{c.big_body_atr:g}|{c.min_confirmations}|{c.min_take_pct:g}|{c.min_turnover_usd:g}|{c.min_body_pct:g}|{int(c.tail_rejection)}|{c.max_weak}|10 checks, cards, trend"
 
     def _mark_done(self, slot: int) -> None:
         self.journal.set_kv(self.kv_slot, str(slot))
