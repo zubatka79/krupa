@@ -40,6 +40,7 @@ EXTRA_DIV = {240: 15}     # one more lower timeframe for these scans
 DIV_NAMES = ("RSI", "MACD", "стох")
 DIV_BACK = 50                      # the older peak at most this many candles before the newer one
 DIV_PULLBACK_ATR = 2.0             # pullback between the two peaks
+HAMMER_BODY = 0.2     # the body of a hammer is at most this part of the whole candle
 ENGULFING = "поглощение"
 TREND_TF = {60: 240, 240: D_MIN, D_MIN: W_MIN, W_MIN: MONTH_MIN}  # an engulfing against the trend of this timeframe is not sent
 TREND_EMA, TREND_MIN_BARS = 20, 5
@@ -204,6 +205,8 @@ def candle_shape(row: np.ndarray) -> str:
     b, up, lo = abs(c - o), h - max(o, c), min(o, c) - l
     if b <= 0.1 * rng:
         return "доджи"
+    if b > HAMMER_BODY * rng:
+        return ""
     if lo >= 2 * b and up <= 0.15 * rng:
         return "молот"
     if up >= 2 * b and lo <= 0.15 * rng:
@@ -826,7 +829,7 @@ class ReversalScanner:
 
     def _rules(self) -> str:
         c = self.cfg
-        return f"{c.big_body_atr:g}|{c.min_confirmations}|{c.min_take_pct:g}|{c.min_turnover_usd:g}|{c.min_body_pct:g}|{int(c.tail_rejection)}|{c.max_weak}|10 checks, cards, trend"
+        return f"{c.big_body_atr:g}|{c.min_confirmations}|{c.min_take_pct:g}|{c.min_turnover_usd:g}|{c.min_body_pct:g}|{int(c.tail_rejection)}|{c.max_weak}|10 checks, cards, trend, hammer"
 
     def _mark_done(self, slot: int) -> None:
         self.journal.set_kv(self.kv_slot, str(slot))

@@ -453,7 +453,7 @@ def test_four_hour_scan_looks_at_three_timeframes():
 
 
 def test_shadow_must_go_beyond_the_big_candle():
-    doji, hammer = (90.0, 90.6, 89.6, 90.05, 40.0), (90.0, 90.25, 89.55, 90.2, 40.0)  # the big candle's low is 89.5
+    doji, hammer = (90.0, 90.6, 89.6, 90.05, 40.0), (90.0, 90.12, 89.55, 90.1, 40.0)  # the big candle's low is 89.5
     for last, name, mirrored in ((doji, "доджи", "доджи"), (hammer, "молот", "перевёрнутый молот")):
         for up, side, shape in ((False, 1, name), (True, -1, mirrored)):
             k = _k4(up=up, last=last)
@@ -735,3 +735,10 @@ def test_engulfing_against_the_higher_trend_is_not_sent():
     assert RS.scan(down, SLOT, CFG)["signals"]
     Api.asked = 0
     assert RS.scan(Api(_k4(up=True)), SLOT, CFG)["signals"] and Api.asked == 0  # dojis and hammers are not filtered
+
+
+def test_hammer_with_a_big_body_is_not_a_hammer():
+    shape = lambda o, h, l, c: RS.candle_shape(np.array([0, o, h, l, c, 1.0]))
+    assert shape(0.0452, 0.05204, 0.0450, 0.04718) == ""                # AT on 25.12: the body is 28% of the candle
+    assert shape(100, 110, 99.5, 101.9) == "перевёрнутый молот" and shape(100, 100.5, 90, 98.1) == "молот"
+    assert shape(100, 110, 99.5, 102.3) == "" and shape(100, 110, 99.5, 100.5) == "доджи"
