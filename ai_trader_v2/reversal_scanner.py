@@ -36,8 +36,8 @@ TF_TEXT = {  # minutes: (header, signal line, RSI label)
 }
 DIV_TF_TEXT = {15: "15 мин", 60: "час", 240: "4 часа", D_MIN: "день", W_MIN: "неделя"}
 SAME_TF_DIV = (60, 240)  # these scans look for divergence on the pattern's own candles too
+EXTRA_DIV = {240: 15}     # one more lower timeframe for these scans
 DIV_NAMES = ("RSI", "MACD", "стох")
-DIV_FRESH = (8,) + tuple(n for n in range(4, 25) if n != 8)  # the newer peak is the highest of the last N candles: every N from 4 to 24 is tried
 DIV_BACK = 50                      # the older peak at most this many candles before the newer one
 DIV_PULLBACK_ATR = 2.0             # pullback between the two peaks
 BASE_URL = "https://api.bybit.com"
@@ -213,12 +213,14 @@ def _line_clean(y: np.ndarray, i: int, j: int, tolerance: float) -> bool:
     return bool((y[i + 1:j] <= line + tolerance).all())
 
 
-def find_divergence(k: np.ndarray, side: int) -> Tuple[Tuple[str, ...], int]:
+def find_divergence(k: np.ndarray, side: int, since: float) -> Tuple[Tuple[str, ...], int]:
     """Two peaks (short) or two bottoms (long) with a pullback between them; price goes further, the indicator does not,
-    and neither the candles nor the indicator cross the line between the two points. Several candle windows are tried,
-    the pair confirmed by most indicators wins. Returns (indicator names, candles between the peaks)."""
+    and neither the candles nor the indicator cross the line between the two points. Only a fresh divergence counts: the
+    newer point must be on the candles of the pattern itself (opened at `since` or later), the older one is searched
+    for. The pair confirmed by most indicators wins. Returns (indicator names, candles between the points)."""
     n = len(k)
-    if n < 60:
+    recent = int((k[:, 0] >= since).sum())  # candles of the pattern on this timeframe
+    if n < 60 or not recent:
         return (), 0
     # longs are mirrored, so that everything below is about peaks
     top, pull = (-k[:, 3], -k[:, 2]) if side > 0 else (k[:, 2], k[:, 3])
@@ -227,7 +229,7 @@ def find_divergence(k: np.ndarray, side: int) -> Tuple[Tuple[str, ...], int]:
              (("RSI", _rsi(k[:, 4]), 3.0), ("MACD", _macd(k[:, 4]), 0.0), ("стох", _stoch(k), 3.0))]
     best: Tuple[Tuple[str, ...], int] = ((), 0)
     tried = set()
-    for fresh in DIV_FRESH:
+    for fresh in range(recent, 0, -1):
         a = n - fresh + int(np.argmax(top[-fresh:]))
         if a in tried:
             continue
@@ -253,7 +255,7 @@ def find_divergence(k: np.ndarray, side: int) -> Tuple[Tuple[str, ...], int]:
 
 
 def build_signal(symbol: str, k4: np.ndarray, k1: Optional[np.ndarray], btc_pct: float, turnover: float,
-                 side: int, pattern: str, cfg: ScanConfig) -> Optional[Signal]:
+                 side: int, pattern: str, cfg: ScanConfig, extra: Optional[np.ndarray] = None) -> Optional[Signal]:
     p = figures(k4, cfg)
     n = len(p[1]) if p else 1
     big, last = k4[-n - 1], k4[-1]
@@ -267,7 +269,9 @@ def build_signal(symbol: str, k4: np.ndarray, k1: Optional[np.ndarray], btc_pct:
     tail = (min(o, c) - l) if side > 0 else (h - max(o, c))
     rejected = bool(cfg.tail_rejection and last[5] >= big[5] and tail >= 0.5 * (h - l))
     frames = [(cfg.div_tf_min, k1)] + ([(cfg.tf_min, k4)] if cfg.tf_min in SAME_TF_DIV else [])
-    div = tuple((tf,) + find_divergence(k, side) for tf, k in frames if k is not None)
+    if cfg.tf_min in EXTRA_DIV:
+        frames = [(EXTRA_DIV[cfg.tf_min], extra)] + frames
+    div = tuple((tf,) + find_divergence(k, side, big[0]) for tf, k in frames if k is not None)
     s = Signal(
         symbol=symbol, side="LONG" if side > 0 else "SHORT", pattern=pattern, entry=entry, take=take, stop=stop,
         take_pct=take_pct, stop_pct=stop_pct, vol_pct=float(last[5] / big[5] * 100) if big[5] > 0 else 999.0,
@@ -381,13 +385,18 @@ def scan(api: Any, slot_end_ms: int, cfg: ScanConfig, test: bool = False) -> Dic
             p = find_pattern(k4, cfg)
             if p is None:
                 return "ok", shape, "nobig" if shape else "", None
-            k1: Optional[np.ndarray] = api.klines(s, cfg.div_tf_min, slot_end_ms)
-            if k1 is not None and (not len(k1) or close_time(k1[-1, 0], cfg.div_tf_min) != last_close(slot_end_ms, cfg.div_tf_min)):
-                k1 = None
-            x = build_signal(s, k4, k1, btc_pct, turn.get(s, 0.0), p[0], p[1], cfg)
+            def lower(minutes: int) -> Optional[np.ndarray]:
+                k = api.klines(s, minutes, slot_end_ms)
+                if k is None or not len(k) or close_time(k[-1, 0], minutes) != last_close(slot_end_ms, minutes):
+                    return None
+                return k
+
+            k1 = lower(cfg.div_tf_min)
+            k15 = lower(EXTRA_DIV[cfg.tf_min]) if cfg.tf_min in EXTRA_DIV else None
+            x = build_signal(s, k4, k1, btc_pct, turn.get(s, 0.0), p[0], p[1], cfg, k15)
             if x is not None:
                 return "ok", shape, "", x
-            raw = build_signal(s, k4, k1, btc_pct, 0.0, p[0], p[1], replace(cfg, min_take_pct=-1e9, min_confirmations=0, max_weak=0))
+            raw = build_signal(s, k4, k1, btc_pct, 0.0, p[0], p[1], replace(cfg, min_take_pct=-1e9, min_confirmations=0, max_weak=0), k15)
             small = raw is not None and raw.take_pct < cfg.min_take_pct
             return "ok", shape, "take" if small else "noconf", None
         except Exception as exc:
@@ -487,7 +496,7 @@ def format_messages(res: Dict[str, Any], cfg: ScanConfig) -> List[str]:
             f"{m(x.ok_btc)} биткоин не против\n"
             f"{m(x.ok_div)} дивергенция{_div_lines(x, m)}{warn}"
         )
-    blocks.append(("⭐ есть дивергенция.\n" if any(x.ok_div for x in shown + weak[: cfg.max_weak]) else "")
+    blocks.append(("⭐ есть свежая дивергенция.\n" if any(x.ok_div for x in shown + weak[: cfg.max_weak]) else "")
                   + "ℹ️ Это подсказка. Бот по этим сигналам не торгует.")
     out: List[str] = []
     for b in blocks:

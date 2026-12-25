@@ -409,15 +409,38 @@ def _two_tops(bulge=False):
     return k
 
 
+def _since(k, back=4):
+    return k[-back, 0]  # the pattern started `back` candles ago
+
+
 def test_divergence_two_tops_and_mirrored_bottoms():
-    names, gap = RS.find_divergence(_two_tops(), -1)
+    k = _two_tops()
+    names, gap = RS.find_divergence(k, -1, _since(k))
     assert "RSI" in names and gap >= 4
     low = _two_tops()
     o, h, l, c = (200 - low[:, i] for i in (1, 3, 2, 4))
     low[:, 1], low[:, 2], low[:, 3], low[:, 4] = o, h, l, c
-    assert "RSI" in RS.find_divergence(low, 1)[0]
-    assert not RS.find_divergence(_two_tops()[-40:], -1)[0]  # too little history
+    assert "RSI" in RS.find_divergence(low, 1, _since(low))[0]
+    assert not RS.find_divergence(k[-40:], -1, _since(k))[0]  # too little history
 
 
 def test_divergence_line_must_not_be_crossed():
-    assert RS.find_divergence(_two_tops(bulge=True), -1)[1] != RS.find_divergence(_two_tops(), -1)[1]
+    k, bulge = _two_tops(), _two_tops(bulge=True)
+    assert RS.find_divergence(bulge, -1, _since(bulge))[1] != RS.find_divergence(k, -1, _since(k))[1]
+
+
+def test_divergence_that_already_played_out_is_not_counted():
+    k = _two_tops()
+    tail = np.tile(k[-1], (12, 1))  # the price fell from the second top, then the pattern came later
+    tail[:, 0] = k[-1, 0] + RS.H1_MS * np.arange(1, 13)
+    tail[:, 1] = tail[:, 4] = np.linspace(97, 88, 12)
+    tail[:, 2], tail[:, 3] = tail[:, 4] + 0.2, tail[:, 4] - 0.2
+    old = np.vstack([k, tail])
+    assert not RS.find_divergence(old, -1, _since(old))[0]
+
+
+def test_four_hour_scan_looks_at_three_timeframes():
+    k4 = _k4()
+    low = {m: np.array([[SLOT - m * 60_000 * i, 100, 100, 100, 100, 1] for i in range(100, 0, -1)], float) for m in (15, 60)}
+    x = RS.build_signal("AAAUSDT", k4, low[60], 0.0, 1e7, 1, "доджи", CFG, low[15])
+    assert [tf for tf, _, _ in x.div] == [15, 60, 240]
