@@ -461,8 +461,10 @@ def test_shadow_must_go_beyond_the_big_candle():
             assert RS.find_pattern(k, CFG) is None and RS.figures(k, CFG, any_shadow=True) == (side, [shape])
     res = RS.scan(_Api(_k4(last=doji)), SLOT, CFG)
     assert not res["signals"] and not res["weak"]
-    deep = _k4(last=doji)                                  # one of several figures is enough
+    deep = _k4(last=doji)                                  # an earlier figure reaching beyond is not enough
     deep[-3, 1:] = [100.0, 100.2, 89.5, 90.0, 100.0]; deep[-2, 1:] = [90.0, 90.6, 88.0, 90.1, 40.0]
+    assert RS.find_pattern(deep, CFG) is None
+    deep[-2, 1:], deep[-1, 1:] = doji, (90.0, 90.6, 88.0, 90.1, 40.0)   # the last one reaches beyond
     assert RS.find_pattern(deep, CFG) == (1, "2 доджи подряд")
 
 
@@ -742,3 +744,16 @@ def test_hammer_with_a_big_body_is_not_a_hammer():
     assert shape(0.0452, 0.05204, 0.0450, 0.04718) == ""                # AT on 25.12: the body is 28% of the candle
     assert shape(100, 110, 99.5, 101.9) == "перевёрнутый молот" and shape(100, 100.5, 90, 98.1) == "молот"
     assert shape(100, 110, 99.5, 102.3) == "" and shape(100, 110, 99.5, 100.5) == "доджи"
+
+
+def test_the_last_doji_must_reach_beyond_the_big_candle():
+    """A series: the hammer pokes above the big candle but the closed doji fell below it: no short (SKYAI1 case)."""
+    for side in (-1, 1):
+        k = _k4(up=side < 0)
+        assert RS.figures(k, CFG) is not None
+        big, last = k[-2], k[-1].copy()
+        doji = k[-1].copy()
+        doji[0] = last[0] + CFG.tf_min * 60_000
+        mid = (big[2] + big[3]) / 2
+        doji[1:5] = [mid, mid + 0.3, mid - 0.3, mid]
+        assert RS.figures(np.vstack([k, doji]), CFG) is None

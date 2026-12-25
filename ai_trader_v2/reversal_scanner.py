@@ -216,7 +216,7 @@ def candle_shape(row: np.ndarray) -> str:
 
 def figures(k4: np.ndarray, cfg: ScanConfig, any_shadow: bool = False) -> Optional[Tuple[int, List[str]]]:
     """A big candle followed by 1..max_figures dojis / hammers in a row, the last one just closed.
-    The shadow of at least one of them must go beyond the big candle: above its high for a short, below its low for a long
+    The shadow of the last one must go beyond the big candle: above its high for a short, below its low for a long
     (any_shadow=True skips this check). Returns (side, shapes oldest first) or None."""
     if len(k4) < cfg.min_bars:
         return None
@@ -233,7 +233,7 @@ def figures(k4: np.ndarray, cfg: ScanConfig, any_shadow: bool = False) -> Option
         hammer = "молот" if side > 0 else "перевёрнутый молот"
         if (body != 0 and abs(body) >= cfg.big_body_atr * atr[-n - 1] and abs(body) / big[1] * 100 >= cfg.min_body_pct
                 and all(x in ("доджи", hammer) for x in shapes)):
-            beyond = k4[-n:, 3].min() < big[3] if side > 0 else k4[-n:, 2].max() > big[2]
+            beyond = k4[-1, 3] < big[3] if side > 0 else k4[-1, 2] > big[2]
             return (side, shapes) if beyond or any_shadow else None
         if not candle_shape(big):  # only dojis / hammers may stand between the big candle and the last one
             return None
@@ -829,7 +829,7 @@ class ReversalScanner:
 
     def _rules(self) -> str:
         c = self.cfg
-        return f"{c.big_body_atr:g}|{c.min_confirmations}|{c.min_take_pct:g}|{c.min_turnover_usd:g}|{c.min_body_pct:g}|{int(c.tail_rejection)}|{c.max_weak}|10 checks, cards, trend, hammer"
+        return f"{c.big_body_atr:g}|{c.min_confirmations}|{c.min_take_pct:g}|{c.min_turnover_usd:g}|{c.min_body_pct:g}|{int(c.tail_rejection)}|{c.max_weak}|10 checks, cards, trend, hammer, last shadow"
 
     def _mark_done(self, slot: int) -> None:
         self.journal.set_kv(self.kv_slot, str(slot))
