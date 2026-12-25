@@ -225,7 +225,7 @@ def test_hourly_scan_is_separate_and_reports_empty():
         h1 = RS.ReversalScanner(CFG1, j, sent.append, api=_Api1(_k4()))
         t = SLOT + H1
         assert not h1.tick(t + 2_000) and h1.tick(t + 130_000); _wait(h1)
-        assert "РАЗВОРОТЫ 1 ЧАС" in sent[0] and "· <b>1 ЧАС</b>" in sent[0] and "RSI 1ч" in sent[0] and "дивергенция на 15 минутах" in sent[0] and _Api1.asked == 4  # turnover from 1M: the 4.9M coin is scanned too
+        assert "РАЗВОРОТЫ 1 ЧАС" in sent[0] and "· <b>1 ЧАС</b>" in sent[0] and "RSI 1ч" in sent[0] and "• 15 мин: RSI" in sent[0] and "• час: RSI" in sent[0] and _Api1.asked == 4  # turnover from 1M: the 4.9M coin is scanned too
         assert not h1.tick(t + 200_000) and h1.due_slot(t + H1 + 130_000) == t + H1 and h1.due_slot(t + 2 * H1 + 40 * 60_000) is None
         flat = _k4(); flat[-2, 1:] = [100.0, 100.5, 99.5, 100.0, 50.0]
         n = len(sent); h1.api = _Api1(flat)
@@ -395,3 +395,29 @@ def test_report_shows_delay_and_why_not_sent():
 def test_fast_after_close():
     for name in ("", "_1h", "_1d", "_1w", "_1mo"):
         assert RS.ScanConfig.from_cfg(_load_cfg()["reversal_scanner" + name]).delay_sec <= 10
+
+
+def _two_tops(bulge=False):
+    """A rise to 100, a pullback to 90, then a slower second rise to 102: price higher, momentum lower."""
+    c = np.r_[80.0 + np.tile([0.3, -0.3], 25), np.linspace(80, 100, 8), np.linspace(98, 90, 6), np.linspace(91, 102, 14), [100.0, 99.0]]
+    if bulge:
+        c[68] = 109.0  # a candle sticking out above the line between the two tops
+    k = np.zeros((len(c), 6))
+    k[:, 0] = RS.H1_MS * np.arange(len(c))
+    k[:, 1] = k[:, 4] = c
+    k[:, 2], k[:, 3] = c + 0.2, c - 0.2
+    return k
+
+
+def test_divergence_two_tops_and_mirrored_bottoms():
+    names, gap = RS.find_divergence(_two_tops(), -1)
+    assert "RSI" in names and gap >= 4
+    low = _two_tops()
+    o, h, l, c = (200 - low[:, i] for i in (1, 3, 2, 4))
+    low[:, 1], low[:, 2], low[:, 3], low[:, 4] = o, h, l, c
+    assert "RSI" in RS.find_divergence(low, 1)[0]
+    assert not RS.find_divergence(_two_tops()[-40:], -1)[0]  # too little history
+
+
+def test_divergence_line_must_not_be_crossed():
+    assert RS.find_divergence(_two_tops(bulge=True), -1)[1] != RS.find_divergence(_two_tops(), -1)[1]

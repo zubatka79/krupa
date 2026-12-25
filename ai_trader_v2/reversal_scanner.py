@@ -34,8 +34,12 @@ TF_TEXT = {  # minutes: (header, signal line, RSI label)
     W_MIN: ("🗓 <b>РАЗВОРОТЫ НЕДЕЛЯ", "1 НЕДЕЛЯ", "недельный"),
     MONTH_MIN: ("🌙 <b>РАЗВОРОТЫ МЕСЯЦ", "1 МЕСЯЦ", "месячный"),
 }
-DIV_TEXT = {15: "дивергенция на 15 минутах", 60: "дивергенция на часе", 240: "дивергенция на 4 часах",
-            D_MIN: "дивергенция на дневном", W_MIN: "дивергенция на недельном"}
+DIV_TF_TEXT = {15: "15 мин", 60: "час", 240: "4 часа", D_MIN: "день", W_MIN: "неделя"}
+SAME_TF_DIV = (60, 240)  # these scans look for divergence on the pattern's own candles too
+DIV_NAMES = ("RSI", "MACD", "стох")
+DIV_FRESH = (8,) + tuple(n for n in range(4, 25) if n != 8)  # the newer peak is the highest of the last N candles: every N from 4 to 24 is tried
+DIV_BACK = 50                      # the older peak at most this many candles before the newer one
+DIV_PULLBACK_ATR = 2.0             # pullback between the two peaks
 BASE_URL = "https://api.bybit.com"
 KV_ON = "rev_scan_on"
 KV_SLOT = "rev_scan_slot"
@@ -98,6 +102,7 @@ class Signal:
     ok_div: bool
     turnover: float = 0.0
     rejected: bool = False  # volume confirmation given by a long tail on heavy volume
+    div: Tuple = ()  # ((candle minutes, names of the indicators that diverge, candles between the peaks), ...)
 
     @property
     def confirmations(self) -> int:
@@ -191,19 +196,60 @@ def find_pattern(k4: np.ndarray, cfg: ScanConfig) -> Optional[Tuple[int, str]]:
     return None if p is None else (p[0], pattern_name(p[1]))
 
 
-def has_divergence(k1: np.ndarray, side: int) -> bool:
-    """RSI divergence on the lower timeframe: extreme of the last 8 candles against the extreme of the 30 candles before them."""
-    if len(k1) < 60:
-        return False
-    r = _rsi(k1[:, 4])
-    n = len(k1)
-    if side > 0:
-        x = k1[:, 3]
-        a, p = n - 8 + int(np.argmin(x[-8:])), n - 38 + int(np.argmin(x[-38:-8]))
-        return bool(x[a] < x[p] and r[a] >= r[p] + 3)
-    x = k1[:, 2]
-    a, p = n - 8 + int(np.argmax(x[-8:])), n - 38 + int(np.argmax(x[-38:-8]))
-    return bool(x[a] > x[p] and r[a] <= r[p] - 3)
+def _macd(c: np.ndarray) -> np.ndarray:
+    x = pd.Series(c)
+    return (x.ewm(span=12, adjust=False).mean() - x.ewm(span=26, adjust=False).mean()).to_numpy()
+
+
+def _stoch(k: np.ndarray) -> np.ndarray:
+    hh = pd.Series(k[:, 2]).rolling(14, min_periods=1).max()
+    ll = pd.Series(k[:, 3]).rolling(14, min_periods=1).min()
+    return (100 * (pd.Series(k[:, 4]) - ll) / (hh - ll + 1e-12)).rolling(3, min_periods=1).mean().to_numpy()
+
+
+def _line_clean(y: np.ndarray, i: int, j: int, tolerance: float) -> bool:
+    """Nothing between i and j sticks out above the straight line from y[i] to y[j]."""
+    line = y[i] + (y[j] - y[i]) * (np.arange(i + 1, j) - i) / (j - i)
+    return bool((y[i + 1:j] <= line + tolerance).all())
+
+
+def find_divergence(k: np.ndarray, side: int) -> Tuple[Tuple[str, ...], int]:
+    """Two peaks (short) or two bottoms (long) with a pullback between them; price goes further, the indicator does not,
+    and neither the candles nor the indicator cross the line between the two points. Several candle windows are tried,
+    the pair confirmed by most indicators wins. Returns (indicator names, candles between the peaks)."""
+    n = len(k)
+    if n < 60:
+        return (), 0
+    # longs are mirrored, so that everything below is about peaks
+    top, pull = (-k[:, 3], -k[:, 2]) if side > 0 else (k[:, 2], k[:, 3])
+    atr = _atr(k)
+    lines = [(name, v * -side, least) for name, v, least in
+             (("RSI", _rsi(k[:, 4]), 3.0), ("MACD", _macd(k[:, 4]), 0.0), ("стох", _stoch(k), 3.0))]
+    best: Tuple[Tuple[str, ...], int] = ((), 0)
+    tried = set()
+    for fresh in DIV_FRESH:
+        a = n - fresh + int(np.argmax(top[-fresh:]))
+        if a in tried:
+            continue
+        tried.add(a)
+        for p in range(a - 4, max(3, a - DIV_BACK) - 1, -1):
+            if top[p] < top[max(0, p - 3):p + 4].max() or top[a] <= top[p]:
+                continue
+            if top[p] - pull[p + 1:a].min() < DIV_PULLBACK_ATR * atr[a] or not _line_clean(top, p, a, 0.1 * atr[a]):
+                continue
+            names = []
+            for name, y, least in lines:  # the indicator's own peaks next to the price peaks
+                i0 = max(0, p - 2)
+                i = i0 + int(np.argmax(y[i0:p + 3]))
+                j = a - 2 + int(np.argmax(y[a - 2:min(n, a + 3)]))
+                drop = y[i] - y[j]
+                if (drop > 0 if least == 0 else drop >= least) and _line_clean(y, i, j, 0.02 * np.ptp(y[i:j + 1])):
+                    names.append(name)
+            if len(names) > len(best[0]):
+                best = (tuple(names), a - p)
+                if len(names) == len(DIV_NAMES):
+                    return best
+    return best
 
 
 def build_signal(symbol: str, k4: np.ndarray, k1: Optional[np.ndarray], btc_pct: float, turnover: float,
@@ -220,13 +266,15 @@ def build_signal(symbol: str, k4: np.ndarray, k1: Optional[np.ndarray], btc_pct:
     o, h, l, c = last[1:5]
     tail = (min(o, c) - l) if side > 0 else (h - max(o, c))
     rejected = bool(cfg.tail_rejection and last[5] >= big[5] and tail >= 0.5 * (h - l))
+    frames = [(cfg.div_tf_min, k1)] + ([(cfg.tf_min, k4)] if cfg.tf_min in SAME_TF_DIV else [])
+    div = tuple((tf,) + find_divergence(k, side) for tf, k in frames if k is not None)
     s = Signal(
         symbol=symbol, side="LONG" if side > 0 else "SHORT", pattern=pattern, entry=entry, take=take, stop=stop,
         take_pct=take_pct, stop_pct=stop_pct, vol_pct=float(last[5] / big[5] * 100) if big[5] > 0 else 999.0,
         rsi4h=float(r.min() if side > 0 else r.max()), btc_pct=btc_pct,
         ok_vol=bool(last[5] < big[5]) or rejected, ok_rsi=bool(r.min() < 30 if side > 0 else r.max() > 70),
         ok_btc=bool(btc_pct >= -0.5 if side > 0 else btc_pct <= 0.5),
-        ok_div=bool(k1 is not None and has_divergence(k1, side)), turnover=turnover, rejected=rejected,
+        ok_div=any(names for _, names, _ in div), turnover=turnover, rejected=rejected, div=div,
     )
     return s if s.confirmations >= cfg.min_confirmations - (1 if cfg.max_weak else 0) else None
 
@@ -373,7 +421,7 @@ def scan(api: Any, slot_end_ms: int, cfg: ScanConfig, test: bool = False) -> Dic
             sig.append(x)
     if failed > len(syms) / 2:
         raise RuntimeError(f"не загрузилось {failed} пар из {len(syms)}")
-    sig.sort(key=lambda x: (not x.ok_div, -x.confirmations, -x.turnover))  # 1h divergence first: best hit rate in history
+    sig.sort(key=lambda x: (not x.ok_div, -x.confirmations, -x.turnover))  # signals with a divergence first
     weak = sorted((x for x in sig if x.confirmations < cfg.min_confirmations), key=lambda x: -x.turnover)
     sig = [x for x in sig if x.confirmations >= cfg.min_confirmations]
     return {"slot": slot_end_ms, "checked": checked, "failed": failed, "signals": sig, "weak": weak, "btc_pct": btc_pct,
@@ -389,11 +437,19 @@ def _link(symbol: str) -> str:
     return f'<a href="https://www.bybit.com/trade/usdt/{html.escape(symbol)}"><b>{html.escape(symbol.removesuffix("USDT"))}</b></a>'
 
 
+def _div_lines(x: "Signal", mark: Callable[[bool], str]) -> str:
+    """One line per timeframe: which indicators diverge there and how far apart the two peaks are."""
+    out = []
+    for tf, names, gap in x.div:
+        line = f"\n• {DIV_TF_TEXT[tf]}: " + " ".join(f"{n} {mark(n in names)}" for n in DIV_NAMES)
+        out.append(line + (f" ({len(names)} из {len(DIV_NAMES)}, между вершинами {gap} св.)" if names else ""))
+    return "".join(out)
+
+
 def format_messages(res: Dict[str, Any], cfg: ScanConfig) -> List[str]:
     t = datetime.fromtimestamp(res["slot"] / 1000, tz=WARSAW).strftime("%d.%m %H:%M")
     test, sh = bool(res.get("test")), res.get("shapes")
     title_tf, line_tf, tf = TF_TEXT[cfg.tf_min]
-    div_txt = DIV_TEXT[cfg.div_tf_min]
     sig: List[Signal] = res["signals"]
     head = ((f"🧪 <b>ТЕСТ СКАНЕРА | свеча закрылась {t}</b>\n"
              f"Условия ослаблены: только для проверки, не для входа\n" if test else
@@ -429,9 +485,9 @@ def format_messages(res: Dict[str, Any], cfg: ScanConfig) -> List[str]:
             f"{m(x.ok_vol)} объём {x.vol_pct:.0f}% от большой свечи{', длинный хвост: движение не удержали' if x.rejected else ''}\n"
             f"{m(x.ok_rsi)} RSI {tf}: {x.rsi4h:.0f}\n"
             f"{m(x.ok_btc)} биткоин не против\n"
-            f"{m(x.ok_div)} {div_txt}{warn}"
+            f"{m(x.ok_div)} дивергенция{_div_lines(x, m)}{warn}"
         )
-    blocks.append((f"⭐ есть {div_txt}, такие сильнее.\n" if any(x.ok_div for x in shown + weak[: cfg.max_weak]) else "")
+    blocks.append(("⭐ есть дивергенция.\n" if any(x.ok_div for x in shown + weak[: cfg.max_weak]) else "")
                   + "ℹ️ Это подсказка. Бот по этим сигналам не торгует.")
     out: List[str] = []
     for b in blocks:
