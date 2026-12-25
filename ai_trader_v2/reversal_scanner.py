@@ -442,7 +442,7 @@ def _div_lines(x: "Signal", mark: Callable[[bool], str]) -> str:
     out = []
     for tf, names, gap in x.div:
         line = f"\n• {DIV_TF_TEXT[tf]}: " + " ".join(f"{n} {mark(n in names)}" for n in DIV_NAMES)
-        out.append(line + (f" ({len(names)} из {len(DIV_NAMES)}, между вершинами {gap} св.)" if names else ""))
+        out.append(line + (f" ({len(names)} из {len(DIV_NAMES)}, между точками {gap} св.)" if names else ""))
     return "".join(out)
 
 
