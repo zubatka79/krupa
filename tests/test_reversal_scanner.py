@@ -468,7 +468,8 @@ def test_shadow_must_go_beyond_the_big_candle():
     assert RS.find_pattern(deep, CFG) == (1, "2 доджи подряд")
 
 
-def test_bitcoin_divergence_is_the_fourth_confirmation():
+def test_bitcoin_divergence_is_the_fourth_confirmation(monkeypatch):
+    monkeypatch.setattr(RS, "BTC_DIV_CANDLES", {})   # about the count, not the window: the marker's bottom is 3 candles old
     class Btc(_Api):  # Bitcoin makes two bottoms on 1h candles, the indicators do not go lower
         def klines(self, s, minutes, end, limit=200):
             if s == "BTCUSDT" and minutes == 60:
@@ -759,17 +760,17 @@ def test_the_last_doji_must_reach_beyond_the_big_candle():
         assert RS.figures(np.vstack([k, doji]), CFG) is None
 
 
-def test_bitcoin_divergence_has_the_same_window_for_every_coin(monkeypatch):
-    """A one-figure and a three-figure pattern ask Bitcoin from the same candle: the third from the end."""
+def test_bitcoin_divergence_window_depends_only_on_the_bitcoin_chart(monkeypatch):
+    """The newer peak within the last 3 (15m), 2 (1h), 2 (4h) closed candles closed candles. The coin's pattern does not matter."""
     seen = []
     real = RS.find_divergence
     monkeypatch.setattr(RS, "find_divergence", lambda k, side, since: (seen.append((len(k), since)), real(k, side, since))[1])
     marker = _two_tops()
-    short_k = _k4()
     long_k = _k4()
     long_k[-3, 1:] = [100.0, 100.2, 89.5, 90.0, 100.0]
     long_k[-2, 1:] = [90.0, 90.6, 89.6, 90.05, 40.0]
-    for k in (short_k, long_k):
-        RS.build_signal("A", k, None, 0.0, 1.0, 1, "доджи", CFG, btc=[(60, marker)])
-    assert [since for n, since in seen if n == len(marker)] == [short_k[-3, 0], long_k[-3, 0]]
-    assert short_k[-3, 0] == long_k[-3, 0]
+    for k in (_k4(), long_k):
+        for tf, n in ((15, 3), (60, 2), (240, 2)):
+            seen.clear()
+            RS.build_signal("A", k, None, 0.0, 1.0, 1, "доджи", CFG, btc=[(tf, marker)])
+            assert [since for size, since in seen if size == len(marker)] == [marker[-n, 0]]
