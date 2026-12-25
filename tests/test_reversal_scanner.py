@@ -67,14 +67,16 @@ def test_scan_levels_and_message():
     assert x.side == "LONG" and x.take == 95.0 and abs(x.stop - 88.0 * 0.999) < 1e-9
     assert (x.ok_vol, x.ok_rsi, x.ok_btc, x.ok_div) == (True, True, False, False) and x.confirmations == 2
     txt = "\n".join(RS.format_messages(res, CFG))
-    assert "ЛОНГ" in txt and "Сила сигнала: <b>2 из 10</b>" in txt and txt.count("нет данных") == 8 and "оборот от 5 млн $" in txt and "SMALL" not in txt and "не торгует" in txt
+    assert "ЛОНГ" in txt and "сила <b>2/10</b>" in txt and txt.count("нет данных") == 2 and "SMALL" not in txt and "не торгует" in txt
     assert not RS.scan(_Api(_k4()), SLOT, RS.ScanConfig(enabled=True, min_confirmations=4))["signals"]
 
 
 def test_long_list_is_split_and_empty_is_short():
     s = RS.scan(_Api(_k4()), SLOT, CFG)["signals"][0]
     parts = RS.format_messages({"slot": SLOT, "checked": 400, "failed": 0, "btc_pct": 0.0, "signals": [s] * 50}, CFG)
-    assert len(parts) > 1 and all(len(p) <= 3800 for p in parts) and "первые 20" in parts[0]
+    assert len(parts) == 1 + 10 + 1 and all(len(p) <= 3800 for p in parts)      # summary, ten cards, the other ten in one list
+    assert "Сигналов: <b>50</b>" in parts[0] and "ЛОНГ" not in parts[0] and all(p.count("ЛОНГ") == 1 and len(p) < 500 for p in parts[1:11])
+    assert parts[11].count("ЛОНГ") == 10 and "Ещё сигналы" in parts[11] and "ликвидац" not in "".join(parts)
     assert "Сигналов нет" in RS.format_messages({"slot": SLOT, "checked": 400, "failed": 0, "btc_pct": 0.0, "signals": []}, CFG)[0]
 
 
@@ -154,8 +156,8 @@ def test_test_run_shows_only_the_last_candle_and_names():
     k[-3, 1:] = [90.0, 90.6, 88.0, 90.1, 40.0]
     res = RS.scan(_Api(k), SLOT, RS.ScanConfig(enabled=True, big_body_atr=0.5, min_confirmations=1), test=True)
     assert len(res["signals"]) == 3 and {x.entry for x in res["signals"]} == {90.1}
-    txt = RS.format_messages(res, CFG)[0]
-    assert "ТЕСТ СКАНЕРА | свеча закрылась" in txt and "не для входа" in txt and "доджи 3" in txt and txt.count("https://www.bybit.com/trade/usdt/AAAUSDT") == 2 and "Доджи: <a href" in txt
+    txt = "\n".join(RS.format_messages(res, CFG))
+    assert "ТЕСТ СКАНЕРА | свеча закрылась" in txt and "не для входа" in txt and txt.count("https://www.bybit.com/trade/usdt/AAAUSDT") == 2 and "Доджи: <a href" in txt
     assert "Доджи: <a" not in RS.format_messages(RS.scan(_Api(k), SLOT, CFG), CFG)[0]
     with tempfile.TemporaryDirectory() as d:
         j = VikaJournal(Path(d) / "j.db"); sent = []
@@ -197,8 +199,8 @@ def test_star_goes_first():
             return k
     res = RS.scan(Div(_k4()), SLOT, CFG)
     assert res["signals"][0].symbol == "BBBUSDT" and res["signals"][0].ok_div and res["signals"][0].confirmations == 3
-    txt = RS.format_messages(res, CFG)[0]
-    assert "1. ⭐ 🟢 ЛОНГ" in txt and txt.count("⭐") == 2 and "2. 🟢 ЛОНГ" in txt
+    cards = RS.format_messages(res, CFG)[1:]
+    assert "BBB" in cards[0] and "⭐" in cards[0] and "дивер на монете: 1ч RSI+MACD" in cards[0] and not any("⭐" in c for c in cards[1:])
 
 
 H1 = RS.H1_MS
@@ -228,7 +230,7 @@ def test_hourly_scan_is_separate_and_reports_empty():
         h1 = RS.ReversalScanner(CFG1, j, sent.append, api=_Api1(_k4()))
         t = SLOT + H1
         assert not h1.tick(t + 2_000) and h1.tick(t + 130_000); _wait(h1)
-        assert "РАЗВОРОТЫ 1 ЧАС" in sent[0] and "· <b>1 ЧАС</b>" in sent[0] and "RSI 1ч" in sent[0] and "• 15 мин: RSI" in sent[0] and "• час: RSI" in sent[0] and _Api1.asked == 4  # turnover from 1M: the 4.9M coin is scanned too
+        assert "РАЗВОРОТЫ 1 ЧАС" in sent[0] and "· <b>1 ЧАС</b>" in sent[1] and "RSI" in sent[1] and _Api1.asked == 4  # turnover from 1M: the 4.9M coin is scanned too
         assert not h1.tick(t + 200_000) and h1.due_slot(t + H1 + 130_000) == t + H1 and h1.due_slot(t + 2 * H1 + 40 * 60_000) is None
         flat = _k4(); flat[-2, 1:] = [100.0, 100.5, 99.5, 100.0, 50.0]
         n = len(sent); h1.api = _Api1(flat)
@@ -267,7 +269,7 @@ def test_long_tail_on_heavy_volume_counts_like_bsb():
     assert RS.find_pattern(k, c) == (-1, "доджи")
     x = RS.build_signal("BSBUSDT", k, None, 0.87, 3e6, -1, "доджи", c)
     assert x is not None and x.side == "SHORT" and x.rejected and (x.ok_vol, x.ok_rsi, x.ok_btc) == (True, True, False)
-    assert "движение не удержали" in RS.format_messages({"slot": SLOT, "checked": 1, "failed": 0, "btc_pct": 0.87, "signals": [x]}, c)[0]
+    assert "✅ объём, длинный хвост" in RS.format_messages({"slot": SLOT, "checked": 1, "failed": 0, "btc_pct": 0.87, "signals": [x]}, c)[1]
     k[99, 2], k[99, 3] = e * 1.02, e * 0.96                       # no long upper tail: heavy volume is a minus again
     y = RS.build_signal("BSBUSDT", k, None, 0.87, 3e6, -1, "доджи", c)
     assert y.confirmations == 1 and not y.ok_vol and not y.rejected
@@ -282,9 +284,9 @@ def test_weak_signals_go_below():
     weak = [replace(good, symbol=f"W{i}USDT", ok_rsi=False, ok_btc=False, turnover=float(i)) for i in range(7)]
     base = {"slot": SLOT, "checked": 99, "failed": 0, "btc_pct": 0.0}
     txt = "\n".join(RS.format_messages({**base, "signals": [good], "weak": weak}, c))
-    assert txt.index("AAA") < txt.index("СЛАБЫЕ") < txt.index("W0") and "слабых: 7 (внизу первые 5)" in txt and "W5" not in txt and "2. 🟢 ЛОНГ" in txt
-    only = RS.format_messages({**base, "signals": [], "weak": weak[:1]}, c)[0]
-    assert "Обычных сигналов нет, слабых: 1" in only and "СЛАБЫЕ" in only
+    assert txt.index("AAA") < txt.index("Слабые") < txt.index("W0") and "слабых: 7" in txt and "W4" in txt and "W5" not in txt and "🟢 ЛОНГ" in txt
+    only = RS.format_messages({**base, "signals": [], "weak": weak[:1]}, c)
+    assert "Сигналов: <b>0</b>, слабых: 1" in only[0] and "Слабые" in only[1] and "✅" not in only[1] and "объём 40%" in only[1]
     assert "Сигналов нет." in RS.format_messages({**base, "signals": [], "weak": []}, c)[0]
     # DNA: one confirmation (volume) goes to the weak list, nothing is lost and nothing is shown twice
     k = _k4(last=(90.0, 90.6, 88.0, 90.1, 40.0)); k[:-2, 1:5] *= 0.6
@@ -477,8 +479,8 @@ def test_bitcoin_divergence_is_the_fourth_confirmation():
     res = RS.scan(Btc(_k4()), SLOT, CFG)
     x = res["signals"][0]
     assert x.ok_btc and not x.ok_div and x.confirmations == 3
-    txt = RS.format_messages(res, CFG)[0]
-    assert "✅ дивергенция на биткоине\n• 15 мин" in txt and "❌ дивергенция на монете" in txt and "не против" not in txt and "⭐" not in txt
+    txt = RS.format_messages(res, CFG)[1]
+    assert "✅ дивер на BTC: 1ч RSI+MACD" in txt and "дивер на монете, " in txt.split("❌")[1] and "не против" not in txt and "⭐" not in txt
     short = RS.scan(Btc(_k4(up=True)), SLOT, CFG)["signals"][0]
     assert short.side == "SHORT" and not short.ok_btc    # bottoms on Bitcoin say nothing for a short
 
@@ -527,7 +529,7 @@ def test_one_earlier_top_is_a_level_too():
     k = _shelf_k4(); k[88, 2] = 100.5                       # only one top left, at 104
     assert RS.level_sweep(k, 1, -1) == (104.0, False)
     x = RS.build_signal("AAAUSDT", k, None, 0.0, 9e6, -1, "доджи", CFG)
-    assert x.ok_shelf and "тень проколола прошлую вершину 104 и вернулась" in RS.format_messages({"slot": SLOT, "checked": 1, "failed": 0, "btc_pct": 0.0, "signals": [x]}, CFG)[0]
+    assert x.ok_shelf and "✅ прокол: прошлая вершина" in RS.format_messages({"slot": SLOT, "checked": 1, "failed": 0, "btc_pct": 0.0, "signals": [x]}, CFG)[1]
     low = _shelf_k4(up=False); low[88, 3] = 99.5
     assert RS.level_sweep(low, 1, 1) == (96.0, False)
     near = k.copy(); near[93, 2], near[80, 2] = 104.0, 100.5  # a top with fewer than 5 candles after it is not a level yet
@@ -552,8 +554,9 @@ def test_exhaustion_signs_in_the_signal():
     assert z.taker_buy is None and z.oi_pct is None and z.tired == 2           # no data is not a confirmation, the signal stays
     assert res["no_taker"] == ["CCCUSDT"] and res["no_oi"] == ["CCCUSDT"]
     txt = "\n".join(RS.format_messages(res, CFG))
-    assert "Покупатели выдохлись: 6 из 6" in txt and "✅ выбило шорты на большой свече: интерес -4.0%, объём в 2.0 раза" in txt and "✅ фандинг +0.030% за 8ч" in txt and "✅ уровень: тень проколола полку, равные вершины 104.1" in txt and "✅ по рынку: покупок 44%, продаж 56%" in txt
-    assert "✅ открытый интерес -2.3%" in txt and "❌ открытый интерес +1.0%" in txt and "➖ по рынку: нет данных" in txt
+    for part in ("✅ прокол: равные вершины", "✅ продаж 56%", "✅ интерес -2.3%", "✅ выбило шорты -4.0%", "✅ фандинг +0.030%"):
+        assert part in txt
+    assert "➖ нет данных: продажи, интерес, выбило шорты, фандинг" in txt
 
 
 class _Resp:
@@ -613,8 +616,8 @@ def test_strength_from_one_to_ten():
     for st in steps:
         y = replace(y, **st); seen.append((y.confirmations, y.strength))
     assert seen == [(i, i) for i in range(1, 11)]
-    txt = RS.format_messages({"slot": SLOT, "checked": 1, "failed": 0, "btc_pct": 0.0, "signals": [y, x]}, CFG)[0]
-    assert "Сила сигнала: <b>10 из 10</b>\n" + "🟩" * 10 + "\n" in txt and "Сила сигнала: <b>2 из 10</b>\n🟩🟩" + "⬜" * 8 in txt and "Ещё подтверждения: 4 из 4" in txt
+    top, low = RS.format_messages({"slot": SLOT, "checked": 1, "failed": 0, "btc_pct": 0.0, "signals": [y, x]}, CFG)[1:]
+    assert "сила <b>10/10</b> ⭐" in top and "❌" not in top and "сила <b>2/10</b>" in low and "❌" in low
 
 
 def _engulf_k4(short=True):
@@ -653,8 +656,8 @@ def test_engulfing_signal_and_message():
     x = res["signals"][0]
     assert x.pattern == "поглощение" and x.side == "SHORT" and x.entry == 98.0 and x.take == 96.0  # half of its body more
     assert abs(x.stop - 102.6 * 1.001) < 1e-9 and x.ok_vol and not x.rejected                      # above both candles
-    txt = RS.format_messages(res, CFG)[0]
-    assert "поглощений 3" in txt and "— поглощение" in txt and "✅ объём 180% от прошлой свечи" in txt
+    txt = RS.format_messages(res, CFG)[1]
+    assert "\nпоглощение\n" in txt and "✅ объём 180%" in txt and "свеча подтверждения" not in txt
     quiet = _engulf_k4(); quiet[-1, 5] = 40.0
     assert not RS.build_signal("AAAUSDT", quiet, None, 0.0, 9e6, -1, "поглощение", CFG).ok_vol      # no force behind it
     level = _engulf_k4(); level[80, 2] = level[88, 2] = 102.5; level[-1, 2] = 102.3              # pierced by the first candle of the pair
@@ -685,9 +688,9 @@ def test_confirmation_candle_gives_a_second_signal():
     x = res["signals"][0]
     assert x.confirmed and x.side == "SHORT" and x.entry == 108.0 and x.take == 105.0 and abs(x.stop - 112.0 * 1.001) < 1e-9
     assert abs(x.take_pct - (1 - 105.0 / 108.0) * 100) < 1e-9 and x.stop_pct > 0
-    txt = RS.format_messages(res, CFG)[0]
-    assert "доджи, второй сигнал" in txt and "✅ свеча подтверждения закрылась" in txt
-    assert "⏳ свеча подтверждения" in RS.format_messages(RS.scan(_Api(_k4()), SLOT, CFG), CFG)[0]
+    txt = RS.format_messages(res, CFG)[1]
+    assert "доджи, второй сигнал" in txt and "✅ свеча подтверждения" in txt
+    assert "свеча подтверждения" in RS.format_messages(RS.scan(_Api(_k4()), SLOT, CFG), CFG)[1].split("❌")[1]
     lng = _confirm_k4((90.1, 92.5, 89.5, 92.0, 60.0), short=False)
     assert RS.confirmed_before(lng, CFG) == (1, "доджи", 1)
     for last in ((109.9, 111.0, 109.0, 110.4, 60.0),               # green
@@ -705,3 +708,30 @@ def test_funding_is_read_with_the_turnovers():
     api = RS.BybitPublic(1000, _Session(lambda u, p: _Resp({"retCode": 0, "result": {"list": rows}})))
     assert api.turnovers() == {"AAAUSDT": 5.0, "BBBUSDT": 6.0, "CCCUSDT": 7.0}
     assert abs(api.funding["AAAUSDT"] - 0.04) < 1e-9 and abs(api.funding["BBBUSDT"] + 0.01) < 1e-9 and "CCCUSDT" not in api.funding
+
+
+def test_engulfing_against_the_higher_trend_is_not_sent():
+    def line(step, minutes, n=60):
+        k = np.zeros((n, 6)); st = minutes * 60_000
+        end = RS.last_close(SLOT, minutes)
+        k[:, 0] = end - st * np.arange(n, 0, -1); k[:, 4] = 100 + step * np.arange(n)
+        return k
+    assert RS.trend(line(1, 1440)) == 1 and RS.trend(line(-1, 1440)) == -1 and RS.trend(line(0, 1440)) == 0
+    assert RS.trend(None) == 0 and RS.trend(line(1, 1440, 4)) == 0      # a new coin: no filter
+    assert RS.TREND_TF == {60: 240, 240: RS.D_MIN, RS.D_MIN: RS.W_MIN, RS.W_MIN: RS.MONTH_MIN}
+
+    class Api(_Api):
+        step, asked = 1, 0
+        def klines(self, s, minutes, end, limit=200):
+            if minutes == RS.D_MIN:
+                type(self).asked += 1
+                return line(self.step, minutes)
+            return super().klines(s, minutes, end, limit)
+    up = Api(_engulf_k4())                                               # short against a daily rise
+    res = RS.scan(up, SLOT, CFG)
+    assert not res["signals"] and not res["weak"] and res["rejected"]["trend"] == ["AAAUSDT", "BBBUSDT", "CCCUSDT"]
+    assert RS.scan(Api(_engulf_k4(short=False)), SLOT, CFG)["signals"]    # a long with it
+    down = Api(_engulf_k4()); down.step = -1
+    assert RS.scan(down, SLOT, CFG)["signals"]
+    Api.asked = 0
+    assert RS.scan(Api(_k4(up=True)), SLOT, CFG)["signals"] and Api.asked == 0  # dojis and hammers are not filtered
