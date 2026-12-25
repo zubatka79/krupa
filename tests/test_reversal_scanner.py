@@ -613,3 +613,48 @@ def test_strength_from_one_to_five():
     assert seen == [(1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 5), (7, 5)]
     txt = RS.format_messages({"slot": SLOT, "checked": 1, "failed": 0, "btc_pct": 0.0, "signals": [y, x]}, CFG)[0]
     assert "Сила сигнала: <b>5 из 5</b> 🟩🟩🟩🟩🟩\n" in txt and "Сила сигнала: <b>2 из 5</b> 🟩🟩⬜⬜⬜" in txt and "Ещё подтверждения: 3 из 3" in txt
+
+
+def _engulf_k4(short=True):
+    """a rise, a green candle at the top, then a red one whose body covers it"""
+    k = _k4()
+    k[:, 1:5] = [100.0, 100.5, 99.5, 100.0]
+    k[-2, 1:] = [100.0, 102.6, 99.8, 102.0, 50.0]
+    k[-1, 1:] = [102.0, 102.4, 97.5, 98.0, 90.0]
+    if not short:
+        o, h, l, c = (200 - k[:, i] for i in (1, 3, 2, 4))
+        k[:, 1], k[:, 2], k[:, 3], k[:, 4] = o, h, l, c
+    return k
+
+
+def test_engulfing_both_sides():
+    assert RS.find_pattern(_engulf_k4(), CFG) == (-1, "поглощение")
+    assert RS.find_pattern(_engulf_k4(short=False), CFG) == (1, "поглощение")
+    not_covered = _engulf_k4(); not_covered[-1, 4] = 100.4
+    same_colour = _engulf_k4(); same_colour[-2, 1:5] = [102.6, 103.0, 101.5, 102.0]
+    after_doji = _engulf_k4(); after_doji[-2, 1:5] = [101.9, 102.6, 99.8, 102.0]
+    not_at_the_top = _engulf_k4(); not_at_the_top[-6, 2] = 104.0
+    small = _engulf_k4(); small[-2, 1:5], small[-1, 1:5] = [100.0, 100.8, 99.8, 100.7], [100.7, 100.9, 99.4, 99.6]
+    for k in (not_covered, same_colour, after_doji, not_at_the_top):
+        assert RS.find_pattern(k, CFG) is None
+    assert RS.find_pattern(small, RS.ScanConfig(enabled=True, min_body_pct=2.0, big_body_atr=0.5)) is None
+
+
+def test_engulfing_signal_and_message():
+    class Flow(_Api):
+        def taker_buy_share(self, s, minutes, start, n, price):
+            assert n == 1 and start == SLOT - H4
+            return 0.4
+        def open_interest_change(self, s, start, end):
+            return -1.0
+    res = RS.scan(Flow(_engulf_k4()), SLOT, CFG)
+    x = res["signals"][0]
+    assert x.pattern == "поглощение" and x.side == "SHORT" and x.entry == 98.0 and x.take == 96.0  # half of its body more
+    assert abs(x.stop - 102.6 * 1.001) < 1e-9 and x.ok_vol and not x.rejected                      # above both candles
+    txt = RS.format_messages(res, CFG)[0]
+    assert "поглощений 3" in txt and "— поглощение" in txt and "✅ объём 180% от прошлой свечи" in txt
+    quiet = _engulf_k4(); quiet[-1, 5] = 40.0
+    assert not RS.build_signal("AAAUSDT", quiet, None, 0.0, 9e6, -1, "поглощение", CFG).ok_vol      # no force behind it
+    level = _engulf_k4(); level[80, 2] = level[88, 2] = 102.5; level[-1, 2] = 102.3              # pierced by the first candle of the pair
+    y = RS.build_signal("AAAUSDT", level, None, 0.0, 9e6, -1, "поглощение", CFG)
+    assert y.shelf == 102.5 and y.shelf_equal

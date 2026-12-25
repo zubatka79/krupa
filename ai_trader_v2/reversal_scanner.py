@@ -40,6 +40,8 @@ EXTRA_DIV = {240: 15}     # one more lower timeframe for these scans
 DIV_NAMES = ("RSI", "MACD", "стох")
 DIV_BACK = 50                      # the older peak at most this many candles before the newer one
 DIV_PULLBACK_ATR = 2.0             # pullback between the two peaks
+ENGULFING = "поглощение"
+ENGULF_EXTREME = 10   # an engulfing counts only at a fresh top / bottom: beyond the N candles before the pair
 SHELF_BARS = 100      # equal highs / lows are searched in the last N candles before the big one
 SHELF_TOL_ATR = 0.25  # two swing points closer than this count as equal
 LEVEL_SIDE = 5        # a single top / bottom is a level when it is the extreme of 5 candles on each side
@@ -226,10 +228,32 @@ def pattern_name(shapes: List[str]) -> str:
     return f"{len(shapes)} {many} подряд"
 
 
+def engulfing(k4: np.ndarray, cfg: ScanConfig) -> int:
+    """1 / -1 when the last candle engulfs the body of the opposite one before it at a fresh bottom / top, else 0."""
+    if len(k4) < max(cfg.min_bars, ENGULF_EXTREME + 3):
+        return 0
+    prev, last = k4[-2], k4[-1]
+    if close_time(prev[0], cfg.tf_min) != last[0]:
+        return 0
+    body, before = last[4] - last[1], prev[4] - prev[1]
+    side = 1 if body > 0 else -1
+    if (before * side >= 0 or abs(before) <= 0.1 * (prev[2] - prev[3])           # the opposite colour and not a doji
+            or (last[4] - prev[1]) * side < 0 or (last[1] - prev[4]) * side > 0.0005 * prev[4]):  # the whole body is covered
+        return 0
+    if abs(body) / last[1] * 100 < cfg.min_body_pct or abs(body) < cfg.big_body_atr * _atr(k4)[-2]:
+        return 0
+    older = k4[-2 - ENGULF_EXTREME:-2]
+    fresh = k4[-2:, 3].min() <= older[:, 3].min() if side > 0 else k4[-2:, 2].max() >= older[:, 2].max()
+    return side if fresh else 0
+
+
 def find_pattern(k4: np.ndarray, cfg: ScanConfig) -> Optional[Tuple[int, str]]:
-    """k4 rows: ts, open, high, low, close, volume (closed candles). Returns (side, pattern) for the last candle."""
+    """Pattern on the last (just closed) candle: (side, name) or None. Dojis / hammers first, then an engulfing."""
     p = figures(k4, cfg)
-    return None if p is None else (p[0], pattern_name(p[1]))
+    if p is not None:
+        return p[0], pattern_name(p[1])
+    side = engulfing(k4, cfg)
+    return (side, ENGULFING) if side else None
 
 
 def _macd(c: np.ndarray) -> np.ndarray:
@@ -290,17 +314,18 @@ def find_divergence(k: np.ndarray, side: int, since: float) -> Tuple[Tuple[str, 
     return best
 
 
-def level_sweep(k: np.ndarray, n: int, side: int) -> Tuple[Optional[float], bool]:
+def level_sweep(k: np.ndarray, n: int, side: int, pair: bool = False) -> Tuple[Optional[float], bool]:
     """Level that the shadow of the last n candles pierced while the price closed back: (level, is it equal highs / lows).
     Equal highs (short) / lows (long) come first: two swing points before the big candle. Otherwise one notable earlier
-    top / bottom that the price moved away from. The level must not have been traded through before the big candle."""
+    top / bottom that the price moved away from. The level must not have been traded through before the big candle.
+    pair=True (engulfing): the shadow of the engulfed candle counts too."""
     top, close, pull = (-k[:, 3], -k[:, 4], -k[:, 2]) if side > 0 else (k[:, 2], k[:, 4], k[:, 3])
     big = len(k) - n - 1
     first = max(LEVEL_SIDE, big - SHELF_BARS)
     if big - first < 10:
         return None, False
     atr = _atr(k)[big - 1]
-    extreme = top[-n:].max()
+    extreme = top[-n - int(pair):].max()
 
     def pierced(i: int, level: float) -> bool:
         return bool(extreme > level > close[-1] and top[i:big].max() <= level)
@@ -321,26 +346,31 @@ def build_signal(symbol: str, k4: np.ndarray, k1: Optional[np.ndarray], btc_pct:
     p = figures(k4, cfg)
     n = len(p[1]) if p else 1
     big, last = k4[-n - 1], k4[-1]
+    eng = pattern == ENGULFING
     entry, take = float(last[4]), float((big[1] + big[4]) / 2)
-    stop = float(k4[-n:, 3].min() * 0.999 if side > 0 else k4[-n:, 2].max() * 1.001)  # beyond the tails of all of them
+    if eng:  # the price has already gone past the engulfed candle: half of the engulfing body more
+        take = float(entry + (last[4] - last[1]) / 2)
+    tails = k4[-n - int(eng):]
+    stop = float(tails[:, 3].min() * 0.999 if side > 0 else tails[:, 2].max() * 1.001)  # beyond the tails of all of them
     take_pct, stop_pct = side * (take / entry - 1) * 100, side * (1 - stop / entry) * 100
     if take_pct < cfg.min_take_pct:
         return None
     r = _rsi(k4[:, 4])[-2:]
     o, h, l, c = last[1:5]
     tail = (min(o, c) - l) if side > 0 else (h - max(o, c))
-    rejected = bool(cfg.tail_rejection and last[5] >= big[5] and tail >= 0.5 * (h - l))
+    rejected = bool(not eng and cfg.tail_rejection and last[5] >= big[5] and tail >= 0.5 * (h - l))
     frames = [(cfg.div_tf_min, k1)] + ([(cfg.tf_min, k4)] if cfg.tf_min in SAME_TF_DIV else [])
     if cfg.tf_min in EXTRA_DIV:
         frames = [(EXTRA_DIV[cfg.tf_min], extra)] + frames
     div = tuple((tf,) + find_divergence(k, side, big[0]) for tf, k in frames if k is not None)
     btc_div = tuple((tf,) + find_divergence(k, side, big[0]) for tf, k in btc or [])
-    level, equal = level_sweep(k4, n, side)
+    level, equal = level_sweep(k4, n, side, pair=eng)
     s = Signal(
         symbol=symbol, side="LONG" if side > 0 else "SHORT", pattern=pattern, entry=entry, take=take, stop=stop,
         take_pct=take_pct, stop_pct=stop_pct, vol_pct=float(last[5] / big[5] * 100) if big[5] > 0 else 999.0,
         rsi4h=float(r.min() if side > 0 else r.max()), btc_pct=btc_pct,
-        ok_vol=bool(last[5] < big[5]) or rejected, ok_rsi=bool(r.min() < 30 if side > 0 else r.max() > 70),
+        ok_vol=bool(last[5] > big[5] if eng else last[5] < big[5]) or rejected,  # an engulfing needs force, a doji needs calm
+        ok_rsi=bool(r.min() < 30 if side > 0 else r.max() > 70),
         ok_btc=any(names for _, names, _ in btc_div),
         ok_div=any(names for _, names, _ in div), turnover=turnover, rejected=rejected, div=div, btc_div=btc_div,
         shelf=level, shelf_equal=equal,
@@ -505,7 +535,7 @@ def scan(api: Any, slot_end_ms: int, cfg: ScanConfig, test: bool = False) -> Dic
     if not syms:
         raise RuntimeError("пустой список пар")
     sig: List[Signal] = []
-    shapes: Dict[str, List[str]] = {"доджи": [], "молот": [], "перевёрнутый молот": []}
+    shapes: Dict[str, List[str]] = {"доджи": [], "молот": [], "перевёрнутый молот": [], ENGULFING: []}
     def one(s: str) -> Tuple[str, str, str, Optional[Signal]]:
         """(status, shape, why not sent, signal) of one coin; status: ok / missing / failed."""
         try:
@@ -518,12 +548,13 @@ def scan(api: Any, slot_end_ms: int, cfg: ScanConfig, test: bool = False) -> Dic
             p = find_pattern(k4, cfg)
             if p is None:
                 return "ok", shape, ("shadow" if figures(k4, cfg, any_shadow=True) else "nobig") if shape else "", None
+            shape = shape if p[1] != ENGULFING else ENGULFING
             k1 = lower(s, cfg.div_tf_min)
             k15 = lower(s, EXTRA_DIV[cfg.tf_min]) if cfg.tf_min in EXTRA_DIV else None
             x = build_signal(s, k4, k1, btc_pct, turn.get(s, 0.0), p[0], p[1], replace(cfg, min_confirmations=0, max_weak=0), k15, btc_frames)
             if x is None:
                 return "ok", shape, "take", None
-            x = _add_flow(api, x, k4, len(figures(k4, cfg)[1]), slot_end_ms, cfg)
+            x = _add_flow(api, x, k4, 1 if p[1] == ENGULFING else len(figures(k4, cfg)[1]), slot_end_ms, cfg)
             if x.confirmations >= cfg.min_confirmations - (1 if cfg.max_weak else 0):
                 return "ok", shape, "", x
             return "ok", shape, "noconf", None
@@ -600,10 +631,10 @@ def format_messages(res: Dict[str, Any], cfg: ScanConfig) -> List[str]:
              f"{title_tf} | свеча закрылась {t}</b>\n")
             + f"Проверено монет: {res['checked']} (оборот от {cfg.min_turnover_usd / 1e6:g} млн $)" + (f", не загрузилось: {res['failed']}" if res["failed"] else "")
             + f" | BTC за 4ч: {res['btc_pct']:+.2f}%\n"
-            + (f"На свече {t[-5:]}: доджи {len(sh['доджи'])}, молотов {len(sh['молот'])}, перевёрнутых {len(sh['перевёрнутый молот'])}\n" if sh else ""))
+            + (f"На свече {t[-5:]}: доджи {len(sh['доджи'])}, молотов {len(sh['молот'])}, перевёрнутых {len(sh['перевёрнутый молот'])}, поглощений {len(sh.get(ENGULFING, []))}\n" if sh else ""))
     if test and sh:
-        for name, title in (("доджи", "Доджи"), ("молот", "Молот"), ("перевёрнутый молот", "Перевёрнутый молот")):
-            if sh[name]:
+        for name, title in (("доджи", "Доджи"), ("молот", "Молот"), ("перевёрнутый молот", "Перевёрнутый молот"), (ENGULFING, "Поглощение")):
+            if sh.get(name):
                 head += f"{title}: " + ", ".join(_link(x) for x in sh[name][:12]) + (f" и ещё {len(sh[name]) - 12}" if len(sh[name]) > 12 else "") + "\n"
     weak: List[Signal] = res.get("weak") or []
     if not sig and not weak:
@@ -628,7 +659,7 @@ def format_messages(res: Dict[str, Any], cfg: ScanConfig) -> List[str]:
             f"Тейк <code>{_px(x.take)}</code> (+{x.take_pct:.1f}%)\n"
             f"Стоп <code>{_px(x.stop)}</code> (−{x.stop_pct:.1f}%)\n"
             f"\n<b>{'Продавцы' if x.side == 'LONG' else 'Покупатели'} выдохлись: {x.tired} из 4</b>\n"
-            f"{m(x.ok_vol)} объём {x.vol_pct:.0f}% от большой свечи{', длинный хвост: движение не удержали' if x.rejected else ''}\n"
+            f"{m(x.ok_vol)} объём {x.vol_pct:.0f}% от {'прошлой' if x.pattern == ENGULFING else 'большой'} свечи{', длинный хвост: движение не удержали' if x.rejected else ''}\n"
             f"{m(x.ok_shelf)} уровень: " + (f"тень проколола {_level_name(x)} {_px(x.shelf)} и вернулась" if x.ok_shelf else "прокола нет") + "\n"
             + (f"{m(x.ok_taker)} по рынку: покупок {x.taker_buy * 100:.0f}%, продаж {100 - x.taker_buy * 100:.0f}%\n" if x.taker_buy is not None else "➖ по рынку: нет данных\n")
             + (f"{m(x.ok_oi)} открытый интерес {x.oi_pct:+.1f}%\n" if x.oi_pct is not None else "➖ открытый интерес: нет данных\n")
@@ -720,7 +751,7 @@ class ReversalScanner:
 
     def _rules(self) -> str:
         c = self.cfg
-        return f"{c.big_body_atr:g}|{c.min_confirmations}|{c.min_take_pct:g}|{c.min_turnover_usd:g}|{c.min_body_pct:g}|{int(c.tail_rejection)}|{c.max_weak}"
+        return f"{c.big_body_atr:g}|{c.min_confirmations}|{c.min_take_pct:g}|{c.min_turnover_usd:g}|{c.min_body_pct:g}|{int(c.tail_rejection)}|{c.max_weak}|engulfing"
 
     def _mark_done(self, slot: int) -> None:
         self.journal.set_kv(self.kv_slot, str(slot))
