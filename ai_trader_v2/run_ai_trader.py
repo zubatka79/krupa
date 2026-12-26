@@ -53,6 +53,7 @@ from ai_trader_v2.btc_chase_filter import ChaseConfig, OversoldConfig, btc_move_
 from ai_trader_v2.diagnostics import BotDiagnostics
 from ai_trader_v2 import quality_monitor as QM
 from ai_trader_v2 import news_watch as NW
+from ai_trader_v2 import pattern_scanner as PATS
 from ai_trader_v2 import reversal_scanner as RS
 from ai_trader_v2 import rule_scanner as RULES
 from ai_trader_v2 import variant7 as V7
@@ -501,6 +502,12 @@ class VikaRunner:
                                               news_pause=lambda t: self.macro_guard.evaluate(t).in_blackout,
                                               linked=lambda: bool(self.tg.rules_chat()))
         self.tg.rule_scanner = self.rule_scanner
+        # 4h doji/hammer + 1d engulfing scanner: Telegram information only, never touches trades
+        self.pattern_scanner = PATS.PatternScanner(PATS.PatternConfig.from_cfg(cfg.get("pattern_scanner")), self.journal,
+                                                   send_fn=self.tg.enqueue_patterns,
+                                                   news_pause=lambda t: self.macro_guard.evaluate(t).in_blackout,
+                                                   linked=lambda: bool(self.tg.patterns_chat()))
+        self.tg.pattern_scanner = self.pattern_scanner
         self._news_lock = threading.Lock()
         self._news_running = False
         self._news_last_mono: Optional[float] = None
@@ -1121,6 +1128,7 @@ class VikaRunner:
             self.tg.register_commands()
             self.tg.register_scanner_commands()
             self.tg.register_rules_commands()
+            self.tg.register_patterns_commands()
             welcome = self.tg.format_startup_welcome(lev_status) + f"\nВерсия: <code>{self.version}</code>"
             note = self.run_state.startup_note() if self.run_state else ""
             if note:
@@ -1140,7 +1148,7 @@ class VikaRunner:
         stall_guard.start()
 
         threading.Thread(target=RS.run_scheduler, name="reversal-clock", daemon=True,
-                         args=([self.rev_scanner, self.rev_scanner_1h, *self.rev_big.values(), self.rule_scanner], self._stop_evt)).start()
+                         args=([self.rev_scanner, self.rev_scanner_1h, *self.rev_big.values(), self.rule_scanner, self.pattern_scanner], self._stop_evt)).start()
 
         while not self._stop_evt.is_set():
             stall_guard.beat()

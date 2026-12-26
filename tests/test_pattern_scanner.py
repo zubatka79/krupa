@@ -1,0 +1,170 @@
+"""Tests for 4h/1d pattern scanner (/signaly) and its dedicated Telegram group."""
+import unittest
+from datetime import datetime, timezone
+
+import numpy as np
+
+from ai_trader_v2 import pattern_scanner as P
+from ai_trader_v2.telegram_ui import KV_PATTERNS_CHAT, KV_RULES_CHAT, KV_SCANNER_CHAT
+from tests.test_scanner_group import _msg, _press, _ui
+
+T0 = 1_790_000_000_000 // P.DAY_MS * P.DAY_MS
+
+
+class _Journal:
+    def __init__(self):
+        self.kv = {}
+
+    def get_kv(self, k, default=None):
+        return self.kv.get(k, default)
+
+    def set_kv(self, k, v):
+        self.kv[k] = str(v)
+
+
+def _bars(n=60, tf_ms=P.H4_MS, price=100.0):
+    k = np.zeros((n, 6))
+    k[:, 0] = T0 + np.arange(n) * tf_ms
+    wobble = np.where(np.arange(n) % 2 == 0, -0.4, 0.4)
+    k[:, 1] = price + wobble
+    k[:, 2] = price + wobble + 0.8
+    k[:, 3] = price + wobble - 0.8
+    k[:, 4] = price + wobble + 0.1
+    k[:, 5] = 100.0
+    return k
+
+
+class PatternRulesTest(unittest.TestCase):
+    def test_doji_4h_long_and_short(self):
+        # Short doji: tip above 5 left candles, pierces upper BB(20, 1.5), closes back inside, vol >= 1.2x
+        k = _bars(60, P.H4_MS, 100.0)
+        k[-1, 1:6] = [100.0, 104.0, 99.8, 100.1, 150.0]
+        sig = P.find_doji("ARBUSDT", k, btc=-1)
+        self.assertIsNotNone(sig)
+        self.assertEqual(sig.side, -1)
+        self.assertEqual(sig.pattern, P.DOJI)
+        self.assertEqual(sig.left, 5)
+        self.assertAlmostEqual(sig.take_pct, 0.75 * sig.stop_pct, places=4)
+        # Blocked if BTC is up
+        self.assertIsNone(P.find_doji("ARBUSDT", k, btc=1))
+        # Blocked if a candle within 5 left is higher
+        k[-4, 2] = 104.5
+        self.assertIsNone(P.find_doji("ARBUSDT", k, btc=-1))
+
+        # Long doji
+        k2 = _bars(60, P.H4_MS, 100.0)
+        k2[-1, 1:6] = [100.0, 100.2, 96.0, 99.9, 150.0]
+        sig2 = P.find_doji("ARBUSDT", k2, btc=1)
+        self.assertIsNotNone(sig2)
+        self.assertEqual(sig2.side, 1)
+
+    def test_hammer_4h_long_and_short(self):
+        # Long hammer: body 10-30%, lower tail >= 2x body, upper <= 15%, below 10 left candles, BB(20, 2.0), vol >= 1.5x
+        k = _bars(60, P.H4_MS, 100.0)
+        k[-1, 1:6] = [99.6, 100.4, 96.0, 100.3, 180.0]  # rng=4.4, body=0.7 (15.9%), lo=3.6, up=0.1
+        sig = P.find_hammer("INJUSDT", k, btc=1)
+        self.assertIsNotNone(sig)
+        self.assertEqual(sig.side, 1)
+        self.assertEqual(sig.pattern, P.HAMMER)
+        self.assertEqual(sig.left, 10)
+        self.assertAlmostEqual(sig.take_pct / sig.stop_pct, 1.0 / 1.25, places=4)
+        # Blocked if volume < 1.5x
+        k_lowvol = k.copy()
+        k_lowvol[-1, 5] = 130.0
+        self.assertIsNone(P.find_hammer("INJUSDT", k_lowvol, btc=1))
+        # Blocked if candle 9 to the left has lower low
+        k[-9, 3] = 95.5
+        self.assertIsNone(P.find_hammer("INJUSDT", k, btc=1))
+
+    def test_engulf_1d_long_and_short(self):
+        k = _bars(50, P.DAY_MS, 100.0)
+        k[-2, 1:5] = [100.2, 100.4, 98.5, 98.8]  # red candle at 5-day low
+        k[-1, 1:5] = [98.8, 102.0, 98.4, 101.6]  # green candle engulfing body, body=2.8 >= 0.6*ATR
+        sig = P.find_engulf("SUIUSDT", k, btc=1)
+        self.assertIsNotNone(sig)
+        self.assertEqual(sig.side, 1)
+        self.assertEqual(sig.pattern, P.ENGULF)
+        self.assertEqual(sig.tf, P.D_MIN)
+        self.assertAlmostEqual(sig.take_pct / sig.stop_pct, 1.2 / 1.5, places=4)
+        # Blocked when BTC 1d is below EMA20
+        self.assertIsNone(P.find_engulf("SUIUSDT", k, btc=-1))
+
+    def test_card_format(self):
+        k = _bars(60, P.H4_MS, 100.0)
+        k[-1, 1:6] = [100.0, 104.0, 99.8, 100.1, 160.0]
+        sig = P.find_doji("ARBUSDT", k, btc=-1)
+        txt = P.card(sig)
+        self.assertIn("ШОРТ", txt)
+        self.assertIn("Доджи", txt)
+        self.assertIn("Новостей CPI/NFP/FOMC рядом нет", txt)
+        self.assertIn("62.7%", txt)
+
+
+class _FakeApi:
+    retry_wait = 0.0
+
+    def __init__(self, k4, btc4):
+        self.k4, self.btc4 = k4, btc4
+
+    def symbols(self):
+        return ["ARBUSDT"]
+
+    def turnovers(self):
+        return {"ARBUSDT": 5_000_000.0}
+
+    def klines(self, sym, tf, end_ms, limit=200):
+        return self.btc4 if sym == "BTCUSDT" else self.k4
+
+
+class PatternScannerAndGroupTest(unittest.TestCase):
+    def test_news_pause_blocks_signals(self):
+        btc4 = _bars(59, P.H4_MS, 100.0)
+        btc4[-1, 4] = 95.0  # BTC below EMA20 -> short
+        k4 = _bars(59, P.H4_MS, 100.0)
+        k4[-1, 1:6] = [100.0, 104.0, 99.8, 100.1, 160.0]
+        slot = int(k4[-1, 0]) + P.H4_MS
+        sent = []
+        j = _Journal()
+        sc = P.PatternScanner(P.PatternConfig(enabled=True), j, send_fn=sent.append,
+                              news_pause=lambda _dt: True, api=_FakeApi(k4, btc4), linked=lambda: True)
+        fresh = sc.run(slot)
+        self.assertEqual(fresh, [])
+        self.assertEqual(sent, [])
+        self.assertIn("пауза на новости", sc.status())
+
+    def test_signaly_group_linking_and_isolation(self):
+        ui = _ui()
+        j = ui.journal
+        sc = P.PatternScanner(P.PatternConfig(enabled=True), j, send_fn=lambda _: None, linked=lambda: bool(ui.patterns_chat()))
+        ui.pattern_scanner = sc
+        ui.register_patterns_commands = lambda: None
+        ui.journal.set_kv(KV_SCANNER_CHAT, "-100")
+        ui.journal.set_kv(KV_RULES_CHAT, "-200")
+
+        # Cannot link in existing scanner or rules groups
+        ui._handle_update(_msg("/signaly", chat="-100"))
+        self.assertNotIn(KV_PATTERNS_CHAT, j.kv)
+        ui._handle_update(_msg("/signaly", chat="-200"))
+        self.assertNotIn(KV_PATTERNS_CHAT, j.kv)
+
+        # Stranger cannot link
+        ui._handle_update(_msg("/signaly", chat="-300", user="8"))
+        self.assertNotIn(KV_PATTERNS_CHAT, j.kv)
+
+        # Owner links in new group -300
+        ui._handle_update(_msg("/signaly@vika_bot", chat="-300", user="7"))
+        self.assertEqual(j.kv[KV_PATTERNS_CHAT], "-300")
+
+        # Toggle button works for owner, blocked for stranger
+        ui._handle_update(_press("pat_toggle", chat="-300", user="8"))
+        self.assertTrue(sc.is_on())
+        ui._handle_update(_press("pat_toggle", chat="-300", user="7"))
+        self.assertFalse(sc.is_on())
+
+        # Signals route to -300
+        ui.send_patterns("test card")
+        self.assertEqual(ui.sent[-1][:2], ("-300", "test card"))
+
+
+if __name__ == "__main__":
+    unittest.main()
