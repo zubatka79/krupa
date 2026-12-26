@@ -125,6 +125,12 @@ class _FakeApi:
         return self.btc4 if sym == "BTCUSDT" else self.k4
 
 
+def _day_end(end):
+    k = _bars(60, P.H4_MS)
+    k[:, 0] = [end - (60 - i) * P.H4_MS for i in range(60)]
+    return k
+
+
 class DivergenceTest(unittest.TestCase):
     """2026-12-26: doji and hammer cards show the coin's own divergence on 15m, 1h and 4h."""
 
@@ -155,6 +161,33 @@ class DivergenceTest(unittest.TestCase):
         sig = self._scan(lambda *a: ((), 0), lambda sym, tf, end, limit=200: k if tf == P.H4_MIN else None)
         self.assertEqual(len(sig), 1)
         self.assertIn("не проверена", P.card(sig[0]))
+
+    def test_engulfing_is_only_in_the_rules_group(self):
+        """2026-12-26: no engulfing in /signaly and /skaner, all of it stays in /pravila."""
+        import json
+        import os
+        from ai_trader_v2 import reversal_scanner as RS, rule_scanner as Q
+        from tests.test_reversal_scanner import _engulf_k4
+        base = os.path.dirname(P.__file__)
+        for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
+            with open(os.path.join(base, name), encoding="utf-8") as f:
+                c = json.load(f)
+            own = [k for k in c if k.startswith("reversal_scanner")]
+            self.assertEqual(len(own), 5)
+            for k in own:
+                cfg = RS.ScanConfig.from_cfg(c[k])
+                self.assertFalse(cfg.engulfing)
+            self.assertIsNone(RS.find_pattern(_engulf_k4(), RS.ScanConfig.from_cfg(c["reversal_scanner"])))
+            self.assertFalse(P.PatternConfig.from_cfg(c["pattern_scanner"]).engulfing)
+            self.assertEqual(Q.RuleConfig.from_cfg(c["rule_scanner"]).skip_rules, ())
+        k = _bars(60, P.DAY_MS)
+        k[-2, 1:5] = [101.0, 101.2, 98.5, 98.8]
+        k[-1, 1:5] = [98.8, 102.0, 98.4, 101.6]
+        api = mock.Mock(klines=lambda sym, tf, end, limit=200: k if tf == P.D_MIN else _day_end(end), retry_wait=0)
+        api.symbols.return_value, api.turnovers.return_value = ["AAAUSDT"], {"AAAUSDT": 1e7}
+        slot = int(k[-1, 0]) + P.DAY_MS
+        self.assertEqual(P.scan(api, slot, P.PatternConfig())["signals"], [])
+        self.assertEqual([x.pattern for x in P.scan(api, slot, P.PatternConfig(engulfing=True))["signals"]], [P.ENGULF])
 
     def test_no_line_on_engulfing(self):
         self.assertNotIn("Дивергенция", P.card(P._levels("AAAUSDT", 1, P.ENGULF, P.D_MIN, 100.0, 5.0, 6.0, 5)))

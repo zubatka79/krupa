@@ -456,7 +456,7 @@ class VikaTelegramUI:
 
     def format_rules_panel(self) -> str:
         c = self.rule_scanner.cfg
-        return (f"🎯 <b>СИГНАЛЫ ПО ПРАВИЛАМ</b>\nДоджи и молот на 15м, 1ч, 4ч и дне. Тейк {c.take_pct:g}%, стоп {c.stop_pct:g}%.\n"
+        return (f"🎯 <b>СИГНАЛЫ ПО ПРАВИЛАМ</b>\nДоджи, молот, поглощение на 15м, 1ч, 4ч и дне. Тейк {c.take_pct:g}%, стоп {c.stop_pct:g}%.\n"
                 + ("Только когда BTC за последний час идёт в сторону сделки.\n" if c.btc_hour else "")
                 + f"Только сигналы, сделки по ним не открываются.\n\n{'🟢 ВКЛ' if self.rule_scanner.is_on() else '⚪ ВЫКЛ'}")
 
@@ -509,8 +509,8 @@ class VikaTelegramUI:
                                     [{"text": "📊 Итоги", "callback_data": "pat_stats"}, {"text": "🛠 Проверка", "callback_data": "pat_check"}]]}
 
     def format_patterns_panel(self) -> str:
-        return ("🎯 <b>СИГНАЛЫ: ДОДЖИ, МОЛОТ, ПОГЛОЩЕНИЕ</b>\n"
-                "Доджи и молот на 4ч, поглощение на 1Д. Приходят все сигналы (в карточке пометка по тренду BTC или против), пауза вокруг CPI/NFP/FOMC.\n"
+        return ("🎯 <b>СИГНАЛЫ: ДОДЖИ, МОЛОТ</b>\n"
+                "Доджи и молот на 4ч. Приходят все сигналы (в карточке пометка по тренду BTC или против), пауза вокруг CPI/NFP/FOMC.\n"
                 f"Только сигналы, сделки по ним не открываются.\n\n{'🟢 ВКЛ' if self.pattern_scanner.is_on() else '⚪ ВЫКЛ'}")
 
     def register_patterns_commands(self) -> None:
@@ -520,7 +520,7 @@ class VikaTelegramUI:
         try:
             with self._send_lock:
                 self._send_session.post(f"{self.api_base}/setMyCommands", timeout=15, json={
-                    "commands": [{"command": PATTERNS_CMD[1:], "description": "Настройки сигналов (доджи, молот, поглощение)"}],
+                    "commands": [{"command": PATTERNS_CMD[1:], "description": "Настройки сигналов (доджи, молот)"}],
                     "scope": {"type": "chat", "chat_id": cid}})
         except Exception as exc:
             logger.warning("Telegram patterns commands: %s", exc)
@@ -1539,7 +1539,7 @@ class VikaTelegramUI:
             if cid != linked:
                 self.journal.set_kv(KV_PATTERNS_CHAT, cid)
                 self.register_patterns_commands()
-                self.send_message("✅ Готово: сюда будут приходить сигналы (доджи и молот на 4ч, поглощение на 1Д). "
+                self.send_message("✅ Готово: сюда будут приходить сигналы (доджи и молот на 4ч). "
                                   f"Проверка после закрытия каждой 4ч свечи, если сигналов нет — бот молчит. Настройки: {PATTERNS_CMD}",
                                   reply_markup={"remove_keyboard": True}, chat_id=cid)
             self.send_message(self.format_patterns_panel(), reply_markup=self._patterns_kb(), chat_id=cid)

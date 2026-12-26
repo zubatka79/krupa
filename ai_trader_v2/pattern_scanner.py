@@ -1,4 +1,5 @@
-"""Pattern scanner (information only): doji and hammer on 4h candles, engulfing on day candles.
+"""Pattern scanner (information only): doji and hammer on 4h candles.
+Engulfing on day candles is off since 2026-12-26 (owner: only in the /pravila group), config "engulfing": true brings it back.
 
 After every 4h close it checks all crypto USDT perpetuals on Bybit (public data, no keys) and sends one Telegram message
 per signal: entry, take and stop. It never opens, closes or blocks trades: it has no access to the executor.
@@ -57,6 +58,7 @@ class PatternConfig:
     requests_per_sec: float = 25.0  # shared with the other scanners
     workers: int = 6
     max_cards: int = 12
+    engulfing: bool = False
 
     @staticmethod
     def from_cfg(cfg: Optional[Dict[str, Any]]) -> "PatternConfig":
@@ -224,7 +226,7 @@ def divergence(api: Any, x: PatSignal, slot: int, k4: np.ndarray) -> Optional[Tu
 
 def scan(api: Any, slot: int, cfg: PatternConfig) -> Dict[str, Any]:
     """All signals of the candles that closed at `slot`."""
-    due = due_frames(slot)
+    due = [tf for tf in due_frames(slot) if tf != D_MIN or cfg.engulfing]
 
     def need(symbol: str, tf: int) -> np.ndarray:
         k = closed(api, symbol, tf, slot)
@@ -493,7 +495,7 @@ class PatternScanner:
     # ---- texts for the buttons
     def status(self) -> str:
         r, err = self._json(KV_REPORT, {}), self.journal.get_kv(KV_ERROR, "") or ""
-        out = ["<b>СИГНАЛЫ: ДОДЖИ, МОЛОТ, ПОГЛОЩЕНИЕ</b>" + ("" if self.is_on() else ": выключен")]
+        out = ["<b>СИГНАЛЫ: ДОДЖИ, МОЛОТ</b>" + ("" if self.is_on() else ": выключен")]
         if err:
             out.append("⚠️ " + html.escape(err))
         if r:
@@ -517,5 +519,7 @@ class PatternScanner:
         out += [f"Все: <b>{_of_ten(done)}</b>", f"В среднем за сделку после комиссий: {net:+.2f}%", f"Ещё открыто: {len(still)}", ""]
         for pat in (DOJI, HAMMER, ENGULF):
             rows = [r for r in done if r["pat"] == pat]
+            if pat == ENGULF and not rows and not self.cfg.engulfing:
+                continue
             out.append(f"{PATTERN_NAME[pat]}: {_of_ten(rows)} (в истории {HISTORY[pat][0] / 10:.1f} из 10)")
         return "\n".join(out)

@@ -1,5 +1,4 @@
-"""Rule scanner (information only): fixed rules for doji and hammer on 15m / 1h / 4h / day candles.
-The four engulfing rules П1-П4 are switched off by the owner (skip_rules, 2026-12-26).
+"""Rule scanner (information only): 11 fixed rules for doji, hammer and engulfing on 15m / 1h / 4h / day candles.
 
 After every 15m close it checks all crypto USDT perpetuals on Bybit (public data, no keys) and sends one Telegram message
 per signal: entry, take 2%, stop 5%. It never opens, closes or blocks trades: it has no access to the executor.
@@ -29,7 +28,7 @@ M15_MS = 900_000
 D_MIN = 1440
 TFS = (15, 60, 240, D_MIN)
 TF_NAME = {15: "15 МИНУТ", 60: "1 ЧАС", 240: "4 ЧАСА", D_MIN: "ДЕНЬ"}
-DIV_FRAMES = {15: (15, 60, 240), 60: (15, 60, 240), 240: (15, 60, 240), D_MIN: (240, D_MIN)}  # where the coin is checked for a divergence
+DIV_FRAMES = {15: (15, 60, 240), 60: (15, 60, 240), 240: (15, 60, 240), D_MIN: (15, 60, 240, D_MIN)}  # where the coin is checked for a divergence
 DIV_NAME = {15: "15м", 60: "1ч", 240: "4ч", D_MIN: "день"}
 DIV_LONG = {15: "15 минут", 60: "Час", 240: "4 часа", D_MIN: "День"}
 RULE_NAME = {"Д1": "доджи", "Д2": "доджи", "Д3": "доджи", "Д4": "доджи", "М1": "перевёрнутый молот", "М2": "перевёрнутый молот",
@@ -58,7 +57,7 @@ class RuleConfig:
     day_limit: int = 5              # only a remark in the message, every signal is sent
     max_cards: int = 10
     skip_coins: Tuple[str, ...] = ("ZROUSDT", "CATIUSDT", "JELLYJELLYUSDT", "KASUSDT")
-    skip_rules: Tuple[str, ...] = ("П1", "П2", "П3", "П4")  # no engulfing at all
+    skip_rules: Tuple[str, ...] = ()  # rules switched off by name, for example "П1"
 
     @staticmethod
     def from_cfg(cfg: Optional[Dict[str, Any]]) -> "RuleConfig":

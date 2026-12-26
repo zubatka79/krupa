@@ -87,6 +87,7 @@ class ScanConfig:
     div_tf_min: int = 60          # RSI divergence timeframe: 60 for the 4h scan, 15 for the 1h scan
     send_empty: bool = True       # False: stay silent when there is nothing to show
     max_figures: int = 3          # up to this many dojis / hammers in a row after the big candle
+    engulfing: bool = True        # False: dojis and hammers only
     min_bars: int = 60            # closed candles a coin needs; fewer on week / month, young coins have no 60 of them
 
     @property
@@ -284,7 +285,7 @@ def find_pattern(k4: np.ndarray, cfg: ScanConfig) -> Optional[Tuple[int, str]]:
     p = figures(k4, cfg)
     if p is not None:
         return p[0], pattern_name(p[1])
-    side = engulfing(k4, cfg)
+    side = engulfing(k4, cfg) if cfg.engulfing else 0
     return (side, ENGULFING) if side else None
 
 
