@@ -152,9 +152,10 @@ class DivergenceTest(unittest.TestCase):
     def test_three_timeframes_on_the_card(self):
         sig = self._scan(lambda z, sd, since, *a: (("RSI",), 5) if z[1, 0] - z[0, 0] != 3_600_000 else ((), 0))[0]
         self.assertEqual(sig.div, ((15, ("RSI",)), (240, ("RSI",))))
-        self.assertIn("✅ <b>Дивергенция монеты</b>\n15 минут: RSI\n4 часа: RSI", P.card(sig))
+        self.assertIn("✅ <b>Дивергенция монеты</b>\n15 минут: RSI\n4 часа: RSI\n✅ <b>Дивергенция BTC</b>\n15 минут: RSI\n4 часа: RSI", P.card(sig))
 
     def test_none_and_failure_keep_the_signal(self):
+        self.assertIn("➖ Дивергенция BTC: нет", P.card(self._scan(lambda *a: ((), 0))[0]))
         self.assertIn("➖ Дивергенция монеты: нет", P.card(self._scan(lambda *a: ((), 0))[0]))
         k = _bars(60, P.H4_MS)
         k[-1, 1:6] = [100.0, 104.0, 99.8, 100.1, 150.0]

@@ -217,7 +217,9 @@ class _Api1(_Api):
         if minutes == 60:
             k = self.k4.copy(); k[:, 0] = end - H1 * np.arange(len(k), 0, -1)
             return k
-        assert minutes == 15
+        assert minutes in (15, 240)
+        if minutes == 240:  # one more chart for the divergence; a failure there does not cost the signal
+            raise RuntimeError("timeout")
         type(self).asked += 1
         k = np.zeros((100, 6)); k[:, 0] = end - 900_000 * np.arange(100, 0, -1); k[:, 1:5] = 100.0
         return k
@@ -773,7 +775,7 @@ def test_bitcoin_divergence_window_depends_only_on_the_bitcoin_chart(monkeypatch
         for tf, n in ((15, 5), (60, 4), (240, 4)):
             seen.clear()
             RS.build_signal("A", k, None, 0.0, 1.0, 1, "доджи", CFG, btc=[(tf, marker)])
-            assert [since for size, since in seen if size == len(marker)] == [marker[-n, 0]]
+            assert [since for size, since in seen if size == len(marker)] == [marker[-n, 0]] * 2  # both directions
 
 
 def test_bitcoin_divergence_is_over_after_part_of_the_move_is_won_back():
@@ -783,3 +785,19 @@ def test_bitcoin_divergence_is_over_after_part_of_the_move_is_won_back():
     assert not RS._played_out(top, np.array([99.0, 97.0, 92.0, 93.9]), 0, 0.25)  # won back 1.9 of 8
     assert RS._played_out(top, np.array([99.0, 97.0, 92.0, 94.1]), 0, 0.25)      # won back 2.1 of 8
     assert RS._played_out(np.array([100.0, 101.0]), np.array([99.0, 99.0]), 0, 0.25)  # above the peak
+
+
+def test_every_signal_checks_the_coin_and_bitcoin_on_15m_1h_4h():
+    """Owner, 2026-12-26: a tick for the coin's and for Bitcoin's divergence on all charts, in every scanner."""
+    k = _k4(); tops = _two_tops()
+    for cfg in (CFG, CFG1):
+        own = [RS.EXTRA_DIV[cfg.tf_min]] if cfg.tf_min in RS.EXTRA_DIV else []
+        own += [cfg.div_tf_min, cfg.tf_min]
+        more = [(m, tops) for m in RS.ALL_DIV if m not in own]
+        x = RS.build_signal("A", k, tops, 0.0, 1.0, 1, "доджи", RS.replace(cfg, min_confirmations=0, min_take_pct=-1e9),
+                            tops if own[0] != cfg.div_tf_min else None, [(m, tops) for m in RS.ALL_DIV], more)
+        assert [tf for tf, _, _ in x.div] == [15, 60, 240]
+    names = {1: ((60, ("RSI", "стох")),), -1: ((240, ("MACD",)),)}
+    assert RS.btc_block(1, names) == "✅ <b>Дивергенция BTC</b>\nЧас: RSI, стохастик\n⚠️ Дивергенция BTC против сделки: 4 часа"
+    assert RS.btc_block(1, {1: (), -1: names[-1]}) == "⚠️ Дивергенция BTC против сделки: 4 часа"
+    assert RS.btc_block(-1, {}) == "➖ Дивергенция BTC: нет" and "не проверена" in RS.btc_block(1, None)

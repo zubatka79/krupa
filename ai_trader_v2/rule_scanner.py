@@ -30,7 +30,6 @@ TFS = (15, 60, 240, D_MIN)
 TF_NAME = {15: "15 МИНУТ", 60: "1 ЧАС", 240: "4 ЧАСА", D_MIN: "ДЕНЬ"}
 DIV_FRAMES = {15: (15, 60, 240), 60: (15, 60, 240), 240: (15, 60, 240), D_MIN: (15, 60, 240, D_MIN)}  # where the coin is checked for a divergence
 DIV_NAME = {15: "15м", 60: "1ч", 240: "4ч", D_MIN: "день"}
-DIV_LONG = {15: "15 минут", 60: "Час", 240: "4 часа", D_MIN: "День"}
 RULE_NAME = {"Д1": "доджи", "Д2": "доджи", "Д3": "доджи", "Д4": "доджи", "М1": "перевёрнутый молот", "М2": "перевёрнутый молот",
              "М3": "молот", "П1": "поглощение", "П2": "поглощение", "П3": "поглощение", "П4": "поглощение"}
 ORDER = ("Д1", "П1", "Д2", "П2", "П3", "М1", "Д3", "М2", "П4", "Д4", "М3")  # one coin, several rules at once: the first wins
@@ -368,13 +367,7 @@ def scan(api: Any, slot: int, cfg: RuleConfig) -> Dict[str, Any]:
     found = [replace(x, coins=count[x.side], color=color(count[x.side], funding[x.symbol], (strong if x.side > 0 else 100 - strong) > limit,
                                                          bool(x.div), x.side * (closes[-1] - closes[-2]) <= 0)) for x in found]
     found.sort(key=lambda x: ((GREEN, WHITE, RED).index(x.color), -turn.get(x.symbol, 0.0)))
-    btc_div: Dict[int, List[str]] = {1: [], -1: []}
-    if found:
-        for tf in TFS[:3]:
-            for sd in (1, -1):
-                z = btc[tf][-200:]
-                if RS.find_divergence(z, sd, z[-RS.BTC_DIV_CANDLES[tf], 0], RS.BTC_DIV_RETRACE)[0]:
-                    btc_div[sd].append(DIV_NAME[tf])
+    btc_div = RS.btc_divergence([(tf, btc[tf][-200:]) for tf in RS.ALL_DIV]) if found else {1: (), -1: ()}
     return {"slot": slot, "signals": found, "checked": len(syms) - len(missing), "errors": missing + failed, "k15": k15,
             "btc_div": btc_div, "market": market}
 
@@ -398,20 +391,7 @@ def _coins(n: int) -> str:
     return f"{n} {'монете' if n % 10 == 1 and n % 100 != 11 else 'монетах'}"
 
 
-def btc_div_line(div: Dict[int, List[str]]) -> str:
-    up, down = div[1], div[-1]
-    if up and down:
-        return f"↕️ в обе стороны (вверх {', '.join(up)}; вниз {', '.join(down)})"
-    return f"⬆️ вверх ({', '.join(up)})" if up else f"⬇️ вниз ({', '.join(down)})" if down else "➖ нет"
-
-
-def coin_div_line(div: Tuple[Tuple[int, Tuple[str, ...]], ...]) -> str:
-    if not div:
-        return "➖ Дивергенция монеты: нет"
-    return "✅ <b>Дивергенция монеты</b>\n" + "\n".join(f"{DIV_LONG[tf]}: {', '.join('стохастик' if n == 'стох' else n for n in names)}" for tf, names in div)
-
-
-def card(x: RuleSignal, number: int, cfg: RuleConfig, btc_div: Dict[int, List[str]]) -> str:
+def card(x: RuleSignal, number: int, cfg: RuleConfig, btc_div: Dict[int, Tuple]) -> str:
     take, stop = x.price * (1 + x.side * cfg.take_pct / 100), x.price * (1 - x.side * cfg.stop_pct / 100)
     lines = [COLOR_TEXT[x.color],
              f"{'ЛОНГ ⬆️' if x.side > 0 else 'ШОРТ ⬇️'} {RS._link(x.symbol)} · <b>{TF_NAME[x.tf]}</b> · {RULE_NAME[x.rule]} ({x.rule})",
@@ -419,10 +399,10 @@ def card(x: RuleSignal, number: int, cfg: RuleConfig, btc_div: Dict[int, List[st
              f"Тейк <code>{RS._px(take)}</code> ({cfg.take_pct:g}%)",
              f"Стоп <code>{RS._px(stop)}</code> ({cfg.stop_pct:g}%)",
              f"Сигнал на {_coins(x.coins)}, за день: {number}" + (f" (больше {cfg.day_limit} в день лучше не брать)" if number > cfg.day_limit else "")]
-    return "\n".join(lines) + f"\n\n{coin_div_line(x.div)}\n\n₿ Дивергенция BTC: {btc_div_line(btc_div)}"
+    return "\n".join(lines) + f"\n\n{RS.div_block('монеты', x.div)}\n\n{RS.btc_block(x.side, btc_div)}"
 
 
-def messages(signals: List[Tuple[RuleSignal, int]], cfg: RuleConfig, btc_div: Dict[int, List[str]]) -> List[str]:
+def messages(signals: List[Tuple[RuleSignal, int]], cfg: RuleConfig, btc_div: Dict[int, Tuple]) -> List[str]:
     out = [card(x, n, cfg, btc_div) for x, n in signals[:cfg.max_cards]]
     rest = signals[cfg.max_cards:]
     if rest:
