@@ -182,7 +182,7 @@ class BtcDirectionTest(unittest.TestCase):
 
 
 class OwnerChangesTest(unittest.TestCase):
-    """2026-12-26: no engulfing, and the coin's own divergence on the card."""
+    """2026-12-26: the coin's own divergence is on every card, engulfing included."""
 
     def _scan(self, hits, tf_slot=16):
         slot = T0 + tf_slot * Q.M15_MS
@@ -199,10 +199,12 @@ class OwnerChangesTest(unittest.TestCase):
                 mock.patch.object(Q.RS, "find_divergence", side_effect=lambda z, sd, since, *a: self.seen.append((z[1, 0] - z[0, 0], since <= z[-1, 0])) or (("RSI",), 5)):
             return Q.scan(api, slot, Q.RuleConfig())["signals"]
 
-    def test_engulfing_never_comes(self):
+    def test_engulfing_comes_with_the_divergence_of_every_timeframe(self):
         self.seen = []
-        self.assertEqual(self._scan([("П1", 1, 2), ("П2", 1, 1), ("П3", 1, 1), ("П4", 1, 1)]), [])
-        self.assertEqual({x.rule for x in self._scan([("П4", 1, 1), ("Д4", 1, 1)])}, {"Д4"})
+        x = self._scan([("П4", 1, 1)])[0]
+        self.assertEqual((x.rule, [tf for tf, _ in x.div]), ("П4", [15, 60, 240]))
+        self.assertIn("поглощение (П4)", Q.card(x, 1, Q.RuleConfig(), {1: [], -1: []}))
+        self.assertEqual(Q.DIV_FRAMES[1440], (15, 60, 240, 1440))
 
     def test_all_three_timeframes_are_checked_with_a_usable_candle(self):
         self.seen = []
