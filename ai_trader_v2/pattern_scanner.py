@@ -1,0 +1,438 @@
+"""Pattern scanner (information only): doji and hammer on 4h candles, engulfing on day candles.
+
+After every 4h close it checks all crypto USDT perpetuals on Bybit (public data, no keys) and sends one Telegram message
+per signal: entry, take and stop. It never opens, closes or blocks trades: it has no access to the executor.
+
+The rules were fitted on Bybit candles from 2021 to December 2026 (143 coins, each coin from the day it was listed):
+    doji      4h  the tip is beyond the 5 candles to the left, Bollinger(20; 1.5) pierced and closed back, volume >= 1.2x,
+                  BTC 4h close on the side of the trade against its EMA(20); stop behind the tip, take 0.75 of the stop
+    hammer    4h  the tip is beyond the 10 candles to the left, Bollinger(20; 2.0) pierced and closed back, volume >= 1.5x,
+                  BTC 4h close on the side of the trade against its EMA(20); take 1.0 ATR, stop 1.25 ATR
+    engulfing 1d  the pair is beyond the 5 day candles to the left, body >= 0.6 ATR, BTC day close on the side of the trade
+                  against its EMA(20); take 1.2 ATR, stop 1.5 ATR
+No signal is sent 5 hours before and 1 hour after CPI / NFP / FOMC (the macro guard of the bot).
+Every signal is followed on paper (1h candles, take and stop in one candle = stop), so the real result can be read (stats()).
+"""
+from __future__ import annotations
+
+import html
+import json
+import logging
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import numpy as np
+
+from ai_trader_v2 import reversal_scanner as RS
+
+logger = logging.getLogger(__name__)
+
+H4_MIN, D_MIN = 240, 1440
+H4_MS, DAY_MS = 4 * RS.H1_MS, 24 * RS.H1_MS
+DOJI, HAMMER, ENGULF = "doji", "hammer", "engulf"
+PATTERN_NAME = {DOJI: "Доджи", HAMMER: "Молот", ENGULF: "Поглощение"}
+HAMMER_NAME = {1: "Молот", -1: "Перевёрнутый молот"}
+TF_NAME = {H4_MIN: "4ч", D_MIN: "1 день"}
+# History 2021-2026 on the same rules (news pause on): share of signals where take came before stop, number of signals.
+HISTORY = {DOJI: (62.7, 1162), HAMMER: (61.1, 1050), ENGULF: (62.9, 2023)}
+FEE_PCT = 0.10          # both sides together, as in the fitting
+STALE_MS = 20 * 60_000  # the bot was down: an older candle is not a fresh signal
+OPEN_DAYS = 35          # a paper trade still open after this long is dropped
+KV_ON, KV_SLOT, KV_OPEN, KV_DONE, KV_REPORT, KV_ERROR = (
+    "pat_scan_on", "pat_scan_slot", "pat_scan_open", "pat_scan_done", "pat_scan_report", "pat_scan_error")
+
+
+@dataclass(frozen=True)
+class PatternConfig:
+    enabled: bool = False
+    min_turnover_usd: float = 1_000_000.0
+    delay_sec: int = 5
+    requests_per_sec: float = 25.0  # shared with the other scanners
+    workers: int = 6
+    max_cards: int = 12
+
+    @staticmethod
+    def from_cfg(cfg: Optional[Dict[str, Any]]) -> "PatternConfig":
+        c, d = cfg or {}, PatternConfig()
+        return PatternConfig(**{k: type(getattr(d, k))(c.get(k, getattr(d, k))) for k in d.__dataclass_fields__})
+
+
+@dataclass(frozen=True)
+class PatSignal:
+    symbol: str
+    side: int           # 1 long, -1 short
+    pattern: str        # DOJI / HAMMER / ENGULF
+    tf: int             # 240 / 1440
+    entry: float
+    take: float
+    stop: float
+    take_pct: float
+    stop_pct: float
+    left: int           # candles to the left the tip is beyond
+    volume: float = 0.0  # volume against the average of 20 candles (0 = not used by the rule)
+    btc: str = ""       # BTC against its EMA(20), text
+
+
+# ---------------------------------------------------------------- numbers (pure)
+def ema_last(c: np.ndarray, n: int = 20) -> float:
+    a, s = 2 / (n + 1), float(c[0])
+    for x in c[1:]:
+        s += a * (float(x) - s)
+    return s
+
+
+def btc_side(k: Optional[np.ndarray]) -> int:
+    """1: the last closed BTC candle closed above its EMA(20), -1: below, 0: neither or too few candles."""
+    if k is None or len(k) < 40:
+        return 0
+    last, e = float(k[-1, 4]), ema_last(k[:, 4], 20)
+    return 1 if last > e else -1 if last < e else 0
+
+
+def _bands(k: np.ndarray, mult: float) -> Tuple[float, float]:
+    w = k[-20:, 4]
+    m, s = float(w.mean()), float(w.std())  # population deviation, as in the fitting
+    return m - mult * s, m + mult * s
+
+
+def _beyond(k: np.ndarray, side: int, n: int) -> bool:
+    """The tip of the last candle is beyond the extremes of the n candles before it."""
+    return bool(k[-1, 3] < k[-1 - n:-1, 3].min()) if side > 0 else bool(k[-1, 2] > k[-1 - n:-1, 2].max())
+
+
+def _levels(symbol: str, side: int, pattern: str, tf: int, entry: float, take_pct: float, stop_pct: float, left: int,
+            volume: float = 0.0, stop: Optional[float] = None) -> PatSignal:
+    take = entry * (1 + side * take_pct / 100)
+    stop = entry * (1 - side * stop_pct / 100) if stop is None else stop
+    return PatSignal(symbol, side, pattern, tf, entry, take, stop, take_pct, stop_pct, left, volume)
+
+
+def find_doji(symbol: str, k: np.ndarray, btc: int) -> Optional[PatSignal]:
+    """Doji on the last closed 4h candle. btc: side of the BTC 4h close against its EMA(20)."""
+    if btc == 0 or len(k) < 45:
+        return None
+    o, h, l, c, v = (float(x) for x in k[-1, 1:6])
+    rng, body = h - l, abs(c - o)
+    atr = float(RS._atr(k)[-1])
+    vsma = float(k[-21:-1, 5].mean())
+    if rng <= 0 or atr <= 0 or body > 0.10 * rng or rng < 0.7 * atr or vsma <= 0 or v < 1.2 * vsma:
+        return None
+    up, lo = h - max(o, c), min(o, c) - l
+    side = 0
+    low, high = _bands(k, 1.5)
+    if btc > 0 and lo >= 0.5 * rng and _beyond(k, 1, 5) and l < low and c > low:
+        side = 1
+    elif btc < 0 and up >= 0.5 * rng and _beyond(k, -1, 5) and h > high and c < high:
+        side = -1
+    if not side:
+        return None
+    stop = l * 0.9985 if side > 0 else h * 1.0015
+    stop_pct = side * (1 - stop / c) * 100
+    if not 0.45 <= stop_pct <= 18.0:
+        return None
+    return _levels(symbol, side, DOJI, H4_MIN, c, 0.75 * stop_pct, stop_pct, 5, v / vsma, stop=stop)
+
+
+def find_hammer(symbol: str, k: np.ndarray, btc: int) -> Optional[PatSignal]:
+    """Hammer (long) / inverted hammer (short) on the last closed 4h candle."""
+    if btc == 0 or len(k) < 45:
+        return None
+    o, h, l, c, v = (float(x) for x in k[-1, 1:6])
+    rng, body = h - l, abs(c - o)
+    atr = float(RS._atr(k)[-1])
+    vsma = float(k[-21:-1, 5].mean())
+    if rng <= 0 or atr <= 0 or not 0.10 * rng < body <= 0.30 * rng or vsma <= 0 or v < 1.5 * vsma:
+        return None
+    up, lo = h - max(o, c), min(o, c) - l
+    side = 0
+    low, high = _bands(k, 2.0)
+    if btc > 0 and lo >= 2 * body and up <= 0.15 * rng and _beyond(k, 1, 10) and l < low and c > low:
+        side = 1
+    elif btc < 0 and up >= 2 * body and lo <= 0.15 * rng and _beyond(k, -1, 10) and h > high and c < high:
+        side = -1
+    if not side:
+        return None
+    atr_pct = atr / c * 100
+    if not 0.45 <= 1.25 * atr_pct <= 25.0:
+        return None
+    return _levels(symbol, side, HAMMER, H4_MIN, c, 1.0 * atr_pct, 1.25 * atr_pct, 10, v / vsma)
+
+
+def find_engulf(symbol: str, k: np.ndarray, btc: int) -> Optional[PatSignal]:
+    """Engulfing on the last two closed day candles. btc: side of the BTC day close against its EMA(20)."""
+    if btc == 0 or len(k) < 40 or k[-1, 0] - k[-2, 0] != DAY_MS:
+        return None
+    po, ph, pl, pc = (float(x) for x in k[-2, 1:5])
+    o, h, l, c = (float(x) for x in k[-1, 1:5])
+    pbody, body, prng = pc - po, c - o, ph - pl
+    atr = float(RS._atr(k)[-1])
+    if prng <= 0 or atr <= 0 or abs(pbody) <= 0.10 * prng or abs(body) < 0.6 * atr:
+        return None
+    side = 1 if body > 0 else -1
+    if side != btc or pbody * side >= 0 or (c - po) * side < 0 or (o - pc) * side > 0.0005 * pc:
+        return None
+    before = k[-7:-2]  # the 5 candles to the left of the pair (the pair is k[-2] and k[-1])
+    if side > 0 and min(pl, l) > before[:, 3].min():
+        return None
+    if side < 0 and max(ph, h) < before[:, 2].max():
+        return None
+    atr_pct = atr / c * 100
+    if not 0.5 <= 1.5 * atr_pct <= 28.0:
+        return None
+    return _levels(symbol, side, ENGULF, D_MIN, c, 1.2 * atr_pct, 1.5 * atr_pct, 5)
+
+
+# ---------------------------------------------------------------- one pass over the market
+def due_frames(slot: int) -> List[int]:
+    return [H4_MIN] + ([D_MIN] if slot % DAY_MS == 0 else [])
+
+
+def closed(api: Any, symbol: str, tf: int, slot: int, limit: int = 200) -> Optional[np.ndarray]:
+    k = api.klines(symbol, tf, slot, limit)
+    return k if k is not None and len(k) and RS.close_time(k[-1, 0], tf) == RS.last_close(slot, tf) else None
+
+
+def scan(api: Any, slot: int, cfg: PatternConfig) -> Dict[str, Any]:
+    """All signals of the candles that closed at `slot`."""
+    due = due_frames(slot)
+
+    def need(symbol: str, tf: int) -> np.ndarray:
+        k = closed(api, symbol, tf, slot)
+        if k is None:  # a few seconds after the close the candle can be late
+            time.sleep(getattr(api, "retry_wait", 0.0))
+            k = closed(api, symbol, tf, slot)
+        if k is None:
+            raise RuntimeError("нет закрытой свечи BTC")
+        return k
+
+    btc = {tf: btc_side(need("BTCUSDT", tf)) for tf in due}
+    turn = api.turnovers()
+    syms = [s for s in api.symbols() if turn.get(s, 0.0) >= cfg.min_turnover_usd]
+    if not syms:
+        raise RuntimeError("пустой список пар")
+    missing: List[str] = []
+
+    def one(s: str) -> List[PatSignal]:
+        try:
+            out: List[PatSignal] = []
+            k4 = closed(api, s, H4_MIN, slot)
+            if k4 is None:
+                missing.append(s)
+                return out
+            for found in (find_doji(s, k4, btc[H4_MIN]), find_hammer(s, k4, btc[H4_MIN])):
+                if found is not None:
+                    out.append(found)
+            if D_MIN in due:
+                kd = closed(api, s, D_MIN, slot)
+                found = find_engulf(s, kd, btc[D_MIN]) if kd is not None else None
+                if found is not None:
+                    out.append(found)
+            return out
+        except Exception as exc:
+            logger.info("Pattern scan %s: %s", s, exc)
+            missing.append(s)
+            return []
+
+    with ThreadPoolExecutor(max_workers=max(cfg.workers, 1), thread_name_prefix="pat-load") as pool:
+        found = [x for r in pool.map(one, syms) for x in r]
+        late = list(missing)
+        if late:  # right after the close a candle can be a few seconds late
+            missing.clear()
+            time.sleep(getattr(api, "retry_wait", 0.0))
+            found += [x for r in pool.map(one, late) for x in r]
+    if len(missing) > len(syms) / 2:
+        raise RuntimeError(f"не загрузилось {len(missing)} пар из {len(syms)}")
+    found.sort(key=lambda x: -turn.get(x.symbol, 0.0))
+    return {"slot": slot, "signals": found, "checked": len(syms) - len(missing), "errors": sorted(missing), "btc": btc}
+
+
+# ---------------------------------------------------------------- paper result
+def follow(t: Dict[str, Any], k1h: np.ndarray) -> Optional[Dict[str, Any]]:
+    """Closed 1h candles after the entry: the finished trade, or None while it is open. Take and stop in one candle = stop."""
+    sd = t["side"]
+    for x in k1h[k1h[:, 0] >= t["next"]]:
+        hit_stop = x[3] <= t["stop"] if sd > 0 else x[2] >= t["stop"]
+        hit_take = x[2] >= t["take"] if sd > 0 else x[3] <= t["take"]
+        t["next"] = int(x[0]) + RS.H1_MS
+        if hit_stop or hit_take:
+            return {"s": t["s"], "side": sd, "pat": t["pat"], "tf": t["tf"], "t": t["t"], "win": int(not hit_stop),
+                    "tp": t["tp"], "sl": t["sl"], "end": t["next"]}
+    return None
+
+
+# ---------------------------------------------------------------- text
+def card(x: PatSignal) -> str:
+    long = x.side > 0
+    name = HAMMER_NAME[x.side] if x.pattern == HAMMER else PATTERN_NAME[x.pattern]
+    btc_dir = "выше" if long else "ниже"
+    tf = "4ч" if x.tf == H4_MIN else "1Д"
+    lines = [f"{'🟢 ЛОНГ' if long else '🔴 ШОРТ'} {RS._link(x.symbol)} · <b>{TF_NAME[x.tf]}</b> · {name}",
+             f"Вход <code>{RS._px(x.entry)}</code>",
+             f"Тейк <code>{RS._px(x.take)}</code> +{x.take_pct:.1f}%  Стоп <code>{RS._px(x.stop)}</code> −{x.stop_pct:.1f}%"]
+    if x.pattern == ENGULF:
+        lines.append(f"✅ Пара {'ниже' if long else 'выше'} всех {x.left} дневных свечей слева")
+    else:
+        lines.append(f"✅ Тень {'ниже' if long else 'выше'} всех {x.left} свечей слева")
+        lines.append(f"✅ Прокол Боллинджера и возврат внутрь (20; {1.5 if x.pattern == DOJI else 2.0:g})")
+        lines.append(f"✅ Объём {x.volume:.1f}× от среднего")
+    lines.append(f"✅ BTC {tf} {btc_dir} EMA 20 ({'рынок вверх' if long else 'рынок вниз'})")
+    if x.tf == H4_MIN:
+        lines.append("✅ Новостей CPI/NFP/FOMC рядом нет")
+    wr, n = HISTORY[x.pattern]
+    lines.append(f"📊 История 2021–2026: {wr:g}% плюсов ({wr / 10:.1f} из 10), {n} сделок")
+    return "\n".join(lines)
+
+
+def messages(signals: List[PatSignal], cfg: PatternConfig) -> List[str]:
+    out = [card(x) for x in signals[:cfg.max_cards]]
+    rest = signals[cfg.max_cards:]
+    if rest:
+        out.append("<b>Ещё сигналы в эту же минуту</b>\n" + "\n".join(
+            f"{'🟢 лонг' if x.side > 0 else '🔴 шорт'} {RS._link(x.symbol)} {PATTERN_NAME[x.pattern].lower()} "
+            f"<code>{RS._px(x.entry)}</code> · тейк {RS._px(x.take)} · стоп {RS._px(x.stop)}" for x in rest))
+    return out
+
+
+def _of_ten(rows: List[Dict[str, Any]]) -> str:
+    return f"{int(sum(r['win'] for r in rows) / len(rows) * 100) / 10:.1f} из 10, сделок {len(rows)}" if rows else "пока нет"
+
+
+# ---------------------------------------------------------------- background job
+class PatternScanner:
+    def __init__(self, cfg: PatternConfig, journal: Any, send_fn: Callable[[str], None],
+                 news_pause: Optional[Callable[[datetime], bool]] = None, api: Any = None,
+                 linked: Optional[Callable[[], bool]] = None) -> None:
+        self.cfg, self.journal, self.send_fn, self.news_pause, self.api = cfg, journal, send_fn, news_pause, api
+        self.linked = linked  # is there a Telegram group for the signals; without one nothing is scanned
+        self._lock = threading.Lock()
+        self._running = False
+        self._fails: Dict[int, int] = {}
+        self._next_try_ms = 0
+
+    def is_on(self) -> bool:
+        return self.cfg.enabled and str(self.journal.get_kv(KV_ON, "1") or "1") == "1"
+
+    def set_on(self, on: bool) -> None:
+        self.journal.set_kv(KV_ON, "1" if on else "0")
+
+    def _json(self, key: str, empty: Any) -> Any:
+        try:
+            return json.loads(self.journal.get_kv(key, "") or "null") or empty
+        except ValueError:
+            return empty
+
+    def tick(self, now_ms: int) -> bool:
+        """Called by the scanner clock; starts a background thread when a 4h candle has closed. Never raises."""
+        try:
+            slot = now_ms // H4_MS * H4_MS
+            if not self.is_on() or (self.linked and not self.linked()) or now_ms - slot < self.cfg.delay_sec * 1000 or now_ms < self._next_try_ms:
+                return False
+            if int(self.journal.get_kv(KV_SLOT, "0") or "0") >= slot:
+                return False
+            if now_ms - slot > STALE_MS:  # the bot was down: an old candle is not a fresh signal
+                self.journal.set_kv(KV_SLOT, str(slot))
+                return False
+            with self._lock:
+                if self._running:
+                    return False
+                self._running = True
+            try:
+                threading.Thread(target=self._work, args=(slot,), name="pattern-scan", daemon=True).start()
+            except Exception:
+                self._running = False
+                raise
+            return True
+        except Exception as exc:
+            logger.warning("Pattern scanner tick failed (no trading impact): %s", exc)
+            return False
+
+    def _work(self, slot: int) -> None:
+        try:
+            self.run(slot)
+        except Exception as exc:
+            logger.warning("Pattern scan failed (no trading impact): %s", exc)
+            n = self._fails[slot] = self._fails.get(slot, 0) + 1
+            self._next_try_ms = int(time.time() * 1000) + 30_000
+            when = datetime.now(RS.WARSAW).strftime("%d.%m %H:%M")
+            self.journal.set_kv(KV_ERROR, f"ошибка проверки {when}: {str(exc)[:150]}")
+            if n >= 3:
+                self.journal.set_kv(KV_SLOT, str(slot))
+                self._fails.clear()
+        finally:
+            with self._lock:
+                self._running = False
+
+    def run(self, slot: int) -> List[PatSignal]:
+        """One 4h close: update the paper trades, find signals, send them."""
+        api = self.api or RS.BybitPublic(self.cfg.requests_per_sec)
+        res = scan(api, slot, self.cfg)
+        still = self._update_open(api, slot)
+        paused = bool(self.news_pause and self.news_pause(datetime.fromtimestamp(slot / 1000, tz=timezone.utc)))
+        fresh: List[PatSignal] = [] if paused else res["signals"]
+        for x in fresh:
+            still.append({"s": x.symbol, "side": x.side, "pat": x.pattern, "tf": x.tf, "t": slot, "next": slot, "entry": x.entry,
+                          "take": x.take, "stop": x.stop, "tp": round(x.take_pct, 3), "sl": round(x.stop_pct, 3)})
+        # state first: a restart in the middle must not send the same signals twice
+        self.journal.set_kv(KV_OPEN, json.dumps(still))
+        self.journal.set_kv(KV_SLOT, str(slot))
+        for text in messages(fresh, self.cfg):
+            self.send_fn(text)
+        self.journal.set_kv(KV_REPORT, json.dumps({"slot": slot, "done": int(time.time() * 1000), "checked": res["checked"], "errors": res["errors"],
+                                                   "signals": len(fresh), "paused": len(res["signals"]) if paused else 0}))
+        self.journal.set_kv(KV_ERROR, "")
+        logger.info("Pattern scan done: %d coins, %d signals", res["checked"], len(fresh))
+        return fresh
+
+    def _update_open(self, api: Any, slot: int) -> List[Dict[str, Any]]:
+        still, done = [], self._json(KV_DONE, [])
+        before = len(done)
+        for t in self._json(KV_OPEN, []):
+            if slot - t["t"] > OPEN_DAYS * DAY_MS:
+                continue
+            try:
+                k = api.klines(t["s"], 60, slot, 1000)
+                r = follow(t, k) if k is not None and len(k) else None
+            except Exception as exc:
+                logger.info("Pattern scan, paper trade %s: %s", t["s"], exc)
+                r = None
+            if r is None:
+                still.append(t)
+            else:
+                done.append(r)
+        if len(done) != before:
+            self.journal.set_kv(KV_DONE, json.dumps(done[-3000:]))
+        return still
+
+    # ---- texts for the buttons
+    def status(self) -> str:
+        r, err = self._json(KV_REPORT, {}), self.journal.get_kv(KV_ERROR, "") or ""
+        out = ["<b>СИГНАЛЫ: ДОДЖИ, МОЛОТ, ПОГЛОЩЕНИЕ</b>" + ("" if self.is_on() else ": выключен")]
+        if err:
+            out.append("⚠️ " + html.escape(err))
+        if r:
+            t = datetime.fromtimestamp(r["slot"] / 1000, tz=RS.WARSAW).strftime("%d.%m %H:%M")
+            out.append(f"свеча {t}, готово через {max(0, (r['done'] - r['slot']) // 1000)} с: монет {r['checked']}, сигналов {r['signals']}")
+            if r["paused"]:
+                out.append(f"• пауза на новости, не отправлено: {r['paused']}")
+            if r["errors"]:
+                out.append(f"⚠️ не загрузились: {RS._names(r['errors'])}")
+        elif not err:
+            out.append("ещё не проверял после обновления")
+        return "\n".join(out)
+
+    def stats(self) -> str:
+        """How the signals really ended: take before stop (paper trades on 1h candles)."""
+        done, still = self._json(KV_DONE, []), self._json(KV_OPEN, [])
+        out = ["📊 <b>ИТОГИ СИГНАЛОВ</b>", "Сколько раз тейк сработал раньше стопа. Считается каждый присланный сигнал.", ""]
+        if not done:
+            return "\n".join(out + [f"Закрытых сигналов пока нет, открытых {len(still)}."])
+        net = sum(r["tp"] - FEE_PCT if r["win"] else -r["sl"] - FEE_PCT for r in done) / len(done)
+        out += [f"Все: <b>{_of_ten(done)}</b>", f"В среднем за сделку после комиссий: {net:+.2f}%", f"Ещё открыто: {len(still)}", ""]
+        for pat in (DOJI, HAMMER, ENGULF):
+            rows = [r for r in done if r["pat"] == pat]
+            out.append(f"{PATTERN_NAME[pat]}: {_of_ten(rows)} (в истории {HISTORY[pat][0] / 10:.1f} из 10)")
+        return "\n".join(out)
