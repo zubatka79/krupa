@@ -497,8 +497,9 @@ class VikaRunner:
                         for k in ("1d", "1w", "1mo")}  # day, week, month
         self.tg.rev_big = self.rev_big
         # 11 fixed rules on 15m / 1h / 4h / day candles: Telegram information only, never touches trades
-        self.rule_scanner = RULES.RuleScanner(RULES.RuleConfig.from_cfg(cfg.get("rule_scanner")), self.journal, send_fn=self._notify_scanner,
-                                              news_pause=lambda t: self.macro_guard.evaluate(t).in_blackout)
+        self.rule_scanner = RULES.RuleScanner(RULES.RuleConfig.from_cfg(cfg.get("rule_scanner")), self.journal, send_fn=self.tg.enqueue_rules,
+                                              news_pause=lambda t: self.macro_guard.evaluate(t).in_blackout,
+                                              linked=lambda: bool(self.tg.rules_chat()))
         self.tg.rule_scanner = self.rule_scanner
         self._news_lock = threading.Lock()
         self._news_running = False
@@ -1119,6 +1120,7 @@ class VikaRunner:
         if self.tg is not None:
             self.tg.register_commands()
             self.tg.register_scanner_commands()
+            self.tg.register_rules_commands()
             welcome = self.tg.format_startup_welcome(lev_status) + f"\nВерсия: <code>{self.version}</code>"
             note = self.run_state.startup_note() if self.run_state else ""
             if note:

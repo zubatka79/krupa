@@ -34,6 +34,7 @@ RULE_NAME = {"Д1": "доджи", "Д2": "доджи", "Д3": "доджи", "Д4
 ORDER = ("Д1", "П1", "Д2", "П2", "П3", "М1", "Д3", "М2", "П4", "Д4", "М3")  # one coin, several rules at once: the first wins
 # coins stopped out most often while BTC was going against the trade: (hours, move of BTC in %)
 BTC_AGAINST = {"XCNUSDT": (1, 0.5), "TRXUSDT": (4, 1.5), "ETHUSDT": (24, 5.0), "LDOUSDT": (24, 3.0), "XRPUSDT": (1, 1.0), "ENAUSDT": (24, 3.0)}
+BTC_CRASH_RSI = 30  # daily RSI of BTC below this is a crash: rule Д4 (15m longs) is silent then
 FEE_PCT = 0.2      # both sides together
 WORSE = 0.0005     # the paper entry is 0.05% worse than the close
 KV_ON, KV_SLOT, KV_OPEN, KV_DONE, KV_DAY, KV_REPORT, KV_ERROR = (
@@ -206,7 +207,7 @@ def match(c: Coin, tf: int, m: Market) -> List[Tuple[str, int, int]]:
     if kind == "doji" and long:
         if tf < D_MIN and m.btc[1] < -0.4 and m.med24 < -6 and c.oi(72) <= -4:
             out.append(("Д3", 1, 1))
-        if (tf == 15 and m.btc[4] < -0.8 and m.btc[168] < -5 and not m.med24 >= -0.8 and x <= k[max(0, n - 52):n - 2, 3].min() and c.rsi(240) < 45):
+        if (tf == 15 and not m.rsi[D_MIN] < BTC_CRASH_RSI and m.btc[4] < -0.8 and m.btc[168] < -5 and not m.med24 >= -0.8 and x <= k[max(0, n - 52):n - 2, 3].min() and c.rsi(240) < 45):
             out.append(("Д4", 1, 1))
     if kind == "hammer" and side < 0 and tf == 15:
         if (m.btc[24] > 2.5 and m.rsi[240] <= 60 and stoch_k(k, n) <= 82 and not volume_ratio(k, n - 1) > 2.8 and c.rsi(D_MIN) > 38):
@@ -403,8 +404,9 @@ def _of_ten(rows: List[Dict[str, Any]]) -> str:
 # ---------------------------------------------------------------- background job
 class RuleScanner:
     def __init__(self, cfg: RuleConfig, journal: Any, send_fn: Callable[[str], None], news_pause: Optional[Callable[[datetime], bool]] = None,
-                 api: Any = None) -> None:
+                 api: Any = None, linked: Optional[Callable[[], bool]] = None) -> None:
         self.cfg, self.journal, self.send_fn, self.news_pause, self.api = cfg, journal, send_fn, news_pause, api
+        self.linked = linked  # is there a Telegram group for the signals; without one nothing is scanned
         self._lock = threading.Lock()
         self._running = False
         self._fails: Dict[int, int] = {}
@@ -426,7 +428,7 @@ class RuleScanner:
         """Called by the scanner clock; starts a background thread when a 15m candle has closed. Never raises."""
         try:
             slot = now_ms // M15_MS * M15_MS
-            if not self.is_on() or now_ms - slot < self.cfg.delay_sec * 1000 or now_ms < self._next_try_ms:
+            if not self.is_on() or (self.linked and not self.linked()) or now_ms - slot < self.cfg.delay_sec * 1000 or now_ms < self._next_try_ms:
                 return False
             if int(self.journal.get_kv(KV_SLOT, "0") or "0") >= slot:
                 return False

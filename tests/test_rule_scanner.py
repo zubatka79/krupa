@@ -96,6 +96,22 @@ class RuleTest(unittest.TestCase):
         self.assertEqual([x[0] for x in Q.match(c, 15, m)], ["Д3"])
 
 
+    def test_d4_is_silent_while_btc_crashes(self):
+        self.k15 = _flat(300)
+        self.k15[-1, 1:5] = 95.0, 95.5, 90.0, 95.1
+        coin = lambda: Q.Coin("AAAUSDT", {15: self.k15, 240: _falling()}, lambda s, tf: None, lambda s, h: float("nan"))
+        btc = {1: 0.0, 4: -2.0, 24: 0.0, 72: 0.0, 168: -9.0, 720: 0.0}
+        for rsi, want in ((29.9, []), (30.0, ["Д4"])):
+            m = _market(btc=btc, med24=-3.0, rsi={60: 50.0, 240: 50.0, 1440: rsi})
+            self.assertEqual([x[0] for x in Q.match(coin(), 15, m)], want)
+
+
+def _falling():
+    k = _flat(60, 240)
+    k[:, 4] = 200 - np.arange(60)
+    return k
+
+
 class PaperTest(unittest.TestCase):
     def _trade(self, side=1):
         return {"s": "AAAUSDT", "side": side, "rule": "Д3", "tf": 15, "t": T0, "next": T0, "coins": 1, "against": 0, "n": 1, "entry": 100.0}
@@ -170,15 +186,46 @@ class ConfigAndButtonsTest(unittest.TestCase):
             self.assertTrue(c.enabled)
             self.assertEqual((c.take_pct, c.stop_pct, len(c.skip_coins)), (2.0, 5.0, 4))
 
-    def test_buttons_in_group(self):
+    def _linked(self):
         ui = _ui()
-        ui.rule_scanner = Q.RuleScanner(Q.RuleConfig(enabled=True), ui.journal, lambda t: None)
+        ui.register_rules_commands = lambda: None
+        ui.rule_scanner = Q.RuleScanner(Q.RuleConfig(enabled=True), ui.journal, lambda t: None, linked=lambda: bool(ui.rules_chat()))
         ui._handle_update(_msg("/skaner"))
-        ui._handle_update(_press("rule_toggle"))
+        return ui
+
+    def test_own_group(self):
+        ui = self._linked()
+        now = T0 + 6_000
+        ui.send_rules("early")
+        self.assertNotIn("early", [x[1] for x in ui.sent])     # no group yet: silence, no scan
+        with mock.patch.object(ui.rule_scanner, "_work") as work:
+            self.assertFalse(ui.rule_scanner.tick(now))
+            ui._handle_update(_msg("/pravila", chat="-100"))     # the old scanner group is refused
+            self.assertEqual(ui.rules_chat(), "")
+            ui._handle_update(_msg("/pravila", chat="-200", user="8"))  # a stranger
+            self.assertEqual(ui.rules_chat(), "")
+            ui._handle_update(_msg("/pravila@vika_bot", chat="-200"))
+            self.assertEqual((ui.rules_chat(), ui.scanner_chat()), ("-200", "-100"))
+            self.assertTrue(ui.rule_scanner.tick(now))
+            work.assert_called_once()
+        ui.send_rules("signal")
+        self.assertEqual(ui.sent[-1][:2], ("-200", "signal"))
+        ui.send_scanner("old")
+        self.assertEqual(ui.sent[-1][:2], ("-100", "old"))
+
+    def test_buttons_and_no_trading_commands_there(self):
+        ui = self._linked()
+        ui._handle_update(_msg("/pravila", chat="-200"))
+        ui._handle_update(_press("rule_toggle", chat="-200", user="8"))
+        self.assertTrue(ui.rule_scanner.is_on())
+        ui._handle_update(_press("rule_toggle", chat="-200"))
         self.assertFalse(ui.rule_scanner.is_on())
-        ui._handle_update(_press("rule_stats"))
-        self.assertEqual(ui.sent[-1][0], "-100")
+        ui._handle_update(_press("rule_stats", chat="-200"))
         self.assertIn("ИТОГИ", ui.sent[-1][1])
+        n = len(ui.sent)
+        for x in (_msg("/panic", chat="-200"), _msg("/skaner", chat="-200"), _press("panic_confirm", chat="-200")):
+            ui._handle_update(x)
+        self.assertEqual((len(ui.sent), ui.scanner_chat()), (n, "-100"))
 
 
 if __name__ == "__main__":
