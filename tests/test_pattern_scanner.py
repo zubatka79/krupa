@@ -1,5 +1,6 @@
 """Tests for 4h/1d pattern scanner (/signaly) and its dedicated Telegram group."""
 import unittest
+from unittest import mock
 from datetime import datetime, timezone
 
 import numpy as np
@@ -122,6 +123,41 @@ class _FakeApi:
 
     def klines(self, sym, tf, end_ms, limit=200):
         return self.btc4 if sym == "BTCUSDT" else self.k4
+
+
+class DivergenceTest(unittest.TestCase):
+    """2026-12-26: doji and hammer cards show the coin's own divergence on 15m, 1h and 4h."""
+
+    def _scan(self, find, klines=None):
+        k = _bars(60, P.H4_MS)
+        k[-1, 1:6] = [100.0, 104.0, 99.8, 100.1, 150.0]
+        slot = int(k[-1, 0]) + P.H4_MS
+        api = mock.Mock(klines=klines or (lambda sym, tf, end, limit=200: k if tf == P.H4_MIN else self._short(tf, end)), retry_wait=0)
+        api.symbols.return_value, api.turnovers.return_value = ["AAAUSDT"], {"AAAUSDT": 1e7}
+        with mock.patch.object(P, "due_frames", return_value=[P.H4_MIN]), mock.patch.object(P.RS, "find_divergence", side_effect=find):
+            return P.scan(api, slot, P.PatternConfig())["signals"]
+
+    @staticmethod
+    def _short(tf, end):
+        k = _bars(200, tf * 60_000)
+        k[:, 0] = [end - (200 - i) * tf * 60_000 for i in range(200)]
+        return k
+
+    def test_three_timeframes_on_the_card(self):
+        sig = self._scan(lambda z, sd, since, *a: (("RSI",), 5) if z[1, 0] - z[0, 0] != 3_600_000 else ((), 0))[0]
+        self.assertEqual(sig.div, ((15, ("RSI",)), (240, ("RSI",))))
+        self.assertIn("✅ <b>Дивергенция монеты</b>\n15 минут: RSI\n4 часа: RSI", P.card(sig))
+
+    def test_none_and_failure_keep_the_signal(self):
+        self.assertIn("➖ Дивергенция монеты: нет", P.card(self._scan(lambda *a: ((), 0))[0]))
+        k = _bars(60, P.H4_MS)
+        k[-1, 1:6] = [100.0, 104.0, 99.8, 100.1, 150.0]
+        sig = self._scan(lambda *a: ((), 0), lambda sym, tf, end, limit=200: k if tf == P.H4_MIN else None)
+        self.assertEqual(len(sig), 1)
+        self.assertIn("не проверена", P.card(sig[0]))
+
+    def test_no_line_on_engulfing(self):
+        self.assertNotIn("Дивергенция", P.card(P._levels("AAAUSDT", 1, P.ENGULF, P.D_MIN, 100.0, 5.0, 6.0, 5)))
 
 
 class PatternScannerAndGroupTest(unittest.TestCase):
