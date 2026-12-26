@@ -50,6 +50,7 @@ class RuleConfig:
     delay_sec: int = 5
     requests_per_sec: float = 25.0  # shared with the other scanners
     workers: int = 6
+    btc_hour: bool = True           # only signals in the direction BTC moved during the last hour
     day_limit: int = 5              # only a remark in the message, every signal is sent
     max_cards: int = 10
     skip_coins: Tuple[str, ...] = ("ZROUSDT", "CATIUSDT", "JELLYJELLYUSDT", "KASUSDT")
@@ -310,6 +311,8 @@ def scan(api: Any, slot: int, cfg: RuleConfig) -> Dict[str, Any]:
                 hits = [(r, sd, n, tf) for tf in due for r, sd, n in match(coin, tf, market)]
                 out = []
                 for sd in (1, -1):
+                    if cfg.btc_hour and not sd * market.btc[1] > 0:
+                        continue
                     mine = sorted((x for x in hits if x[1] == sd), key=lambda x: ORDER.index(x[0]))
                     if not mine:
                         continue
@@ -381,6 +384,7 @@ def card(x: RuleSignal, number: int, cfg: RuleConfig, btc_div: Dict[int, List[st
              f"Тейк <code>{RS._px(take)}</code> ({cfg.take_pct:g}%)",
              f"Стоп <code>{RS._px(stop)}</code> ({cfg.stop_pct:g}%)",
              f"Сила: <b>{strength(x.coins)}</b>, сигнал на {_coins(x.coins)}",
+             *(["BTC за час: ✅ в сторону сделки"] if cfg.btc_hour else []),
              f"Дивергенция на монете: {'✅ ' + ', '.join(x.div) if x.div else 'нет'}",
              f"Сигнал за день: {number}" + (f" (больше {cfg.day_limit} в день лучше не брать)" if number > cfg.day_limit else "")]
     if x.btc_against:

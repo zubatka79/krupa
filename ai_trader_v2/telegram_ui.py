@@ -448,7 +448,8 @@ class VikaTelegramUI:
     def format_rules_panel(self) -> str:
         c = self.rule_scanner.cfg
         return (f"🎯 <b>СИГНАЛЫ ПО 11 ПРАВИЛАМ</b>\nДоджи, молот, поглощение на 15м, 1ч, 4ч и дне. Тейк {c.take_pct:g}%, стоп {c.stop_pct:g}%.\n"
-                f"Только сигналы, сделки по ним не открываются.\n\n{'🟢 ВКЛ' if self.rule_scanner.is_on() else '⚪ ВЫКЛ'}")
+                + ("Только когда BTC за последний час идёт в сторону сделки.\n" if c.btc_hour else "")
+                + f"Только сигналы, сделки по ним не открываются.\n\n{'🟢 ВКЛ' if self.rule_scanner.is_on() else '⚪ ВЫКЛ'}")
 
     def register_rules_commands(self) -> None:
         cid = self.rules_chat()

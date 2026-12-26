@@ -136,6 +136,26 @@ def _sig(sym="AAAUSDT", side=1, coins=1, against=False):
     return Q.RuleSignal(sym, side, "Д3", 15, 100.0, T0, against, ("15м",), coins)
 
 
+class BtcDirectionTest(unittest.TestCase):
+    def test_only_with_btc(self):
+        slot = T0 + 86_400_000 * 50 + Q.M15_MS  # only the 15m candle closes here
+
+        def klines(sym, tf, end, limit=200):
+            n = min(limit, 1000)
+            k = _flat(n, tf)
+            k[:, 0] = RS.last_close(end, tf) - (n - np.arange(n)) * tf * 60_000
+            if sym == "BTCUSDT" and tf == 15:
+                k[-1, 4] = self.btc
+            return k
+
+        api = mock.Mock(klines=klines, retry_wait=0)
+        api.symbols.return_value, api.turnovers.return_value = ["AAAUSDT"], {"AAAUSDT": 1e7}
+        with mock.patch.object(Q, "match", return_value=[("Д4", 1, 1), ("М2", -1, 1)]):
+            for self.btc, want in ((102.0, [1]), (99.0, [-1]), (100.5, [])):
+                self.assertEqual([x.side for x in Q.scan(api, slot, Q.RuleConfig())["signals"]], want)
+            self.assertEqual(len(Q.scan(api, slot, Q.RuleConfig(btc_hour=False))["signals"]), 2)
+
+
 class RunTest(unittest.TestCase):
     def _run(self, sc, slot, signals):
         res = {"slot": slot, "signals": signals, "checked": 5, "errors": [], "k15": {x.symbol: _flat(5) for x in signals}, "btc_div": {1: [], -1: ["15м"]}}

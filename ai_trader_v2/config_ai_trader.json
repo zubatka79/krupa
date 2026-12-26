@@ -92,7 +92,7 @@
   "reversal_scanner_1d": {"enabled": true, "tf_min": 1440, "div_tf_min": 240, "min_bars": 60, "min_confirmations": 2, "big_body_atr": 0.5, "tail_rejection": true, "max_weak": 5, "min_body_pct": 2.0, "min_take_pct": 1.0, "min_turnover_usd": 1000000, "delay_sec": 5},
   "reversal_scanner_1w": {"enabled": true, "tf_min": 10080, "div_tf_min": 1440, "min_bars": 30, "min_confirmations": 2, "big_body_atr": 0.5, "tail_rejection": true, "max_weak": 5, "min_body_pct": 2.0, "min_take_pct": 1.0, "min_turnover_usd": 1000000, "delay_sec": 5},
   "reversal_scanner_1mo": {"enabled": true, "tf_min": 43200, "div_tf_min": 10080, "min_bars": 15, "min_confirmations": 2, "big_body_atr": 0.5, "tail_rejection": true, "max_weak": 5, "min_body_pct": 2.0, "min_take_pct": 1.0, "min_turnover_usd": 1000000, "delay_sec": 5},
-  "rule_scanner": {"enabled": true, "take_pct": 2.0, "stop_pct": 5.0, "min_turnover_usd": 1000000, "delay_sec": 5, "day_limit": 5, "skip_coins": ["ZROUSDT", "CATIUSDT", "JELLYJELLYUSDT", "KASUSDT"]},
+  "rule_scanner": {"enabled": true, "take_pct": 2.0, "stop_pct": 5.0, "min_turnover_usd": 1000000, "delay_sec": 5, "btc_hour": true, "day_limit": 5, "skip_coins": ["ZROUSDT", "CATIUSDT", "JELLYJELLYUSDT", "KASUSDT"]},
   "news_watch": {"enabled": true, "model": "claude-haiku-5-5", "fallback_model": "claude-haiku-4-5", "max_llm_calls_per_day": 120, "max_headlines_per_call": 25, "lookback_hours": 6, "freeze_hours": [24, 72], "use_bybit_announcements": true, "poll_minutes": 5, "auto_freeze_hours": 2},
   "cooldown_bars_long": 2,
   "cooldown_bars_short": 2,
