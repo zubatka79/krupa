@@ -54,6 +54,7 @@ from ai_trader_v2.diagnostics import BotDiagnostics
 from ai_trader_v2 import quality_monitor as QM
 from ai_trader_v2 import news_watch as NW
 from ai_trader_v2 import reversal_scanner as RS
+from ai_trader_v2 import rule_scanner as RULES
 from ai_trader_v2 import variant7 as V7
 from ai_trader_v2 import mode_alerts as MA
 from ai_trader_v2 import own_rules as OWN
@@ -495,6 +496,11 @@ class VikaRunner:
         self.rev_big = {k: RS.ReversalScanner(RS.ScanConfig.from_cfg(cfg.get(f"reversal_scanner_{k}")), self.journal, send_fn=self._notify_scanner)
                         for k in ("1d", "1w", "1mo")}  # day, week, month
         self.tg.rev_big = self.rev_big
+        # 11 fixed rules on 15m / 1h / 4h / day candles: Telegram information only, never touches trades
+        self.rule_scanner = RULES.RuleScanner(RULES.RuleConfig.from_cfg(cfg.get("rule_scanner")), self.journal, send_fn=self.tg.enqueue_rules,
+                                              news_pause=lambda t: self.macro_guard.evaluate(t).in_blackout,
+                                              linked=lambda: bool(self.tg.rules_chat()))
+        self.tg.rule_scanner = self.rule_scanner
         self._news_lock = threading.Lock()
         self._news_running = False
         self._news_last_mono: Optional[float] = None
@@ -1114,6 +1120,7 @@ class VikaRunner:
         if self.tg is not None:
             self.tg.register_commands()
             self.tg.register_scanner_commands()
+            self.tg.register_rules_commands()
             welcome = self.tg.format_startup_welcome(lev_status) + f"\nВерсия: <code>{self.version}</code>"
             note = self.run_state.startup_note() if self.run_state else ""
             if note:
@@ -1133,7 +1140,7 @@ class VikaRunner:
         stall_guard.start()
 
         threading.Thread(target=RS.run_scheduler, name="reversal-clock", daemon=True,
-                         args=([self.rev_scanner, self.rev_scanner_1h, *self.rev_big.values()], self._stop_evt)).start()
+                         args=([self.rev_scanner, self.rev_scanner_1h, *self.rev_big.values(), self.rule_scanner], self._stop_evt)).start()
 
         while not self._stop_evt.is_set():
             stall_guard.beat()

@@ -63,6 +63,10 @@ SCANNER_CMD = "/skaner"
 KV_SCANNER_CHAT = "scanner_chat_id"
 SCANNER_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки сканера", "callback_data": "scanner_panel"}]]}
 SCANNER_CALLBACKS = ("rev_toggle", "rev_now", "rev_test", "rev1_toggle", "rev1_now", "revb_toggle", "scan_errors", "scanner_panel")
+# The 11 rules have a group of their own, linked by /pravila; nothing is scanned or sent before that.
+RULES_CMD = "/pravila"
+KV_RULES_CHAT = "rules_chat_id"
+RULES_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки", "callback_data": "rule_panel"}, {"text": "📊 Итоги", "callback_data": "rule_stats"}]]}
 
 
 def is_scanner_callback(cdata: str) -> bool:
@@ -105,6 +109,7 @@ class VikaTelegramUI:
         self.skipped: Any = None  # SkippedJournal, attached by the runner
         self.rev_scanner: Any = None  # ReversalScanner, attached by the runner
         self.rev_scanner_1h: Any = None  # the same for 1h candles
+        self.rule_scanner: Any = None  # RuleScanner (11 fixed rules)
         self.rev_big: Dict[str, Any] = {}  # day / week / month scanners by "1d", "1w", "1mo"
         self.executor = executor
         self.journal = journal
@@ -216,6 +221,8 @@ class VikaTelegramUI:
             return False
         if reply_markup is None and target_chat == VikaTelegramUI.scanner_chat(self):
             reply_markup = SCANNER_PANEL_KB  # the trading menu never appears in the scanner group
+        if reply_markup is None and target_chat == VikaTelegramUI.rules_chat(self):
+            reply_markup = RULES_PANEL_KB
         payload: Dict[str, Any] = {
             "chat_id": target_chat,
             "text": text[:4090],
@@ -257,6 +264,8 @@ class VikaTelegramUI:
             moved = (data.get("parameters") or {}).get("migrate_to_chat_id")
             if moved and target_chat == self.scanner_chat():
                 self.journal.set_kv(KV_SCANNER_CHAT, str(moved))
+            if moved and target_chat == self.rules_chat():
+                self.journal.set_kv(KV_RULES_CHAT, str(moved))
             if parse_mode == "HTML" and r.status_code == 400:
                 # Fallback to plain text if any dynamic string had unexpected HTML characters
                 plain_payload = dict(payload)
@@ -302,11 +311,10 @@ class VikaTelegramUI:
                 if self._stop_evt.is_set():
                     return
                 continue
-            scanner = isinstance(text, tuple)
-            if scanner:
-                text = text[1]
+            kind, text = text if isinstance(text, tuple) else ("", text)
+            send = {"scanner": self.send_scanner, "rules": self.send_rules}.get(kind, self.send_message)
             try:
-                if not (self.send_scanner(text) if scanner else self.send_message(text)):
+                if not send(text):
                     self._note_send_error(text)
             except Exception as exc:  # never let the worker die
                 logger.warning("Telegram outgoing worker error: %s", exc)
@@ -423,6 +431,59 @@ class VikaTelegramUI:
     def _menu_scanner_rows(self) -> List[List[Dict[str, str]]]:
         """Scanner buttons of the trading menu: none once the scanner has its own group."""
         return [] if VikaTelegramUI.scanner_chat(self) else VikaTelegramUI._scanner_rows(self)
+
+    # ---- group of the 11 rules -----------------------------------------
+    def rules_chat(self) -> str:
+        journal = getattr(self, "journal", None)
+        try:
+            return str(journal.get_kv(KV_RULES_CHAT, "") or "") if journal is not None else ""
+        except Exception:
+            return ""
+
+    def _rules_kb(self) -> Dict[str, Any]:
+        on = self.rule_scanner.is_on()
+        return {"inline_keyboard": [[{"text": f"🎯 Сигналы: {'ВКЛ' if on else 'ВЫКЛ'}", "callback_data": "rule_toggle"}],
+                                    [{"text": "📊 Итоги", "callback_data": "rule_stats"}, {"text": "🛠 Проверка", "callback_data": "rule_check"}]]}
+
+    def format_rules_panel(self) -> str:
+        c = self.rule_scanner.cfg
+        return (f"🎯 <b>СИГНАЛЫ ПО 11 ПРАВИЛАМ</b>\nДоджи, молот, поглощение на 15м, 1ч, 4ч и дне. Тейк {c.take_pct:g}%, стоп {c.stop_pct:g}%.\n"
+                + ("Только когда BTC за последний час идёт в сторону сделки.\n" if c.btc_hour else "")
+                + f"Только сигналы, сделки по ним не открываются.\n\n{'🟢 ВКЛ' if self.rule_scanner.is_on() else '⚪ ВЫКЛ'}")
+
+    def register_rules_commands(self) -> None:
+        cid = self.rules_chat()
+        if not (self.enabled and cid):
+            return
+        try:
+            with self._send_lock:
+                self._send_session.post(f"{self.api_base}/setMyCommands", timeout=15, json={
+                    "commands": [{"command": RULES_CMD[1:], "description": "Настройки сигналов по 11 правилам"}],
+                    "scope": {"type": "chat", "chat_id": cid}})
+        except Exception as exc:
+            logger.warning("Telegram rules commands: %s", exc)
+
+    def send_rules(self, text: str) -> bool:
+        """A signal of the 11 rules: only to its own group, to the trading chat when the group refuses it."""
+        cid = self.rules_chat()
+        if not cid:
+            return True  # not linked yet: nothing is sent anywhere
+        if self.send_message(text, chat_id=cid):
+            return True
+        new_cid = self.rules_chat()
+        if new_cid != cid and self.send_message(text, chat_id=new_cid):
+            return True
+        self._note_send_error(text)
+        return self.send_message("⚠️ <i>Не дошло в группу 11 правил, присылаю сюда.</i>\n" + text)
+
+    def enqueue_rules(self, text: str) -> None:
+        if not self.enabled:
+            return
+        self._ensure_out_worker()
+        try:
+            self._out_q.put_nowait(("rules", text))
+        except queue.Full:
+            logger.warning("Telegram outgoing queue full (%d) - dropping a rule signal", TG_QUEUE_MAX)
 
     # ---- scanner group -------------------------------------------------
     def scanner_chat(self) -> str:
@@ -1371,6 +1432,54 @@ class VikaTelegramUI:
                 logger.warning("Telegram poll retry: %s", exc)
                 time.sleep(3)
 
+    def _handle_rules_chat(self, upd: Dict[str, Any]) -> bool:
+        """Linking the group of the 11 rules and everything typed or pressed there. True: the update is dealt with."""
+        rules = getattr(self, "rule_scanner", None)
+        if rules is None or not rules.cfg.enabled:
+            return False
+        linked = self.rules_chat()
+        if "callback_query" in upd:
+            cq = upd["callback_query"]
+            cq_msg = cq.get("message", {}) or {}
+            cid, cdata = str((cq_msg.get("chat") or {}).get("id", "")), cq.get("data", "")
+            if not linked or cid != linked:
+                return False
+            if not self.is_owner(cq.get("from", {}) or {}):
+                self._answer_callback(cq["id"], "Кнопки только для владельца")
+            elif cdata == "rule_toggle":
+                rules.set_on(not rules.is_on())
+                self._answer_callback(cq["id"], f"Сигналы: {'ВКЛ' if rules.is_on() else 'ВЫКЛ'}")
+                self.edit_message_text(cid, int(cq_msg.get("message_id") or 0), self.format_rules_panel(), reply_markup=self._rules_kb())
+            elif cdata in ("rule_panel", "rule_stats", "rule_check"):
+                self._answer_callback(cq["id"])
+                if cdata == "rule_panel":
+                    self.send_message(self.format_rules_panel(), reply_markup=self._rules_kb(), chat_id=cid)
+                else:
+                    self.send_message(rules.stats() if cdata == "rule_stats" else rules.status(), chat_id=cid)
+            return True
+        msg = upd.get("message") or {}
+        chat = msg.get("chat", {}) or {}
+        cid = str(chat.get("id", ""))
+        if linked and cid == linked and msg.get("migrate_to_chat_id"):
+            self.journal.set_kv(KV_RULES_CHAT, str(msg["migrate_to_chat_id"]))
+            self.register_rules_commands()
+            return True
+        words = (msg.get("text") or "").split()
+        if words and words[0].split("@")[0].lower() == RULES_CMD:
+            if not self.is_owner(msg.get("from", {}) or {}):
+                return True
+            if chat.get("type") not in ("group", "supergroup") or cid in (self.chat_id, self.scanner_chat()):
+                self.send_message(f"Создайте новую группу, добавьте туда этого бота и напишите там {RULES_CMD}", chat_id=cid)
+                return True
+            if cid != linked:
+                self.journal.set_kv(KV_RULES_CHAT, cid)
+                self.register_rules_commands()
+                self.send_message("✅ Готово: сигналы по 11 правилам будут приходить сюда. Проверка после закрытия каждой 15-минутной свечи, "
+                                  f"если сигналов нет, бот молчит. Настройки: {RULES_CMD}", reply_markup={"remove_keyboard": True}, chat_id=cid)
+            self.send_message(self.format_rules_panel(), reply_markup=self._rules_kb(), chat_id=cid)
+            return True
+        return bool(linked and cid == linked)  # no trading commands in this group
+
     def _handle_scanner_chat(self, upd: Dict[str, Any]) -> bool:
         """Linking the scanner group and everything typed or pressed there. True: the update is dealt with."""
         linked = self.scanner_chat()
@@ -1420,7 +1529,7 @@ class VikaTelegramUI:
         return bool(linked and cid == linked)  # no trading commands in the scanner group
 
     def _handle_update(self, upd: Dict[str, Any]) -> None:
-        if self._handle_scanner_chat(upd):
+        if VikaTelegramUI._handle_rules_chat(self, upd) or self._handle_scanner_chat(upd):
             return
         if "callback_query" in upd:
             cq = upd["callback_query"]
