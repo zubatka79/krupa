@@ -32,8 +32,6 @@ DIV_NAME = {15: "15м", 60: "1ч", 240: "4ч", D_MIN: "день"}
 RULE_NAME = {"Д1": "доджи", "Д2": "доджи", "Д3": "доджи", "Д4": "доджи", "М1": "перевёрнутый молот", "М2": "перевёрнутый молот",
              "М3": "молот", "П1": "поглощение", "П2": "поглощение", "П3": "поглощение", "П4": "поглощение"}
 ORDER = ("Д1", "П1", "Д2", "П2", "П3", "М1", "Д3", "М2", "П4", "Д4", "М3")  # one coin, several rules at once: the first wins
-# coins stopped out most often while BTC was going against the trade: (hours, move of BTC in %)
-BTC_AGAINST = {"XCNUSDT": (1, 0.5), "TRXUSDT": (4, 1.5), "ETHUSDT": (24, 5.0), "LDOUSDT": (24, 3.0), "XRPUSDT": (1, 1.0), "ENAUSDT": (24, 3.0)}
 BTC_CRASH_RSI = 30  # daily RSI of BTC below this is a crash: rule Д4 (15m longs) is silent then
 FEE_PCT = 0.2      # both sides together
 WORSE = 0.0005     # the paper entry is 0.05% worse than the close
@@ -69,7 +67,6 @@ class RuleSignal:
     tf: int
     price: float
     since: int         # open time of the first candle of the pattern
-    btc_against: bool = False
     div: Tuple[str, ...] = ()
     coins: int = 1     # how many coins gave a signal in the same direction at the same moment
 
@@ -324,8 +321,7 @@ def scan(api: Any, slot: int, cfg: RuleConfig) -> Dict[str, Any]:
                         z = coin.k(f)
                         if z is not None and RS.find_divergence(z[-200:], sd, since)[0]:
                             div.append(DIV_NAME[f])
-                    hrs, pct = BTC_AGAINST.get(s, (1, 1e9))
-                    out.append(RuleSignal(s, sd, r, tf, float(k15[s][-1, 4]), int(since), -sd * market.btc[hrs] > pct, tuple(div)))
+                    out.append(RuleSignal(s, sd, r, tf, float(k15[s][-1, 4]), int(since), tuple(div)))
                 return out
             except Exception as exc:
                 logger.info("Rule scan %s: %s", s, exc)
@@ -357,7 +353,7 @@ def follow(t: Dict[str, Any], k15: np.ndarray, cfg: RuleConfig) -> Optional[Dict
         hit_take = x[2] >= take if sd > 0 else x[3] <= take
         t["next"] = int(x[0]) + M15_MS
         if hit_stop or hit_take:
-            return {**{a: t[a] for a in ("s", "side", "rule", "tf", "t", "coins", "against", "n")}, "win": int(not hit_stop), "end": t["next"]}
+            return {**{a: t[a] for a in ("s", "side", "rule", "tf", "t", "coins", "n")}, "win": int(not hit_stop), "end": t["next"]}
     return None
 
 
@@ -387,8 +383,6 @@ def card(x: RuleSignal, number: int, cfg: RuleConfig, btc_div: Dict[int, List[st
              *(["BTC за час: ✅ в сторону сделки"] if cfg.btc_hour else []),
              f"Дивергенция на монете: {'✅ ' + ', '.join(x.div) if x.div else 'нет'}",
              f"Сигнал за день: {number}" + (f" (больше {cfg.day_limit} в день лучше не брать)" if number > cfg.day_limit else "")]
-    if x.btc_against:
-        lines.append("⚠️ BTC против, на этой монете такие сделки раньше чаще ловили стоп")
     return "\n".join(lines) + f"\n\n₿ Дивергенция BTC: {btc_div_line(btc_div)}"
 
 
@@ -397,7 +391,7 @@ def messages(signals: List[Tuple[RuleSignal, int]], cfg: RuleConfig, btc_div: Di
     rest = signals[cfg.max_cards:]
     if rest:
         out.append("<b>Ещё сигналы в эту же минуту</b>\n" + "\n".join(
-            f"{'🟢' if x.side > 0 else '🔴'} {RS._link(x.symbol)} {TF_NAME[x.tf].lower()} <code>{RS._px(x.price)}</code>{' ⚠️' if x.btc_against else ''}" for x, _ in rest))
+            f"{'🟢' if x.side > 0 else '🔴'} {RS._link(x.symbol)} {TF_NAME[x.tf].lower()} <code>{RS._px(x.price)}</code>" for x, _ in rest))
     return out
 
 
@@ -487,8 +481,8 @@ class RuleScanner:
         number = seen.get("n", 0) if seen.get("day") == day else 0
         numbered = [(x, number + i + 1) for i, x in enumerate(fresh)]
         for x, i in numbered:
-            still.append({"s": x.symbol, "side": x.side, "rule": x.rule, "tf": x.tf, "t": slot, "next": slot, "coins": x.coins,
-                          "against": int(x.btc_against), "n": i, "entry": x.price * (1 + x.side * WORSE)})
+            still.append({"s": x.symbol, "side": x.side, "rule": x.rule, "tf": x.tf, "t": slot, "next": slot, "coins": x.coins, "n": i,
+                          "entry": x.price * (1 + x.side * WORSE)})
         # state first: a restart in the middle must not send the same signals twice
         self.journal.set_kv(KV_OPEN, json.dumps(still))
         self.journal.set_kv(KV_DAY, json.dumps({"day": day, "n": number + len(fresh)}))
@@ -549,7 +543,7 @@ class RuleScanner:
         out += [f"Все: <b>{_of_ten(done)}</b>", f"В среднем за сделку после комиссий: {net:+.2f}%", f"Ещё открыто: {len(still)}", "В ноль выходит при 7.4 из 10.", "",
                 f"Первые {self.cfg.day_limit} за день: {_of_ten(pick(lambda r: r['n'] <= self.cfg.day_limit))}", "",
                 f"Сильные: {_of_ten(pick(lambda r: r['coins'] >= 5))}", f"Средние: {_of_ten(pick(lambda r: 2 <= r['coins'] < 5))}",
-                f"Слабые: {_of_ten(pick(lambda r: r['coins'] < 2))}", f"С пометкой «BTC против»: {_of_ten(pick(lambda r: r['against']))}", ""]
+                f"Слабые: {_of_ten(pick(lambda r: r['coins'] < 2))}", ""]
         for rule in sorted({r["rule"] for r in done}):
             out.append(f"{rule} {RULE_NAME[rule]}: {_of_ten(pick(lambda r: r['rule'] == rule))}")
         return "\n".join(out)

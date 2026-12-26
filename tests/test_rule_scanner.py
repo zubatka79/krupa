@@ -114,7 +114,7 @@ def _falling():
 
 class PaperTest(unittest.TestCase):
     def _trade(self, side=1):
-        return {"s": "AAAUSDT", "side": side, "rule": "Д3", "tf": 15, "t": T0, "next": T0, "coins": 1, "against": 0, "n": 1, "entry": 100.0}
+        return {"s": "AAAUSDT", "side": side, "rule": "Д3", "tf": 15, "t": T0, "next": T0, "coins": 1, "n": 1, "entry": 100.0}
 
     def test_take_stop_and_both_in_one_candle(self):
         cfg = Q.RuleConfig()
@@ -132,8 +132,8 @@ def _set(k, i, j, v):
     return k
 
 
-def _sig(sym="AAAUSDT", side=1, coins=1, against=False):
-    return Q.RuleSignal(sym, side, "Д3", 15, 100.0, T0, against, ("15м",), coins)
+def _sig(sym="AAAUSDT", side=1, coins=1):
+    return Q.RuleSignal(sym, side, "Д3", 15, 100.0, T0, ("15м",), coins)
 
 
 class BtcDirectionTest(unittest.TestCase):
@@ -191,8 +191,8 @@ class RunTest(unittest.TestCase):
             work.assert_called_once()
 
     def test_text(self):
-        t = Q.card(_sig(coins=6, against=True), 6, Q.RuleConfig(), {1: ["15м"], -1: []})
-        for part in ("ЛОНГ", "102", "95", "сильный", "на 6 монетах", "BTC против", "больше 5 в день", "⬆️ вверх (15м)"):
+        t = Q.card(_sig(coins=6), 6, Q.RuleConfig(), {1: ["15м"], -1: []})
+        for part in ("ЛОНГ", "102", "95", "сильный", "на 6 монетах", "BTC за час: ✅", "больше 5 в день", "⬆️ вверх (15м)"):
             self.assertIn(part, t)
         self.assertTrue(t.rstrip().split("\n")[-1].startswith("₿"))
         self.assertEqual(Q._coins(21), "21 монете")
