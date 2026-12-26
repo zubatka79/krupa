@@ -510,7 +510,7 @@ class VikaTelegramUI:
 
     def format_patterns_panel(self) -> str:
         return ("🎯 <b>СИГНАЛЫ: ДОДЖИ, МОЛОТ, ПОГЛОЩЕНИЕ</b>\n"
-                "Доджи и молот на 4ч, поглощение на 1Д. Только по тренду BTC (EMA 20), пауза вокруг CPI/NFP/FOMC.\n"
+                "Доджи и молот на 4ч, поглощение на 1Д. Приходят все сигналы (в карточке пометка по тренду BTC или против), пауза вокруг CPI/NFP/FOMC.\n"
                 f"Только сигналы, сделки по ним не открываются.\n\n{'🟢 ВКЛ' if self.pattern_scanner.is_on() else '⚪ ВЫКЛ'}")
 
     def register_patterns_commands(self) -> None:
