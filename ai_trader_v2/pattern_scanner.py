@@ -22,14 +22,13 @@ import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
 from ai_trader_v2 import reversal_scanner as RS
-from ai_trader_v2.rule_scanner import coin_div_line
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +41,7 @@ TF_NAME = {H4_MIN: "4ч", D_MIN: "1 день"}
 # History 2021-2026 on the same rules (news pause on): share of signals where take came before stop, number of signals.
 HISTORY = {DOJI: (62.6, 1159), HAMMER: (61.0, 1046), ENGULF: (63.0, 1981)}
 HISTORY_AGAINST = {DOJI: (55.6, 2577), HAMMER: (54.7, 2711), ENGULF: (58.1, 2245)}
-DIV_FRAMES = (15, 60, 240)  # doji and hammer: where the coin is checked for a divergence (a remark on the card)
+DIV_FRAMES = RS.ALL_DIV  # doji and hammer: where the coin is checked for a divergence (a remark on the card)
 FEE_PCT = 0.10          # both sides together, as in the fitting
 STALE_MS = 20 * 60_000  # the bot was down: an older candle is not a fresh signal
 OPEN_DAYS = 35          # a paper trade still open after this long is dropped
@@ -81,6 +80,7 @@ class PatSignal:
     volume: float = 0.0  # volume against the average of 20 candles (0 = not used by the rule)
     btc_side: int = 0   # 1 BTC above EMA(20), -1 below, 0 unknown
     div: Optional[Tuple[Tuple[int, Tuple[str, ...]], ...]] = ()  # divergence on the coin: (timeframe, indicators); None = no candles
+    btc_div: Optional[Dict[int, Tuple]] = field(default_factory=dict)  # the same for Bitcoin by direction (1 up, -1 down)
 
 
 # ---------------------------------------------------------------- numbers (pure)
@@ -237,7 +237,13 @@ def scan(api: Any, slot: int, cfg: PatternConfig) -> Dict[str, Any]:
             raise RuntimeError("нет закрытой свечи BTC")
         return k
 
-    btc = {tf: btc_side(need("BTCUSDT", tf)) for tf in due}
+    btc_k = {tf: need("BTCUSDT", tf) for tf in due}
+    btc = {tf: btc_side(k) for tf, k in btc_k.items()}
+    try:
+        btc_div: Optional[Dict[int, Tuple]] = RS.btc_divergence([(tf, (btc_k[tf] if tf in btc_k else need("BTCUSDT", tf))[-200:]) for tf in DIV_FRAMES])
+    except Exception as exc:  # only a remark on the card
+        logger.info("Pattern scan, BTC divergence: %s", exc)
+        btc_div = None
     turn = api.turnovers()
     syms = [s for s in api.symbols() if turn.get(s, 0.0) >= cfg.min_turnover_usd]
     if not syms:
@@ -253,7 +259,7 @@ def scan(api: Any, slot: int, cfg: PatternConfig) -> Dict[str, Any]:
                 return out
             for found in (find_doji(s, k4, btc[H4_MIN]), find_hammer(s, k4, btc[H4_MIN])):
                 if found is not None:
-                    out.append(replace(found, div=divergence(api, found, slot, k4)))
+                    out.append(replace(found, div=divergence(api, found, slot, k4), btc_div=btc_div))
             if D_MIN in due:
                 kd = closed(api, s, D_MIN, slot)
                 found = find_engulf(s, kd, btc[D_MIN]) if kd is not None else None
@@ -314,7 +320,8 @@ def card(x: PatSignal) -> str:
         else:
             lines.append(f"✅ По тренду BTC ({tf} {btc_pos} EMA 20)")
     if x.pattern != ENGULF:
-        lines.append("❔ Дивергенция монеты: не проверена, свечи не загрузились" if x.div is None else coin_div_line(x.div))
+        lines.append("❔ Дивергенция монеты: не проверена, свечи не загрузились" if x.div is None else RS.div_block("монеты", x.div))
+        lines.append(RS.btc_block(x.side, x.btc_div))
     if x.tf == H4_MIN:
         lines.append("✅ Новостей CPI/NFP/FOMC рядом нет")
     wr, n = (HISTORY_AGAINST if against else HISTORY)[x.pattern]

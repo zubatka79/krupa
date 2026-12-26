@@ -203,7 +203,7 @@ class OwnerChangesTest(unittest.TestCase):
         self.seen = []
         x = self._scan([("П4", 1, 1)])[0]
         self.assertEqual((x.rule, [tf for tf, _ in x.div]), ("П4", [15, 60, 240]))
-        self.assertIn("поглощение (П4)", Q.card(x, 1, Q.RuleConfig(), {1: [], -1: []}))
+        self.assertIn("поглощение (П4)", Q.card(x, 1, Q.RuleConfig(), {1: (), -1: ()}))
         self.assertEqual(Q.DIV_FRAMES[1440], (15, 60, 240, 1440))
 
     def test_all_three_timeframes_are_checked_with_a_usable_candle(self):
@@ -214,14 +214,14 @@ class OwnerChangesTest(unittest.TestCase):
         self.assertEqual({Q.DIV_FRAMES[tf] for tf in (15, 60, 240)}, {(15, 60, 240)})
 
     def test_card_line(self):
-        self.assertEqual(Q.coin_div_line(((15, ("RSI", "MACD")), (240, ("стох",)))),
+        self.assertEqual(Q.RS.div_block("монеты", ((15, ("RSI", "MACD")), (240, ("стох",)))),
                          "✅ <b>Дивергенция монеты</b>\n15 минут: RSI, MACD\n4 часа: стохастик")
-        self.assertEqual(Q.coin_div_line(()), "➖ Дивергенция монеты: нет")
+        self.assertEqual(Q.RS.div_block("монеты", ()), "➖ Дивергенция монеты: нет")
 
 
 class RunTest(unittest.TestCase):
     def _run(self, sc, slot, signals):
-        res = {"slot": slot, "signals": signals, "checked": 5, "errors": [], "k15": {x.symbol: _flat(5) for x in signals}, "btc_div": {1: [], -1: ["15м"]}}
+        res = {"slot": slot, "signals": signals, "checked": 5, "errors": [], "k15": {x.symbol: _flat(5) for x in signals}, "btc_div": {1: (), -1: ((15, ("RSI",)),)}}
         with mock.patch.object(Q, "scan", return_value=res):
             return sc.run(slot)
 
@@ -254,11 +254,10 @@ class RunTest(unittest.TestCase):
             work.assert_called_once()
 
     def test_text(self):
-        t = Q.card(_sig(coins=6), 6, Q.RuleConfig(), {1: ["15м"], -1: []})
-        self.assertEqual(Q.card(_sig(), 1, Q.RuleConfig(), {1: [], -1: []}).split("\n")[0], Q.COLOR_TEXT[Q.WHITE])
-        for part in ("ЛОНГ", "102", "95", "на 6 монетах", "больше 5 в день", "⬆️ вверх (15м)"):
+        t = Q.card(_sig(coins=6), 6, Q.RuleConfig(), {1: ((15, ("RSI",)),), -1: ()})
+        self.assertEqual(Q.card(_sig(), 1, Q.RuleConfig(), {1: (), -1: ()}).split("\n")[0], Q.COLOR_TEXT[Q.WHITE])
+        for part in ("ЛОНГ", "102", "95", "на 6 монетах", "больше 5 в день", "✅ <b>Дивергенция BTC</b>\n15 минут: RSI"):
             self.assertIn(part, t)
-        self.assertTrue(t.rstrip().split("\n")[-1].startswith("₿"))
         self.assertEqual(Q._coins(21), "21 монете")
         self.assertIn("пока нет", self._scanner().stats())
 

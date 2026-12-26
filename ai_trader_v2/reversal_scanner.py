@@ -39,6 +39,9 @@ SAME_TF_DIV = (60, 240)  # these scans look for divergence on the pattern's own 
 EXTRA_DIV = {240: 15}     # one more lower timeframe for these scans
 BTC_DIV_RETRACE = 0.20  # Bitcoin: the divergence is over once a close won back this part of the move from the newer peak
 DIV_NAMES = ("RSI", "MACD", "стох")
+ALL_DIV = (15, 60, 240)            # every signal of every scanner is checked for a divergence of the coin and of Bitcoin here
+ALL_DIV_FRESH = 16                 # charts a pattern does not check by itself: the newer peak within the last N candles
+DIV_LONG = {15: "15 минут", 60: "Час", 240: "4 часа", D_MIN: "День"}
 DIV_BACK = 50                      # the older peak at most this many candles before the newer one
 DIV_PULLBACK_ATR = 2.0             # pullback between the two peaks
 BTC_DIV_CANDLES = {15: 5, 60: 4, 240: 4}  # Bitcoin: the newer peak within the last N closed candles of that chart (else 3), same for every coin
@@ -122,6 +125,7 @@ class Signal:
     rejected: bool = False  # volume confirmation given by a long tail on heavy volume
     div: Tuple = ()  # ((candle minutes, names of the indicators that diverge, candles between the peaks), ...)
     btc_div: Tuple = ()  # the same for Bitcoin
+    btc_against: Tuple = ()  # Bitcoin diverges the other way: ((candle minutes, names), ...), a warning only
     shelf: Optional[float] = None      # level pierced by the shadow while the price closed back
     shelf_equal: bool = False          # True: equal highs / lows, False: one earlier top / bottom
     taker_buy: Optional[float] = None  # share of market buys on the dojis / hammers, None = no data
@@ -389,9 +393,37 @@ def level_sweep(k: np.ndarray, n: int, side: int, pair: bool = False) -> Tuple[O
     return (float(abs(max(single))), False) if single else (None, False)
 
 
+def btc_divergence(frames: List[Tuple[int, np.ndarray]]) -> Dict[int, Tuple[Tuple[int, Tuple[str, ...]], ...]]:
+    """Fresh divergences of Bitcoin by direction (1 up, -1 down): ((candle minutes, indicators), ...)."""
+    out: Dict[int, Tuple[Tuple[int, Tuple[str, ...]], ...]] = {}
+    for sd in (1, -1):
+        got = [(tf, find_divergence(k, sd, k[-min(BTC_DIV_CANDLES.get(tf, 3), len(k)), 0], BTC_DIV_RETRACE)[0]) for tf, k in frames if len(k)]
+        out[sd] = tuple((tf, tuple(names)) for tf, names in got if names)
+    return out
+
+
+def div_block(title: str, div: Tuple) -> str:
+    """'✅ Дивергенция ...' with a line per timeframe, or one line that there is none."""
+    if not div:
+        return f"➖ Дивергенция {title}: нет"
+    names = lambda v: ", ".join("стохастик" if n == "стох" else n for n in v)
+    return f"✅ <b>Дивергенция {title}</b>\n" + "\n".join(f"{DIV_LONG[tf]}: {names(v)}" for tf, v in div)
+
+
+def btc_block(side: int, both: Optional[Dict[int, Tuple]]) -> str:
+    """Bitcoin: a tick only when it diverges in the direction of the trade, a warning when it diverges the other way."""
+    if both is None:
+        return "❔ Дивергенция BTC: не проверена, свечи не загрузились"
+    mine, against = both.get(side, ()), both.get(-side, ())
+    warn = "⚠️ Дивергенция BTC против сделки: " + ", ".join(DIV_LONG[tf].lower() for tf, _ in against) if against else ""
+    if warn and not mine:
+        return warn
+    return div_block("BTC", mine) + (f"\n{warn}" if warn else "")
+
+
 def build_signal(symbol: str, k4: np.ndarray, k1: Optional[np.ndarray], btc_pct: float, turnover: float,
                  side: int, pattern: str, cfg: ScanConfig, extra: Optional[np.ndarray] = None,
-                 btc: Optional[List[Tuple[int, np.ndarray]]] = None) -> Optional[Signal]:
+                 btc: Optional[List[Tuple[int, np.ndarray]]] = None, more: Optional[List[Tuple[int, np.ndarray]]] = None) -> Optional[Signal]:
     p = figures(k4, cfg)
     n = len(p[1]) if p else 1
     big, last = k4[-n - 1], k4[-1]
@@ -412,7 +444,11 @@ def build_signal(symbol: str, k4: np.ndarray, k1: Optional[np.ndarray], btc_pct:
     if cfg.tf_min in EXTRA_DIV:
         frames = [(EXTRA_DIV[cfg.tf_min], extra)] + frames
     div = tuple((tf,) + find_divergence(k, side, big[0]) for tf, k in frames if k is not None)
-    btc_div = tuple((tf,) + find_divergence(k, side, k[-BTC_DIV_CANDLES.get(tf, 3), 0], BTC_DIV_RETRACE) for tf, k in btc or [])
+    # the other charts; on a longer one the pattern is inside a candle that is still open: its last closed one counts
+    div += tuple((tf,) + find_divergence(k, side, min(max(big[0], k[-ALL_DIV_FRESH:][0, 0]), k[-1, 0])) for tf, k in more or [])
+    div = tuple(sorted(div, key=lambda d: d[0]))
+    btc_both = btc_divergence(btc or [])
+    btc_div = tuple((tf, names, 0) for tf, names in btc_both[side])
     level, equal = level_sweep(k4, n, side, pair=eng)
     before = k4[max(0, len(k4) - n - 21):-n - 1, 5]
     usual = float(before.mean()) if len(before) else 0.0
@@ -423,7 +459,7 @@ def build_signal(symbol: str, k4: np.ndarray, k1: Optional[np.ndarray], btc_pct:
         ok_vol=bool(last[5] > big[5] if eng else last[5] < big[5]) or rejected,  # an engulfing needs force, a doji needs calm
         ok_rsi=bool(r.min() < 30 if side > 0 else r.max() > 70),
         ok_btc=any(names for _, names, _ in btc_div),
-        ok_div=any(names for _, names, _ in div), turnover=turnover, rejected=rejected, div=div, btc_div=btc_div,
+        ok_div=any(names for _, names, _ in div), turnover=turnover, rejected=rejected, div=div, btc_div=btc_div, btc_against=btc_both[-side],
         shelf=level, shelf_equal=equal, big_volume=float(big[5] / usual) if usual > 0 else 0.0,
     )
     return s if s.confirmations >= cfg.min_confirmations - (1 if cfg.max_weak else 0) else None
@@ -595,12 +631,24 @@ def scan(api: Any, slot_end_ms: int, cfg: ScanConfig, test: bool = False) -> Dic
             return None
         return k
 
+    def extra_frame(symbol: str, minutes: int) -> Optional[np.ndarray]:
+        try:  # a chart that is only one more place to look for a divergence never costs the signal
+            return lower(symbol, minutes)
+        except Exception as exc:
+            logger.info("Reversal scan, %s min of %s for the divergence: %s", minutes, symbol, exc)
+            return None
+
+    own = ([EXTRA_DIV[cfg.tf_min]] if cfg.tf_min in EXTRA_DIV else []) + [cfg.div_tf_min] + ([cfg.tf_min] if cfg.tf_min in SAME_TF_DIV else [])
+    others = [m for m in ALL_DIV if m not in own]
     btc_frames: List[Tuple[int, np.ndarray]] = []  # Bitcoin on the same timeframes as the coins
-    for minutes in ([EXTRA_DIV[cfg.tf_min]] if cfg.tf_min in EXTRA_DIV else []) + [cfg.div_tf_min] + ([cfg.tf_min] if cfg.tf_min in SAME_TF_DIV else []):
-        k = lower("BTCUSDT", minutes)
+    for minutes in sorted(own + others):
+        load = lower if minutes in own else extra_frame
+        k = load("BTCUSDT", minutes)
         if k is None:  # a few seconds after the close the candle can be late
             time.sleep(getattr(api, "retry_wait", 0.0))
-            k = lower("BTCUSDT", minutes)
+            k = load("BTCUSDT", minutes)
+        if k is None and minutes in others:
+            continue  # only a remark on the card: the scan goes on without it
         if k is None:
             raise RuntimeError("нет закрытой свечи BTC")
         btc_frames.append((minutes, k))
@@ -628,7 +676,7 @@ def scan(api: Any, slot_end_ms: int, cfg: ScanConfig, test: bool = False) -> Dic
                 x = build_signal(s, was, cut(lower(s, cfg.div_tf_min), cfg.div_tf_min), btc_pct, turn.get(s, 0.0), side, name,
                                  replace(cfg, min_confirmations=0, max_weak=0, min_take_pct=-1e9),
                                  cut(lower(s, EXTRA_DIV[cfg.tf_min]), EXTRA_DIV[cfg.tf_min]) if cfg.tf_min in EXTRA_DIV else None,
-                                 btc_frames)
+                                 btc_frames, [(m, k) for m, k in ((m, cut(extra_frame(s, m), m)) for m in others) if k is not None and len(k)])
                 entry = float(k4[-1, 4])
                 take_pct = side * (x.take / entry - 1) * 100
                 if take_pct >= cfg.min_take_pct:
@@ -642,7 +690,8 @@ def scan(api: Any, slot_end_ms: int, cfg: ScanConfig, test: bool = False) -> Dic
                     return "ok", shape, "trend", None
             k1 = lower(s, cfg.div_tf_min)
             k15 = lower(s, EXTRA_DIV[cfg.tf_min]) if cfg.tf_min in EXTRA_DIV else None
-            x = build_signal(s, k4, k1, btc_pct, turn.get(s, 0.0), p[0], p[1], replace(cfg, min_confirmations=0, max_weak=0), k15, btc_frames)
+            x = build_signal(s, k4, k1, btc_pct, turn.get(s, 0.0), p[0], p[1], replace(cfg, min_confirmations=0, max_weak=0), k15, btc_frames,
+                             [(m, k) for m, k in ((m, extra_frame(s, m)) for m in others) if k is not None])
             if x is None:
                 return "ok", shape, "take", None
             x = _add_flow(api, x, k4, 1 if p[1] == ENGULFING else len(figures(k4, cfg)[1]), slot_end_ms, cfg)
@@ -746,6 +795,7 @@ def _card(x: Signal, tf: str) -> str:
             f"Вход <code>{_px(x.entry)}</code>\n"
             f"Тейк <code>{_px(x.take)}</code> +{x.take_pct:.1f}%  Стоп <code>{_px(x.stop)}</code> −{x.stop_pct:.1f}%\n"
             + "\n".join(lines)
+            + (f"\n⚠️ дивер на BTC против: {_div_text(tuple((tf, v, 0) for tf, v in x.btc_against))}" if x.btc_against else "")
             + (f"\n❌ {', '.join(no)}" if no else "") + (f"\n➖ нет данных: {', '.join(unknown)}" if unknown else ""))
 
 
