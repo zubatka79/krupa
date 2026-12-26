@@ -13,13 +13,14 @@ import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
 from ai_trader_v2 import reversal_scanner as RS
+from ai_trader_v2.btc_rsi_filter import R3Config, btc_rsi_series
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +34,9 @@ RULE_NAME = {"Д1": "доджи", "Д2": "доджи", "Д3": "доджи", "Д4
              "М3": "молот", "П1": "поглощение", "П2": "поглощение", "П3": "поглощение", "П4": "поглощение"}
 ORDER = ("Д1", "П1", "Д2", "П2", "П3", "М1", "Д3", "М2", "П4", "Д4", "М3")  # one coin, several rules at once: the first wins
 BTC_CRASH_RSI = 30  # daily RSI of BTC below this is a crash: rule Д4 (15m longs) is silent then
+LOW_FUNDING = 0.005  # % per 8 hours; the usual one is 0.01
+GREEN, WHITE, RED = "green", "white", "red"
+COLOR_TEXT = {GREEN: "🟢 <b>ЛУЧШЕ ОБЫЧНОГО</b>", WHITE: "⚪ <b>ОБЫЧНЫЙ</b>", RED: "🔴 <b>ЛУЧШЕ ПРОПУСТИТЬ</b>"}
 FEE_PCT = 0.2      # both sides together
 WORSE = 0.0005     # the paper entry is 0.05% worse than the close
 KV_ON, KV_SLOT, KV_OPEN, KV_DONE, KV_DAY, KV_REPORT, KV_ERROR = (
@@ -69,6 +73,7 @@ class RuleSignal:
     since: int         # open time of the first candle of the pattern
     div: Tuple[str, ...] = ()
     coins: int = 1     # how many coins gave a signal in the same direction at the same moment
+    color: str = WHITE
 
 
 # ---------------------------------------------------------------- numbers (pure)
@@ -235,6 +240,27 @@ def match(c: Coin, tf: int, m: Market) -> List[Tuple[str, int, int]]:
     return out
 
 
+def color(coins: int, funding: Optional[float], r3: bool, div: bool, pullback: bool) -> str:
+    """Green: five coins at once, or two with low funding. Red: not a single plus. History 2021-2026, take before stop:
+    green 87%, white 81%, red 71% (break-even 74%). Unknown funding never makes a signal red."""
+    low = funding is not None and funding < LOW_FUNDING
+    if coins >= 5 or (coins >= 2 and low):
+        return GREEN
+    return RED if not (coins >= 2 or low or funding is None or r3 or div or pullback) else WHITE
+
+
+def last_funding(api: Any, symbol: str, slot: int) -> Optional[float]:
+    """The last settled funding, % per 8 hours. None: no data."""
+    try:
+        rows = api.get("/v5/market/funding/history", category="linear", symbol=symbol, endTime=slot, limit=2)["list"]
+        rows = sorted((int(x["fundingRateTimestamp"]), float(x["fundingRate"])) for x in rows)
+        hours = (rows[-1][0] - rows[-2][0]) / RS.H1_MS if len(rows) > 1 else 8.0
+        return rows[-1][1] * 100 * 8 / min(max(hours, 1.0), 8.0)
+    except Exception as exc:
+        logger.info("Rule scan %s, funding: %s", symbol, exc)
+        return None
+
+
 # ---------------------------------------------------------------- one pass over the market
 def due_frames(slot: int) -> List[int]:
     return [tf for tf in TFS if slot % (tf * 60_000) == 0]
@@ -329,9 +355,13 @@ def scan(api: Any, slot: int, cfg: RuleConfig) -> Dict[str, Any]:
                 return []
 
         found = [x for r in pool.map(one, syms) for x in r]
-    count = {sd: len({x.symbol for x in found if x.side == sd}) for sd in (1, -1)}
-    found = [RuleSignal(**{**x.__dict__, "coins": count[x.side]}) for x in found]
-    found.sort(key=lambda x: -turn.get(x.symbol, 0.0))
+        count = {sd: len({x.symbol for x in found if x.side == sd}) for sd in (1, -1)}
+        funding = dict(zip([x.symbol for x in found], pool.map(lambda x: last_funding(api, x.symbol, slot), found)))
+    closes, limit = btc[15][:, 4], R3Config().threshold
+    strong = float(btc_rsi_series(closes, R3Config().period)[-1])  # R3 of the trading bot: 14 hours of BTC momentum
+    found = [replace(x, coins=count[x.side], color=color(count[x.side], funding[x.symbol], (strong if x.side > 0 else 100 - strong) > limit,
+                                                         bool(x.div), x.side * (closes[-1] - closes[-2]) <= 0)) for x in found]
+    found.sort(key=lambda x: ((GREEN, WHITE, RED).index(x.color), -turn.get(x.symbol, 0.0)))
     btc_div: Dict[int, List[str]] = {1: [], -1: []}
     if found:
         for tf in TFS[:3]:
@@ -353,15 +383,11 @@ def follow(t: Dict[str, Any], k15: np.ndarray, cfg: RuleConfig) -> Optional[Dict
         hit_take = x[2] >= take if sd > 0 else x[3] <= take
         t["next"] = int(x[0]) + M15_MS
         if hit_stop or hit_take:
-            return {**{a: t[a] for a in ("s", "side", "rule", "tf", "t", "coins", "n")}, "win": int(not hit_stop), "end": t["next"]}
+            return {**{a: t[a] for a in ("s", "side", "rule", "tf", "t", "coins", "n")}, "color": t.get("color"), "win": int(not hit_stop), "end": t["next"]}
     return None
 
 
 # ---------------------------------------------------------------- text
-def strength(coins: int) -> str:
-    return "сильный 💪" if coins >= 5 else "средний" if coins >= 2 else "слабый"
-
-
 def _coins(n: int) -> str:
     return f"{n} {'монете' if n % 10 == 1 and n % 100 != 11 else 'монетах'}"
 
@@ -375,14 +401,12 @@ def btc_div_line(div: Dict[int, List[str]]) -> str:
 
 def card(x: RuleSignal, number: int, cfg: RuleConfig, btc_div: Dict[int, List[str]]) -> str:
     take, stop = x.price * (1 + x.side * cfg.take_pct / 100), x.price * (1 - x.side * cfg.stop_pct / 100)
-    lines = [f"{'🟢 ЛОНГ' if x.side > 0 else '🔴 ШОРТ'} {RS._link(x.symbol)} · <b>{TF_NAME[x.tf]}</b> · {RULE_NAME[x.rule]} ({x.rule})",
+    lines = [COLOR_TEXT[x.color],
+             f"{'ЛОНГ ⬆️' if x.side > 0 else 'ШОРТ ⬇️'} {RS._link(x.symbol)} · <b>{TF_NAME[x.tf]}</b> · {RULE_NAME[x.rule]} ({x.rule})",
              f"Вход <code>{RS._px(x.price)}</code>",
              f"Тейк <code>{RS._px(take)}</code> ({cfg.take_pct:g}%)",
              f"Стоп <code>{RS._px(stop)}</code> ({cfg.stop_pct:g}%)",
-             f"Сила: <b>{strength(x.coins)}</b>, сигнал на {_coins(x.coins)}",
-             *(["BTC за час: ✅ в сторону сделки"] if cfg.btc_hour else []),
-             f"Дивергенция на монете: {'✅ ' + ', '.join(x.div) if x.div else 'нет'}",
-             f"Сигнал за день: {number}" + (f" (больше {cfg.day_limit} в день лучше не брать)" if number > cfg.day_limit else "")]
+             f"Сигнал на {_coins(x.coins)}, за день: {number}" + (f" (больше {cfg.day_limit} в день лучше не брать)" if number > cfg.day_limit else "")]
     return "\n".join(lines) + f"\n\n₿ Дивергенция BTC: {btc_div_line(btc_div)}"
 
 
@@ -391,7 +415,7 @@ def messages(signals: List[Tuple[RuleSignal, int]], cfg: RuleConfig, btc_div: Di
     rest = signals[cfg.max_cards:]
     if rest:
         out.append("<b>Ещё сигналы в эту же минуту</b>\n" + "\n".join(
-            f"{'🟢' if x.side > 0 else '🔴'} {RS._link(x.symbol)} {TF_NAME[x.tf].lower()} <code>{RS._px(x.price)}</code>" for x, _ in rest))
+            f"{COLOR_TEXT[x.color][0]} {'лонг' if x.side > 0 else 'шорт'} {RS._link(x.symbol)} {TF_NAME[x.tf].lower()} <code>{RS._px(x.price)}</code>" for x, _ in rest))
     return out
 
 
@@ -481,7 +505,7 @@ class RuleScanner:
         number = seen.get("n", 0) if seen.get("day") == day else 0
         numbered = [(x, number + i + 1) for i, x in enumerate(fresh)]
         for x, i in numbered:
-            still.append({"s": x.symbol, "side": x.side, "rule": x.rule, "tf": x.tf, "t": slot, "next": slot, "coins": x.coins, "n": i,
+            still.append({"s": x.symbol, "side": x.side, "rule": x.rule, "tf": x.tf, "t": slot, "next": slot, "coins": x.coins, "color": x.color, "n": i,
                           "entry": x.price * (1 + x.side * WORSE)})
         # state first: a restart in the middle must not send the same signals twice
         self.journal.set_kv(KV_OPEN, json.dumps(still))
@@ -542,8 +566,8 @@ class RuleScanner:
         net = sum(self.cfg.take_pct - FEE_PCT if r["win"] else -self.cfg.stop_pct - FEE_PCT for r in done) / len(done)
         out += [f"Все: <b>{_of_ten(done)}</b>", f"В среднем за сделку после комиссий: {net:+.2f}%", f"Ещё открыто: {len(still)}", "В ноль выходит при 7.4 из 10.", "",
                 f"Первые {self.cfg.day_limit} за день: {_of_ten(pick(lambda r: r['n'] <= self.cfg.day_limit))}", "",
-                f"Сильные: {_of_ten(pick(lambda r: r['coins'] >= 5))}", f"Средние: {_of_ten(pick(lambda r: 2 <= r['coins'] < 5))}",
-                f"Слабые: {_of_ten(pick(lambda r: r['coins'] < 2))}", ""]
+                f"🟢 Лучше обычного: {_of_ten(pick(lambda r: r.get('color') == GREEN))}", f"⚪ Обычные: {_of_ten(pick(lambda r: r.get('color') == WHITE))}",
+                f"🔴 Лучше пропустить: {_of_ten(pick(lambda r: r.get('color') == RED))}", ""]
         for rule in sorted({r["rule"] for r in done}):
             out.append(f"{rule} {RULE_NAME[rule]}: {_of_ten(pick(lambda r: r['rule'] == rule))}")
         return "\n".join(out)

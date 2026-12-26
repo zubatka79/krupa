@@ -136,6 +136,31 @@ def _sig(sym="AAAUSDT", side=1, coins=1):
     return Q.RuleSignal(sym, side, "Д3", 15, 100.0, T0, ("15м",), coins)
 
 
+class ColorTest(unittest.TestCase):
+    def test_colors(self):
+        c = lambda coins=1, funding=0.01, r3=False, div=False, back=False: Q.color(coins, funding, r3, div, back)
+        self.assertEqual([c(5), c(2, 0.004), c(4)], [Q.GREEN, Q.GREEN, Q.WHITE])
+        self.assertEqual([c(1, -0.02), c(r3=True), c(div=True), c(back=True)], [Q.WHITE] * 4)
+        self.assertEqual([c(), c(1, None)], [Q.RED, Q.WHITE])
+
+    def test_funding_per_8_hours(self):
+        rows = [{"fundingRateTimestamp": str(T0), "fundingRate": "0.0001"}, {"fundingRateTimestamp": str(T0 - 4 * RS.H1_MS), "fundingRate": "0.0009"}]
+        self.assertAlmostEqual(Q.last_funding(mock.Mock(get=lambda *a, **k: {"list": rows}), "AAAUSDT", T0), 0.02)
+        self.assertIsNone(Q.last_funding(mock.Mock(get=mock.Mock(side_effect=RuntimeError("x"))), "AAAUSDT", T0))
+
+    def test_trades_saved_before_the_colors(self):
+        old = {"s": "AAAUSDT", "side": 1, "rule": "Д3", "tf": 15, "t": T0, "next": T0, "coins": 4, "n": 1, "entry": 100.0}
+        k = _flat(5)
+        k[2, 2] = 103
+        done = Q.follow(old, k, Q.RuleConfig())
+        self.assertEqual((done["win"], done["color"]), (1, None))
+        j = _Journal()
+        j.set_kv(Q.KV_DONE, json.dumps([{"win": 1, "coins": 4, "n": 1, "rule": "П1"}, dict(done, color=Q.GREEN, win=0)]))
+        text = Q.RuleScanner(Q.RuleConfig(enabled=True), j, lambda t: None).stats()
+        self.assertIn("🟢 Лучше обычного: 0.0 из 10, сделок 1", text)
+        self.assertIn("⚪ Обычные: пока нет", text)
+
+
 class BtcDirectionTest(unittest.TestCase):
     def test_only_with_btc(self):
         slot = T0 + 86_400_000 * 50 + Q.M15_MS  # only the 15m candle closes here
@@ -172,7 +197,7 @@ class RunTest(unittest.TestCase):
         slot = T0 + 40 * Q.M15_MS
         self.assertEqual(len(self._run(sc, slot, [_sig(), _sig("BBBUSDT")])), 2)
         self.assertEqual([x.symbol for x in self._run(sc, slot + Q.M15_MS, [_sig(), _sig("CCCUSDT")])], ["CCCUSDT"])
-        self.assertIn("Сигнал за день: 3", self.sent[-1])
+        self.assertIn("за день: 3", self.sent[-1])
         self.assertEqual(len(json.loads(self.j.kv[Q.KV_OPEN])), 3)
 
     def test_news_pause_sends_nothing(self):
@@ -192,7 +217,8 @@ class RunTest(unittest.TestCase):
 
     def test_text(self):
         t = Q.card(_sig(coins=6), 6, Q.RuleConfig(), {1: ["15м"], -1: []})
-        for part in ("ЛОНГ", "102", "95", "сильный", "на 6 монетах", "BTC за час: ✅", "больше 5 в день", "⬆️ вверх (15м)"):
+        self.assertEqual(Q.card(_sig(), 1, Q.RuleConfig(), {1: [], -1: []}).split("\n")[0], Q.COLOR_TEXT[Q.WHITE])
+        for part in ("ЛОНГ", "102", "95", "на 6 монетах", "больше 5 в день", "⬆️ вверх (15м)"):
             self.assertIn(part, t)
         self.assertTrue(t.rstrip().split("\n")[-1].startswith("₿"))
         self.assertEqual(Q._coins(21), "21 монете")
