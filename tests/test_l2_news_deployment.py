@@ -173,7 +173,7 @@ def test_1_configs_and_macro_calendar() -> None:
         assert c["daily_loss_limit_pct"] == 8.0  # 2026-12-11: tried 3%, back to 8% (bot must breathe)
         assert c["macro_timezone"] == "Europe/Warsaw"
         assert c["q4_idle_fill"]["short_enabled"] is True
-        long_keys = {x["key"] for x in c["long_coins"]}  # 2026-12-26: main-bot longs off on Bybit (negative on 2021-2026)
+        long_keys = {x["key"] for x in c.get("long_coins", [])}  # 2026-12-26: main-bot longs off on Bybit (negative on 2021-2026)
         assert c is not cfg_main or long_keys <= set(c["filters"]["disabled_keys"])
         assert [k for k in c["filters"]["disabled_keys"] if k not in ("K1_EMA_TREND_PB", "Q4_QUIET_SWING_TRAP") and (k not in long_keys or k == "T13_MACD_HIST_TURN")] == ["K3_MACD_STOCH", "T13_MACD_HIST_TURN"]
         assert c is not cfg_main or "Q4_QUIET_SWING_TRAP" in c["filters"]["disabled_keys"]  # 2026-12-18 honest variant: Q4 off
