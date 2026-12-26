@@ -38,7 +38,8 @@ PATTERN_NAME = {DOJI: "Доджи", HAMMER: "Молот", ENGULF: "Поглощ�
 HAMMER_NAME = {1: "Молот", -1: "Перевёрнутый молот"}
 TF_NAME = {H4_MIN: "4ч", D_MIN: "1 день"}
 # History 2021-2026 on the same rules (news pause on): share of signals where take came before stop, number of signals.
-HISTORY = {DOJI: (62.7, 1162), HAMMER: (61.1, 1050), ENGULF: (62.9, 2023)}
+HISTORY = {DOJI: (62.6, 1159), HAMMER: (61.0, 1046), ENGULF: (63.0, 1981)}
+HISTORY_AGAINST = {DOJI: (55.6, 2577), HAMMER: (54.7, 2711), ENGULF: (58.1, 2245)}
 FEE_PCT = 0.10          # both sides together, as in the fitting
 STALE_MS = 20 * 60_000  # the bot was down: an older candle is not a fresh signal
 OPEN_DAYS = 35          # a paper trade still open after this long is dropped
@@ -74,7 +75,7 @@ class PatSignal:
     stop_pct: float
     left: int           # candles to the left the tip is beyond
     volume: float = 0.0  # volume against the average of 20 candles (0 = not used by the rule)
-    btc: str = ""       # BTC against its EMA(20), text
+    btc_side: int = 0   # 1 BTC above EMA(20), -1 below, 0 unknown
 
 
 # ---------------------------------------------------------------- numbers (pure)
@@ -105,15 +106,15 @@ def _beyond(k: np.ndarray, side: int, n: int) -> bool:
 
 
 def _levels(symbol: str, side: int, pattern: str, tf: int, entry: float, take_pct: float, stop_pct: float, left: int,
-            volume: float = 0.0, stop: Optional[float] = None) -> PatSignal:
+            volume: float = 0.0, stop: Optional[float] = None, btc_side: int = 0) -> PatSignal:
     take = entry * (1 + side * take_pct / 100)
     stop = entry * (1 - side * stop_pct / 100) if stop is None else stop
-    return PatSignal(symbol, side, pattern, tf, entry, take, stop, take_pct, stop_pct, left, volume)
+    return PatSignal(symbol, side, pattern, tf, entry, take, stop, take_pct, stop_pct, left, volume, btc_side)
 
 
-def find_doji(symbol: str, k: np.ndarray, btc: int) -> Optional[PatSignal]:
-    """Doji on the last closed 4h candle. btc: side of the BTC 4h close against its EMA(20)."""
-    if btc == 0 or len(k) < 45:
+def find_doji(symbol: str, k: np.ndarray, btc: int = 0) -> Optional[PatSignal]:
+    """Doji on the last closed 4h candle. btc: side of the BTC 4h close against its EMA(20) (label only)."""
+    if len(k) < 45:
         return None
     o, h, l, c, v = (float(x) for x in k[-1, 1:6])
     rng, body = h - l, abs(c - o)
@@ -124,9 +125,9 @@ def find_doji(symbol: str, k: np.ndarray, btc: int) -> Optional[PatSignal]:
     up, lo = h - max(o, c), min(o, c) - l
     side = 0
     low, high = _bands(k, 1.5)
-    if btc > 0 and lo >= 0.5 * rng and _beyond(k, 1, 5) and l < low and c > low:
+    if lo >= 0.5 * rng and _beyond(k, 1, 5) and l < low and c > low:
         side = 1
-    elif btc < 0 and up >= 0.5 * rng and _beyond(k, -1, 5) and h > high and c < high:
+    elif up >= 0.5 * rng and _beyond(k, -1, 5) and h > high and c < high:
         side = -1
     if not side:
         return None
@@ -134,12 +135,12 @@ def find_doji(symbol: str, k: np.ndarray, btc: int) -> Optional[PatSignal]:
     stop_pct = side * (1 - stop / c) * 100
     if not 0.45 <= stop_pct <= 18.0:
         return None
-    return _levels(symbol, side, DOJI, H4_MIN, c, 0.75 * stop_pct, stop_pct, 5, v / vsma, stop=stop)
+    return _levels(symbol, side, DOJI, H4_MIN, c, 0.75 * stop_pct, stop_pct, 5, v / vsma, stop=stop, btc_side=btc)
 
 
-def find_hammer(symbol: str, k: np.ndarray, btc: int) -> Optional[PatSignal]:
+def find_hammer(symbol: str, k: np.ndarray, btc: int = 0) -> Optional[PatSignal]:
     """Hammer (long) / inverted hammer (short) on the last closed 4h candle."""
-    if btc == 0 or len(k) < 45:
+    if len(k) < 45:
         return None
     o, h, l, c, v = (float(x) for x in k[-1, 1:6])
     rng, body = h - l, abs(c - o)
@@ -150,21 +151,21 @@ def find_hammer(symbol: str, k: np.ndarray, btc: int) -> Optional[PatSignal]:
     up, lo = h - max(o, c), min(o, c) - l
     side = 0
     low, high = _bands(k, 2.0)
-    if btc > 0 and lo >= 2 * body and up <= 0.15 * rng and _beyond(k, 1, 10) and l < low and c > low:
+    if lo >= 2 * body and up <= 0.15 * rng and _beyond(k, 1, 10) and l < low and c > low:
         side = 1
-    elif btc < 0 and up >= 2 * body and lo <= 0.15 * rng and _beyond(k, -1, 10) and h > high and c < high:
+    elif up >= 2 * body and lo <= 0.15 * rng and _beyond(k, -1, 10) and h > high and c < high:
         side = -1
     if not side:
         return None
     atr_pct = atr / c * 100
     if not 0.45 <= 1.25 * atr_pct <= 25.0:
         return None
-    return _levels(symbol, side, HAMMER, H4_MIN, c, 1.0 * atr_pct, 1.25 * atr_pct, 10, v / vsma)
+    return _levels(symbol, side, HAMMER, H4_MIN, c, 1.0 * atr_pct, 1.25 * atr_pct, 10, v / vsma, btc_side=btc)
 
 
-def find_engulf(symbol: str, k: np.ndarray, btc: int) -> Optional[PatSignal]:
-    """Engulfing on the last two closed day candles. btc: side of the BTC day close against its EMA(20)."""
-    if btc == 0 or len(k) < 40 or k[-1, 0] - k[-2, 0] != DAY_MS:
+def find_engulf(symbol: str, k: np.ndarray, btc: int = 0) -> Optional[PatSignal]:
+    """Engulfing on the last two closed day candles. btc: side of the BTC day close against its EMA(20) (label only)."""
+    if len(k) < 40 or k[-1, 0] - k[-2, 0] != DAY_MS:
         return None
     po, ph, pl, pc = (float(x) for x in k[-2, 1:5])
     o, h, l, c = (float(x) for x in k[-1, 1:5])
@@ -173,7 +174,7 @@ def find_engulf(symbol: str, k: np.ndarray, btc: int) -> Optional[PatSignal]:
     if prng <= 0 or atr <= 0 or abs(pbody) <= 0.10 * prng or abs(body) < 0.6 * atr:
         return None
     side = 1 if body > 0 else -1
-    if side != btc or pbody * side >= 0 or (c - po) * side < 0 or (o - pc) * side > 0.0005 * pc:
+    if pbody * side >= 0 or (c - po) * side < 0 or (o - pc) * side > 0.0005 * pc:
         return None
     before = k[-7:-2]  # the 5 candles to the left of the pair (the pair is k[-2] and k[-1])
     if side > 0 and min(pl, l) > before[:, 3].min():
@@ -183,7 +184,7 @@ def find_engulf(symbol: str, k: np.ndarray, btc: int) -> Optional[PatSignal]:
     atr_pct = atr / c * 100
     if not 0.5 <= 1.5 * atr_pct <= 28.0:
         return None
-    return _levels(symbol, side, ENGULF, D_MIN, c, 1.2 * atr_pct, 1.5 * atr_pct, 5)
+    return _levels(symbol, side, ENGULF, D_MIN, c, 1.2 * atr_pct, 1.5 * atr_pct, 5, btc_side=btc)
 
 
 # ---------------------------------------------------------------- one pass over the market
@@ -246,7 +247,7 @@ def scan(api: Any, slot: int, cfg: PatternConfig) -> Dict[str, Any]:
             found += [x for r in pool.map(one, late) for x in r]
     if len(missing) > len(syms) / 2:
         raise RuntimeError(f"не загрузилось {len(missing)} пар из {len(syms)}")
-    found.sort(key=lambda x: -turn.get(x.symbol, 0.0))
+    found.sort(key=lambda x: (0 if x.btc_side == x.side else 1, -turn.get(x.symbol, 0.0)))
     return {"slot": slot, "signals": found, "checked": len(syms) - len(missing), "errors": sorted(missing), "btc": btc}
 
 
@@ -268,7 +269,6 @@ def follow(t: Dict[str, Any], k1h: np.ndarray) -> Optional[Dict[str, Any]]:
 def card(x: PatSignal) -> str:
     long = x.side > 0
     name = HAMMER_NAME[x.side] if x.pattern == HAMMER else PATTERN_NAME[x.pattern]
-    btc_dir = "выше" if long else "ниже"
     tf = "4ч" if x.tf == H4_MIN else "1Д"
     lines = [f"{'🟢 ЛОНГ' if long else '🔴 ШОРТ'} {RS._link(x.symbol)} · <b>{TF_NAME[x.tf]}</b> · {name}",
              f"Вход <code>{RS._px(x.entry)}</code>",
@@ -279,10 +279,16 @@ def card(x: PatSignal) -> str:
         lines.append(f"✅ Тень {'ниже' if long else 'выше'} всех {x.left} свечей слева")
         lines.append(f"✅ Прокол Боллинджера и возврат внутрь (20; {1.5 if x.pattern == DOJI else 2.0:g})")
         lines.append(f"✅ Объём {x.volume:.1f}× от среднего")
-    lines.append(f"✅ BTC {tf} {btc_dir} EMA 20 ({'рынок вверх' if long else 'рынок вниз'})")
+    against = x.btc_side != 0 and x.btc_side != x.side
+    if x.btc_side != 0:
+        btc_pos = "выше" if x.btc_side > 0 else "ниже"
+        if against:
+            lines.append(f"⚠️ Против тренда BTC ({tf} {btc_pos} EMA 20 — разворот на {'лое' if long else 'хае'})")
+        else:
+            lines.append(f"✅ По тренду BTC ({tf} {btc_pos} EMA 20)")
     if x.tf == H4_MIN:
         lines.append("✅ Новостей CPI/NFP/FOMC рядом нет")
-    wr, n = HISTORY[x.pattern]
+    wr, n = (HISTORY_AGAINST if against else HISTORY)[x.pattern]
     lines.append(f"📊 История 2021–2026: {wr:g}% плюсов ({wr / 10:.1f} из 10), {n} сделок")
     return "\n".join(lines)
 
@@ -421,7 +427,7 @@ class PatternScanner:
         paused = bool(self.news_pause and self.news_pause(datetime.fromtimestamp(slot / 1000, tz=timezone.utc)))
         fresh: List[PatSignal] = [] if paused else res["signals"]
         t = datetime.fromtimestamp(slot / 1000, tz=RS.WARSAW).strftime("%d.%m %H:%M")
-        btc_dir = {1: "выше EMA 20 (только лонги)", -1: "ниже EMA 20 (только шорты)"}.get(res["btc"].get(H4_MIN, 0), "нет данных")
+        btc_dir = {1: "выше EMA 20", -1: "ниже EMA 20"}.get(res["btc"].get(H4_MIN, 0), "нет данных")
         if fresh:
             for text in messages(fresh, self.cfg):
                 self.send_fn(text)
