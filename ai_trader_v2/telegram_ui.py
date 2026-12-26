@@ -62,7 +62,8 @@ BTN_PANIC = "🛑 Panic Close"
 SCANNER_CMD = "/skaner"
 KV_SCANNER_CHAT = "scanner_chat_id"
 SCANNER_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки сканера", "callback_data": "scanner_panel"}]]}
-SCANNER_CALLBACKS = ("rev_toggle", "rev_now", "rev_test", "rev1_toggle", "rev1_now", "revb_toggle", "scan_errors", "scanner_panel")
+SCANNER_CALLBACKS = ("rev_toggle", "rev_now", "rev_test", "rev1_toggle", "rev1_now", "revb_toggle", "scan_errors", "scanner_panel",
+                     "rule_toggle", "rule_stats")
 
 
 def is_scanner_callback(cdata: str) -> bool:
@@ -105,6 +106,7 @@ class VikaTelegramUI:
         self.skipped: Any = None  # SkippedJournal, attached by the runner
         self.rev_scanner: Any = None  # ReversalScanner, attached by the runner
         self.rev_scanner_1h: Any = None  # the same for 1h candles
+        self.rule_scanner: Any = None  # RuleScanner (11 fixed rules)
         self.rev_big: Dict[str, Any] = {}  # day / week / month scanners by "1d", "1w", "1mo"
         self.executor = executor
         self.journal = journal
@@ -403,6 +405,10 @@ class VikaTelegramUI:
 
     def _scanner_rows(self) -> List[List[Dict[str, str]]]:
         rows: List[List[Dict[str, str]]] = []
+        rules = getattr(self, "rule_scanner", None)
+        if rules is not None and rules.cfg.enabled:
+            rows.append([{"text": f"🎯 11 правил: {'ВКЛ' if rules.is_on() else 'ВЫКЛ'}", "callback_data": "rule_toggle"},
+                         {"text": "📊 Итоги правил", "callback_data": "rule_stats"}])
         rs = getattr(self, "rev_scanner", None)
         if rs is not None and rs.cfg.enabled:
             rows.append([{"text": f"🔎 Развороты 4ч: {'ВКЛ' if rs.is_on() else 'ВЫКЛ'}", "callback_data": "rev_toggle"},
@@ -462,7 +468,7 @@ class VikaTelegramUI:
             logger.warning("Telegram scanner commands: %s", exc)
 
     def format_scanner_panel(self) -> str:
-        named = [("1 час", getattr(self, "rev_scanner_1h", None)), ("4 часа", getattr(self, "rev_scanner", None))]
+        named = [("11 правил", getattr(self, "rule_scanner", None)), ("1 час", getattr(self, "rev_scanner_1h", None)), ("4 часа", getattr(self, "rev_scanner", None))]
         named += [(label, getattr(self, "rev_big", {}).get(k)) for k, label in (("1d", "День"), ("1w", "Неделя"), ("1mo", "Месяц"))]
         lines = ["🔎 <b>СКАНЕР ПАТТЕРНОВ</b>", "Только сигналы, сделки по ним не открываются.", ""]
         lines += [f"{'🟢' if sc.is_on() else '⚪'} {name}: {'ВКЛ' if sc.is_on() else 'ВЫКЛ'}"
@@ -1472,6 +1478,14 @@ class VikaTelegramUI:
                     self.edit_message_text(cid, msg_id, txt, reply_markup=kb)
                 else:
                     self.send_message(txt, reply_markup=kb, chat_id=cid)
+            elif cdata == "rule_toggle" and getattr(self, "rule_scanner", None) is not None:
+                new_on = not self.rule_scanner.is_on()
+                self.rule_scanner.set_on(new_on)
+                self._answer_callback(cq["id"], f"🎯 11 правил: {'ВКЛ' if new_on else 'ВЫКЛ'}")
+                self._scanner_panel_reply(cid, msg_id)
+            elif cdata == "rule_stats" and getattr(self, "rule_scanner", None) is not None:
+                self._answer_callback(cq["id"], "📊 Итоги правил")
+                self.send_message(self.rule_scanner.stats(), chat_id=cid)
             elif cdata == "rev1_toggle" and self.rev_scanner_1h is not None:
                 new_on = not self.rev_scanner_1h.is_on()
                 self.rev_scanner_1h.set_on(new_on)
@@ -1483,7 +1497,11 @@ class VikaTelegramUI:
             elif cdata == "scan_errors" and self.rev_scanner is not None:
                 scanners = [x for x in (getattr(self, "rev_scanner_1h", None), self.rev_scanner, *getattr(self, "rev_big", {}).values()) if x is not None]
                 self._answer_callback(cq["id"], "🛠 Собираю отчёт")
-                self.send_message(RS.status_report(scanners, list(getattr(self, "send_errors", [])), int(time.time() * 1000)), chat_id=cid)
+                report = RS.status_report(scanners, list(getattr(self, "send_errors", [])), int(time.time() * 1000))
+                rules = getattr(self, "rule_scanner", None)
+                if rules is not None and rules.cfg.enabled:
+                    report = rules.status() + "\n\n" + report[:3000]
+                self.send_message(report, chat_id=cid)
             elif cdata == "revb_toggle" and self.rev_big:
                 new_on = not any(x.is_on() for x in self.rev_big.values())
                 for x in self.rev_big.values():
