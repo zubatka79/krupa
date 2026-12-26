@@ -45,8 +45,12 @@ class PatternRulesTest(unittest.TestCase):
         self.assertEqual(sig.pattern, P.DOJI)
         self.assertEqual(sig.left, 5)
         self.assertAlmostEqual(sig.take_pct, 0.75 * sig.stop_pct, places=4)
-        # Blocked if BTC is up
-        self.assertIsNone(P.find_doji("ARBUSDT", k, btc=1))
+        # Still returned when BTC is up, tagged as counter-trend
+        sig_ct = P.find_doji("ARBUSDT", k, btc=1)
+        self.assertIsNotNone(sig_ct)
+        self.assertEqual(sig_ct.btc_side, 1)
+        self.assertIn("Против тренда BTC", P.card(sig_ct))
+        self.assertIn("55.6%", P.card(sig_ct))
         # Blocked if a candle within 5 left is higher
         k[-4, 2] = 104.5
         self.assertIsNone(P.find_doji("ARBUSDT", k, btc=-1))
@@ -86,8 +90,11 @@ class PatternRulesTest(unittest.TestCase):
         self.assertEqual(sig.pattern, P.ENGULF)
         self.assertEqual(sig.tf, P.D_MIN)
         self.assertAlmostEqual(sig.take_pct / sig.stop_pct, 1.2 / 1.5, places=4)
-        # Blocked when BTC 1d is below EMA20
-        self.assertIsNone(P.find_engulf("SUIUSDT", k, btc=-1))
+        # Still returned when BTC 1d is below EMA20, tagged as counter-trend
+        sig_ct = P.find_engulf("SUIUSDT", k, btc=-1)
+        self.assertIsNotNone(sig_ct)
+        self.assertIn("Против тренда BTC", P.card(sig_ct))
+        self.assertIn("58.1%", P.card(sig_ct))
 
     def test_card_format(self):
         k = _bars(60, P.H4_MS, 100.0)
@@ -97,7 +104,8 @@ class PatternRulesTest(unittest.TestCase):
         self.assertIn("ШОРТ", txt)
         self.assertIn("Доджи", txt)
         self.assertIn("Новостей CPI/NFP/FOMC рядом нет", txt)
-        self.assertIn("62.7%", txt)
+        self.assertIn("По тренду BTC", txt)
+        self.assertIn("62.6%", txt)
 
 
 class _FakeApi:
@@ -181,10 +189,9 @@ class PatternScannerAndGroupTest(unittest.TestCase):
 
         # When 0 signals, manual check still sends a summary message
         sent.clear()
-        btc4_up = _bars(59, P.H4_MS, 100.0)
-        btc4_up[-1, 4] = 105.0  # BTC above EMA20 -> blocks short doji -> 0 signals
+        k4_flat = _bars(59, P.H4_MS, 100.0)
         sc2 = P.PatternScanner(P.PatternConfig(enabled=True), _Journal(), send_fn=sent.append,
-                               news_pause=lambda _dt: False, api=_FakeApi(k4, btc4_up), linked=lambda: True)
+                               news_pause=lambda _dt: False, api=_FakeApi(k4_flat, btc4), linked=lambda: True)
         self.assertEqual(sc2.run_manual(slot), [])
         self.assertEqual(len(sent), 1)
         self.assertIn("Сигналов по правилам на этой свече нет", sent[0])
