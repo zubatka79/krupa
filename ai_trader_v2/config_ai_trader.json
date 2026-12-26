@@ -171,7 +171,7 @@
     "max_coin_dist4h_ema50_pct_short": 8.0,
     "min_atr15_pct_long": 0.10,
     "max_atr15_pct_long": 0.85,
-    "disabled_keys": ["K3_MACD_STOCH", "T13_MACD_HIST_TURN", "K1_EMA_TREND_PB", "Q4_QUIET_SWING_TRAP"],
+    "disabled_keys": ["K3_MACD_STOCH", "T13_MACD_HIST_TURN", "K1_EMA_TREND_PB", "Q4_QUIET_SWING_TRAP", "T14_DONCHIAN_BO", "T11_HL_PIVOT_BREAK", "T9_LIQ_SWEEP_HAMMER", "T4_STOCH_CROSS_LOW", "T10_2RED_ENGULF", "T3_RSI7_OVERSOLD", "N2_BB_SQZ_REJECT_L"],
     "btc15_aligned_relax": {
       "enabled": true,
       "min_adx15": 14.0,
