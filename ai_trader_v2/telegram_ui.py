@@ -505,6 +505,7 @@ class VikaTelegramUI:
     def _patterns_kb(self) -> Dict[str, Any]:
         on = self.pattern_scanner.is_on()
         return {"inline_keyboard": [[{"text": f"🎯 Сигналы: {'ВКЛ' if on else 'ВЫКЛ'}", "callback_data": "pat_toggle"}],
+                                    [{"text": "🔄 Проверить сейчас", "callback_data": "pat_now"}],
                                     [{"text": "📊 Итоги", "callback_data": "pat_stats"}, {"text": "🛠 Проверка", "callback_data": "pat_check"}]]}
 
     def format_patterns_panel(self) -> str:
@@ -1511,6 +1512,9 @@ class VikaTelegramUI:
                 pats.set_on(not pats.is_on())
                 self._answer_callback(cq["id"], f"Сигналы: {'ВКЛ' if pats.is_on() else 'ВЫКЛ'}")
                 self.edit_message_text(cid, int(cq_msg.get("message_id") or 0), self.format_patterns_panel(), reply_markup=self._patterns_kb())
+            elif cdata == "pat_now":
+                started = pats.run_now()
+                self._answer_callback(cq["id"], "🔎 Проверяю последнюю 4ч свечу, ответ через ~15 с" if started else "🔎 Проверка уже идёт")
             elif cdata in ("pat_panel", "pat_stats", "pat_check"):
                 self._answer_callback(cq["id"])
                 if cdata == "pat_panel":

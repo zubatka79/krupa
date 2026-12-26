@@ -387,6 +387,56 @@ class PatternScanner:
         logger.info("Pattern scan done: %d coins, %d signals", res["checked"], len(fresh))
         return fresh
 
+    def run_now(self, now_ms: Optional[int] = None) -> bool:
+        """Manual scan of the last closed 4h candle on demand (from the Telegram button)."""
+        slot = (int(time.time() * 1000) if now_ms is None else now_ms) // H4_MS * H4_MS
+        with self._lock:
+            if self._running:
+                return False
+            self._running = True
+        try:
+            threading.Thread(target=self._work_manual, args=(slot,), name="pattern-scan-now", daemon=True).start()
+        except Exception:
+            self._running = False
+            raise
+        return True
+
+    def _work_manual(self, slot: int) -> None:
+        try:
+            self.run_manual(slot)
+        except Exception as exc:
+            logger.warning("Manual pattern scan failed (no trading impact): %s", exc)
+            when = datetime.now(RS.WARSAW).strftime("%d.%m %H:%M")
+            err = f"ошибка проверки {when}: {str(exc)[:150]}"
+            self.journal.set_kv(KV_ERROR, err)
+            self.send_fn("⚠️ " + html.escape(err))
+        finally:
+            with self._lock:
+                self._running = False
+
+    def run_manual(self, slot: int) -> List[PatSignal]:
+        """Scan `slot` on demand and always reply to the group (cards, news-pause note, or 0-signals summary)."""
+        api = self.api or RS.BybitPublic(self.cfg.requests_per_sec)
+        res = scan(api, slot, self.cfg)
+        paused = bool(self.news_pause and self.news_pause(datetime.fromtimestamp(slot / 1000, tz=timezone.utc)))
+        fresh: List[PatSignal] = [] if paused else res["signals"]
+        t = datetime.fromtimestamp(slot / 1000, tz=RS.WARSAW).strftime("%d.%m %H:%M")
+        btc_dir = {1: "выше EMA 20 (только лонги)", -1: "ниже EMA 20 (только шорты)"}.get(res["btc"].get(H4_MIN, 0), "нет данных")
+        if fresh:
+            for text in messages(fresh, self.cfg):
+                self.send_fn(text)
+        elif paused:
+            self.send_fn(f"🔎 <b>Проверка свечи {t}</b>\nМонет: {res['checked']} · BTC 4ч {btc_dir}\n"
+                         f"⏸ Пауза на новости CPI/NFP/FOMC (пропущено сигналов: {len(res['signals'])}).")
+        else:
+            self.send_fn(f"🔎 <b>Проверка свечи {t}</b>\nМонет: {res['checked']} · BTC 4ч {btc_dir}\n"
+                         "Сигналов по правилам на этой свече нет.")
+        self.journal.set_kv(KV_REPORT, json.dumps({"slot": slot, "done": int(time.time() * 1000), "checked": res["checked"], "errors": res["errors"],
+                                                   "signals": len(fresh), "paused": len(res["signals"]) if paused else 0}))
+        self.journal.set_kv(KV_ERROR, "")
+        logger.info("Manual pattern scan done: %d coins, %d signals", res["checked"], len(fresh))
+        return fresh
+
     def _update_open(self, api: Any, slot: int) -> List[Dict[str, Any]]:
         still, done = [], self._json(KV_DONE, [])
         before = len(done)

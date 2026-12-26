@@ -165,6 +165,40 @@ class PatternScannerAndGroupTest(unittest.TestCase):
         ui.send_patterns("test card")
         self.assertEqual(ui.sent[-1][:2], ("-300", "test card"))
 
+    def test_manual_run_sends_cards_or_empty_summary(self):
+        btc4 = _bars(59, P.H4_MS, 100.0)
+        btc4[-1, 4] = 95.0  # BTC below EMA20 -> short
+        k4 = _bars(59, P.H4_MS, 100.0)
+        k4[-1, 1:6] = [100.0, 104.0, 99.8, 100.1, 160.0]
+        slot = int(k4[-1, 0]) + P.H4_MS
+        sent = []
+        sc = P.PatternScanner(P.PatternConfig(enabled=True), _Journal(), send_fn=sent.append,
+                              news_pause=lambda _dt: False, api=_FakeApi(k4, btc4), linked=lambda: True)
+        fresh = sc.run_manual(slot)
+        self.assertEqual(len(fresh), 1)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("ARBUSDT", sent[0])
+
+        # When 0 signals, manual check still sends a summary message
+        sent.clear()
+        btc4_up = _bars(59, P.H4_MS, 100.0)
+        btc4_up[-1, 4] = 105.0  # BTC above EMA20 -> blocks short doji -> 0 signals
+        sc2 = P.PatternScanner(P.PatternConfig(enabled=True), _Journal(), send_fn=sent.append,
+                               news_pause=lambda _dt: False, api=_FakeApi(k4, btc4_up), linked=lambda: True)
+        self.assertEqual(sc2.run_manual(slot), [])
+        self.assertEqual(len(sent), 1)
+        self.assertIn("Сигналов по правилам на этой свече нет", sent[0])
+
+    def test_pat_now_button_triggers_run_now(self):
+        ui = _ui()
+        called = []
+        sc = P.PatternScanner(P.PatternConfig(enabled=True), ui.journal, send_fn=lambda _: None, linked=lambda: True)
+        sc.run_now = lambda: (called.append(True), True)[1]
+        ui.pattern_scanner = sc
+        ui.journal.set_kv(KV_PATTERNS_CHAT, "-300")
+        ui._handle_update(_press("pat_now", chat="-300", user="7"))
+        self.assertEqual(called, [True])
+
 
 if __name__ == "__main__":
     unittest.main()
