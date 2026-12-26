@@ -133,7 +133,7 @@ def _set(k, i, j, v):
 
 
 def _sig(sym="AAAUSDT", side=1, coins=1):
-    return Q.RuleSignal(sym, side, "Д3", 15, 100.0, T0, ("15м",), coins)
+    return Q.RuleSignal(sym, side, "Д3", 15, 100.0, T0, ((15, ("RSI", "стох")), (240, ("MACD",))), coins)
 
 
 class ColorTest(unittest.TestCase):
@@ -179,6 +179,42 @@ class BtcDirectionTest(unittest.TestCase):
             for self.btc, want in ((102.0, [1]), (99.0, [-1]), (100.5, [])):
                 self.assertEqual([x.side for x in Q.scan(api, slot, Q.RuleConfig())["signals"]], want)
             self.assertEqual(len(Q.scan(api, slot, Q.RuleConfig(btc_hour=False))["signals"]), 2)
+
+
+class OwnerChangesTest(unittest.TestCase):
+    """2026-12-26: no engulfing, and the coin's own divergence on the card."""
+
+    def _scan(self, hits, tf_slot=16):
+        slot = T0 + tf_slot * Q.M15_MS
+        slot -= slot % (240 * 60_000)
+        def klines(sym, tf, end, limit=200):
+            k = _flat(1000, tf)
+            k[:, 0] = [Q.RS.last_close(end, tf) - (len(k) - i) * tf * 60_000 for i in range(len(k))]
+            if sym == "BTCUSDT":
+                k[-4:, 4] = 102.0
+            return k[-limit:]
+        api = mock.Mock(klines=klines, retry_wait=0)
+        api.symbols.return_value, api.turnovers.return_value = ["AAAUSDT"], {"AAAUSDT": 1e7}
+        with mock.patch.object(Q, "match", return_value=hits), mock.patch.object(Q, "last_funding", return_value=None), \
+                mock.patch.object(Q.RS, "find_divergence", side_effect=lambda z, sd, since, *a: self.seen.append((z[1, 0] - z[0, 0], since <= z[-1, 0])) or (("RSI",), 5)):
+            return Q.scan(api, slot, Q.RuleConfig())["signals"]
+
+    def test_engulfing_never_comes(self):
+        self.seen = []
+        self.assertEqual(self._scan([("П1", 1, 2), ("П2", 1, 1), ("П3", 1, 1), ("П4", 1, 1)]), [])
+        self.assertEqual({x.rule for x in self._scan([("П4", 1, 1), ("Д4", 1, 1)])}, {"Д4"})
+
+    def test_all_three_timeframes_are_checked_with_a_usable_candle(self):
+        self.seen = []
+        x = self._scan([("Д4", 1, 1)])[0]
+        self.assertEqual([tf for tf, _ in x.div], [15, 60, 240])
+        self.assertTrue(all(ok for _, ok in self.seen))
+        self.assertEqual({Q.DIV_FRAMES[tf] for tf in (15, 60, 240)}, {(15, 60, 240)})
+
+    def test_card_line(self):
+        self.assertEqual(Q.coin_div_line(((15, ("RSI", "MACD")), (240, ("стох",)))),
+                         "✅ <b>Дивергенция монеты</b>\n15 минут: RSI, MACD\n4 часа: стохастик")
+        self.assertEqual(Q.coin_div_line(()), "➖ Дивергенция монеты: нет")
 
 
 class RunTest(unittest.TestCase):

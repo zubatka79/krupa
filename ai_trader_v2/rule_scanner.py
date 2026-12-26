@@ -1,4 +1,5 @@
-"""Rule scanner (information only): 11 fixed rules for doji, hammer and engulfing on 15m / 1h / 4h / day candles.
+"""Rule scanner (information only): fixed rules for doji and hammer on 15m / 1h / 4h / day candles.
+The four engulfing rules П1-П4 are switched off by the owner (skip_rules, 2026-12-26).
 
 After every 15m close it checks all crypto USDT perpetuals on Bybit (public data, no keys) and sends one Telegram message
 per signal: entry, take 2%, stop 5%. It never opens, closes or blocks trades: it has no access to the executor.
@@ -28,8 +29,9 @@ M15_MS = 900_000
 D_MIN = 1440
 TFS = (15, 60, 240, D_MIN)
 TF_NAME = {15: "15 МИНУТ", 60: "1 ЧАС", 240: "4 ЧАСА", D_MIN: "ДЕНЬ"}
-DIV_FRAMES = {15: (15,), 60: (15, 60), 240: (15, 60, 240), D_MIN: (240, D_MIN)}
+DIV_FRAMES = {15: (15, 60, 240), 60: (15, 60, 240), 240: (15, 60, 240), D_MIN: (240, D_MIN)}  # where the coin is checked for a divergence
 DIV_NAME = {15: "15м", 60: "1ч", 240: "4ч", D_MIN: "день"}
+DIV_LONG = {15: "15 минут", 60: "Час", 240: "4 часа", D_MIN: "День"}
 RULE_NAME = {"Д1": "доджи", "Д2": "доджи", "Д3": "доджи", "Д4": "доджи", "М1": "перевёрнутый молот", "М2": "перевёрнутый молот",
              "М3": "молот", "П1": "поглощение", "П2": "поглощение", "П3": "поглощение", "П4": "поглощение"}
 ORDER = ("Д1", "П1", "Д2", "П2", "П3", "М1", "Д3", "М2", "П4", "Д4", "М3")  # one coin, several rules at once: the first wins
@@ -56,6 +58,7 @@ class RuleConfig:
     day_limit: int = 5              # only a remark in the message, every signal is sent
     max_cards: int = 10
     skip_coins: Tuple[str, ...] = ("ZROUSDT", "CATIUSDT", "JELLYJELLYUSDT", "KASUSDT")
+    skip_rules: Tuple[str, ...] = ("П1", "П2", "П3", "П4")  # no engulfing at all
 
     @staticmethod
     def from_cfg(cfg: Optional[Dict[str, Any]]) -> "RuleConfig":
@@ -71,7 +74,7 @@ class RuleSignal:
     tf: int
     price: float
     since: int         # open time of the first candle of the pattern
-    div: Tuple[str, ...] = ()
+    div: Tuple[Tuple[int, Tuple[str, ...]], ...] = ()  # divergence on the coin: (timeframe, indicators)
     coins: int = 1     # how many coins gave a signal in the same direction at the same moment
     color: str = WHITE
 
@@ -331,7 +334,7 @@ def scan(api: Any, slot: int, cfg: RuleConfig) -> Dict[str, Any]:
                 if hour:
                     frames[60] = hourly_from_15m(k15[s])
                 coin = Coin(s, frames, lambda sym, tf: closed(api, sym, tf, slot), oi_move)
-                hits = [(r, sd, n, tf) for tf in due for r, sd, n in match(coin, tf, market)]
+                hits = [(r, sd, n, tf) for tf in due for r, sd, n in match(coin, tf, market) if r not in cfg.skip_rules]
                 out = []
                 for sd in (1, -1):
                     if cfg.btc_hour and not sd * market.btc[1] > 0:
@@ -345,8 +348,12 @@ def scan(api: Any, slot: int, cfg: RuleConfig) -> Dict[str, Any]:
                     div = []
                     for f in DIV_FRAMES[tf]:
                         z = coin.k(f)
-                        if z is not None and RS.find_divergence(z[-200:], sd, since)[0]:
-                            div.append(DIV_NAME[f])
+                        if z is None:
+                            continue
+                        # on a longer timeframe the pattern is inside a candle that is still open: its last closed one counts
+                        names = RS.find_divergence(z[-200:], sd, min(since, float(z[-1, 0])))[0]
+                        if names:
+                            div.append((f, tuple(names)))
                     out.append(RuleSignal(s, sd, r, tf, float(k15[s][-1, 4]), int(since), tuple(div)))
                 return out
             except Exception as exc:
@@ -399,6 +406,12 @@ def btc_div_line(div: Dict[int, List[str]]) -> str:
     return f"⬆️ вверх ({', '.join(up)})" if up else f"⬇️ вниз ({', '.join(down)})" if down else "➖ нет"
 
 
+def coin_div_line(div: Tuple[Tuple[int, Tuple[str, ...]], ...]) -> str:
+    if not div:
+        return "➖ Дивергенция монеты: нет"
+    return "✅ <b>Дивергенция монеты</b>\n" + "\n".join(f"{DIV_LONG[tf]}: {', '.join('стохастик' if n == 'стох' else n for n in names)}" for tf, names in div)
+
+
 def card(x: RuleSignal, number: int, cfg: RuleConfig, btc_div: Dict[int, List[str]]) -> str:
     take, stop = x.price * (1 + x.side * cfg.take_pct / 100), x.price * (1 - x.side * cfg.stop_pct / 100)
     lines = [COLOR_TEXT[x.color],
@@ -407,7 +420,7 @@ def card(x: RuleSignal, number: int, cfg: RuleConfig, btc_div: Dict[int, List[st
              f"Тейк <code>{RS._px(take)}</code> ({cfg.take_pct:g}%)",
              f"Стоп <code>{RS._px(stop)}</code> ({cfg.stop_pct:g}%)",
              f"Сигнал на {_coins(x.coins)}, за день: {number}" + (f" (больше {cfg.day_limit} в день лучше не брать)" if number > cfg.day_limit else "")]
-    return "\n".join(lines) + f"\n\n₿ Дивергенция BTC: {btc_div_line(btc_div)}"
+    return "\n".join(lines) + f"\n\n{coin_div_line(x.div)}\n\n₿ Дивергенция BTC: {btc_div_line(btc_div)}"
 
 
 def messages(signals: List[Tuple[RuleSignal, int]], cfg: RuleConfig, btc_div: Dict[int, List[str]]) -> List[str]:
@@ -542,7 +555,7 @@ class RuleScanner:
     # ---- texts for the buttons
     def status(self) -> str:
         r, err = self._json(KV_REPORT, {}), self.journal.get_kv(KV_ERROR, "") or ""
-        out = ["<b>11 ПРАВИЛ</b>" + ("" if self.is_on() else ": выключен")]
+        out = ["<b>СИГНАЛЫ ПО ПРАВИЛАМ</b>" + ("" if self.is_on() else ": выключен")]
         if err:
             out.append("⚠️ " + html.escape(err))
         if r:
@@ -559,7 +572,7 @@ class RuleScanner:
     def stats(self) -> str:
         """How the signals really ended: take 2% before stop 5%."""
         done, still = self._json(KV_DONE, []), self._json(KV_OPEN, [])
-        out = ["📊 <b>ИТОГИ СИГНАЛОВ ПО 11 ПРАВИЛАМ</b>", "Сколько раз тейк сработал раньше стопа. Считается каждый присланный сигнал.", ""]
+        out = ["📊 <b>ИТОГИ СИГНАЛОВ ПО ПРАВИЛАМ</b>", "Сколько раз тейк сработал раньше стопа. Считается каждый присланный сигнал.", ""]
         if not done:
             return "\n".join(out + [f"Закрытых сигналов пока нет, открытых {len(still)}."])
         pick = lambda f: [r for r in done if f(r)]

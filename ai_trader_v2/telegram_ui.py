@@ -456,7 +456,7 @@ class VikaTelegramUI:
 
     def format_rules_panel(self) -> str:
         c = self.rule_scanner.cfg
-        return (f"🎯 <b>СИГНАЛЫ ПО 11 ПРАВИЛАМ</b>\nДоджи, молот, поглощение на 15м, 1ч, 4ч и дне. Тейк {c.take_pct:g}%, стоп {c.stop_pct:g}%.\n"
+        return (f"🎯 <b>СИГНАЛЫ ПО ПРАВИЛАМ</b>\nДоджи и молот на 15м, 1ч, 4ч и дне. Тейк {c.take_pct:g}%, стоп {c.stop_pct:g}%.\n"
                 + ("Только когда BTC за последний час идёт в сторону сделки.\n" if c.btc_hour else "")
                 + f"Только сигналы, сделки по ним не открываются.\n\n{'🟢 ВКЛ' if self.rule_scanner.is_on() else '⚪ ВЫКЛ'}")
 
@@ -467,7 +467,7 @@ class VikaTelegramUI:
         try:
             with self._send_lock:
                 self._send_session.post(f"{self.api_base}/setMyCommands", timeout=15, json={
-                    "commands": [{"command": RULES_CMD[1:], "description": "Настройки сигналов по 11 правилам"}],
+                    "commands": [{"command": RULES_CMD[1:], "description": "Настройки сигналов по правилам"}],
                     "scope": {"type": "chat", "chat_id": cid}})
         except Exception as exc:
             logger.warning("Telegram rules commands: %s", exc)
@@ -483,7 +483,7 @@ class VikaTelegramUI:
         if new_cid != cid and self.send_message(text, chat_id=new_cid):
             return True
         self._note_send_error(text)
-        return self.send_message("⚠️ <i>Не дошло в группу 11 правил, присылаю сюда.</i>\n" + text)
+        return self.send_message("⚠️ <i>Не дошло в группу сигналов (/pravila), присылаю сюда.</i>\n" + text)
 
     def enqueue_rules(self, text: str) -> None:
         if not self.enabled:
@@ -1588,7 +1588,7 @@ class VikaTelegramUI:
             if cid != linked:
                 self.journal.set_kv(KV_RULES_CHAT, cid)
                 self.register_rules_commands()
-                self.send_message("✅ Готово: сигналы по 11 правилам будут приходить сюда. Проверка после закрытия каждой 15-минутной свечи, "
+                self.send_message("✅ Готово: сигналы по правилам будут приходить сюда. Проверка после закрытия каждой 15-минутной свечи, "
                                   f"если сигналов нет, бот молчит. Настройки: {RULES_CMD}", reply_markup={"remove_keyboard": True}, chat_id=cid)
             self.send_message(self.format_rules_panel(), reply_markup=self._rules_kb(), chat_id=cid)
             return True
