@@ -187,8 +187,28 @@ class DivergenceTest(unittest.TestCase):
         api = mock.Mock(klines=lambda sym, tf, end, limit=200: k if tf == P.D_MIN else _day_end(end), retry_wait=0)
         api.symbols.return_value, api.turnovers.return_value = ["AAAUSDT"], {"AAAUSDT": 1e7}
         slot = int(k[-1, 0]) + P.DAY_MS
-        self.assertEqual(P.scan(api, slot, P.PatternConfig())["signals"], [])
-        self.assertEqual([x.pattern for x in P.scan(api, slot, P.PatternConfig(engulfing=True))["signals"]], [P.ENGULF])
+        self.assertEqual(P.scan(api, slot, P.PatternConfig(daily=False))["signals"], [])
+        self.assertEqual([x.pattern for x in P.scan(api, slot, P.PatternConfig(engulfing=True, daily=False))["signals"]], [P.ENGULF])
+
+    def test_daily_doji_and_hammer_with_ticks(self):
+        """2026-12-26: doji and hammer on day candles too, with the divergence of the coin and of Bitcoin."""
+        for bar, pat in (([100.0, 104.0, 99.8, 100.1, 150.0], P.DOJI), ([100.0, 104.0, 99.7, 100.7, 200.0], P.HAMMER)):
+            k = _bars(60, P.DAY_MS)
+            k[-1, 1:6] = bar
+            slot = int(k[-1, 0]) + P.DAY_MS
+            api = mock.Mock(klines=lambda sym, tf, end, limit=200: k if tf == P.D_MIN else self._short(tf, end), retry_wait=0)
+            api.symbols.return_value, api.turnovers.return_value = ["AAAUSDT"], {"AAAUSDT": 1e7}
+            seen = []
+            with mock.patch.object(P.RS, "find_divergence", side_effect=lambda z, sd, since, *a: (seen.append(since <= z[-1, 0]) or ("RSI",), 5)):
+                got = [x for x in P.scan(api, slot, P.PatternConfig())["signals"] if x.tf == P.D_MIN]
+                self.assertEqual([x.pattern for x in P.scan(api, slot - 0, P.PatternConfig(daily=False))["signals"] if x.tf == P.D_MIN], [])
+            self.assertEqual([x.pattern for x in got], [pat])
+            self.assertTrue(all(seen))
+            self.assertEqual([tf for tf, _ in got[0].div], [15, 60, 240, 1440])
+            text = P.card(got[0])
+            for part in ("1 день", "✅ <b>Дивергенция монеты</b>", "✅ <b>Дивергенция BTC</b>", "дневных свечей слева", "Новостей"):
+                self.assertIn(part, text)
+            self.assertNotIn("История", text)
 
     def test_no_line_on_engulfing(self):
         self.assertNotIn("Дивергенция", P.card(P._levels("AAAUSDT", 1, P.ENGULF, P.D_MIN, 100.0, 5.0, 6.0, 5)))

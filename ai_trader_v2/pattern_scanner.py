@@ -1,4 +1,5 @@
-"""Pattern scanner (information only): doji and hammer on 4h candles.
+"""Pattern scanner (information only): doji and hammer on 4h and day candles.
+The day candles (2026-12-26, asked by the owner) use the 4h rules as they are, they were not fitted for the day.
 Engulfing on day candles is off since 2026-12-26 (owner: only in the /pravila group), config "engulfing": true brings it back.
 
 After every 4h close it checks all crypto USDT perpetuals on Bybit (public data, no keys) and sends one Telegram message
@@ -58,6 +59,7 @@ class PatternConfig:
     workers: int = 6
     max_cards: int = 12
     engulfing: bool = False
+    daily: bool = True      # doji and hammer on day candles too
 
     @staticmethod
     def from_cfg(cfg: Optional[Dict[str, Any]]) -> "PatternConfig":
@@ -117,7 +119,7 @@ def _levels(symbol: str, side: int, pattern: str, tf: int, entry: float, take_pc
     return PatSignal(symbol, side, pattern, tf, entry, take, stop, take_pct, stop_pct, left, volume, btc_side)
 
 
-def find_doji(symbol: str, k: np.ndarray, btc: int = 0) -> Optional[PatSignal]:
+def find_doji(symbol: str, k: np.ndarray, btc: int = 0, tf: int = H4_MIN) -> Optional[PatSignal]:
     """Doji on the last closed 4h candle. btc: side of the BTC 4h close against its EMA(20) (label only)."""
     if len(k) < 45:
         return None
@@ -140,10 +142,10 @@ def find_doji(symbol: str, k: np.ndarray, btc: int = 0) -> Optional[PatSignal]:
     stop_pct = side * (1 - stop / c) * 100
     if not 0.45 <= stop_pct <= 18.0:
         return None
-    return _levels(symbol, side, DOJI, H4_MIN, c, 0.75 * stop_pct, stop_pct, 5, v / vsma, stop=stop, btc_side=btc)
+    return _levels(symbol, side, DOJI, tf, c, 0.75 * stop_pct, stop_pct, 5, v / vsma, stop=stop, btc_side=btc)
 
 
-def find_hammer(symbol: str, k: np.ndarray, btc: int = 0) -> Optional[PatSignal]:
+def find_hammer(symbol: str, k: np.ndarray, btc: int = 0, tf: int = H4_MIN) -> Optional[PatSignal]:
     """Hammer (long) / inverted hammer (short) on the last closed 4h candle."""
     if len(k) < 45:
         return None
@@ -165,7 +167,7 @@ def find_hammer(symbol: str, k: np.ndarray, btc: int = 0) -> Optional[PatSignal]
     atr_pct = atr / c * 100
     if not 0.45 <= 1.25 * atr_pct <= 25.0:
         return None
-    return _levels(symbol, side, HAMMER, H4_MIN, c, 1.0 * atr_pct, 1.25 * atr_pct, 10, v / vsma, btc_side=btc)
+    return _levels(symbol, side, HAMMER, tf, c, 1.0 * atr_pct, 1.25 * atr_pct, 10, v / vsma, btc_side=btc)
 
 
 def find_engulf(symbol: str, k: np.ndarray, btc: int = 0) -> Optional[PatSignal]:
@@ -202,20 +204,22 @@ def closed(api: Any, symbol: str, tf: int, slot: int, limit: int = 200) -> Optio
     return k if k is not None and len(k) and RS.close_time(k[-1, 0], tf) == RS.last_close(slot, tf) else None
 
 
-def divergence(api: Any, x: PatSignal, slot: int, k4: np.ndarray) -> Optional[Tuple[Tuple[int, Tuple[str, ...]], ...]]:
-    """Divergences of the coin on 15m, 1h and 4h whose newer point is inside the 4h candle of the pattern.
+def divergence(api: Any, x: PatSignal, slot: int, own: np.ndarray) -> Optional[Tuple[Tuple[int, Tuple[str, ...]], ...]]:
+    """Fresh divergences of the coin on 15m, 1h and 4h, for a day pattern on the day too. own: candles of the pattern.
     Only a remark: a failure here never costs the signal. None: nothing found and some candles did not load."""
     out, lost = [], False
-    for tf in DIV_FRAMES:
+    for tf in DIV_FRAMES + ((D_MIN,) if x.tf == D_MIN else ()):
         try:
-            k = k4 if tf == H4_MIN else closed(api, x.symbol, tf, slot)
+            k = own if tf == x.tf else closed(api, x.symbol, tf, slot)
             if k is None:  # right after the close the candle can be late
                 time.sleep(getattr(api, "retry_wait", 0.0))
                 k = closed(api, x.symbol, tf, slot)
             if k is None:
                 lost = True
                 continue
-            names = RS.find_divergence(k[-200:], x.side, float(k4[-1, 0]))[0]
+            # the newer point is inside the candle of the pattern, for a day candle within its last 16 candles of this chart
+            since = max(float(own[-1, 0]), float(k[-RS.ALL_DIV_FRESH:][0, 0]))
+            names = RS.find_divergence(k[-200:], x.side, since)[0]
             if names:
                 out.append((tf, tuple(names)))
         except Exception as exc:
@@ -226,7 +230,7 @@ def divergence(api: Any, x: PatSignal, slot: int, k4: np.ndarray) -> Optional[Tu
 
 def scan(api: Any, slot: int, cfg: PatternConfig) -> Dict[str, Any]:
     """All signals of the candles that closed at `slot`."""
-    due = [tf for tf in due_frames(slot) if tf != D_MIN or cfg.engulfing]
+    due = [tf for tf in due_frames(slot) if tf != D_MIN or cfg.engulfing or cfg.daily]
 
     def need(symbol: str, tf: int) -> np.ndarray:
         k = closed(api, symbol, tf, slot)
@@ -262,7 +266,14 @@ def scan(api: Any, slot: int, cfg: PatternConfig) -> Dict[str, Any]:
                     out.append(replace(found, div=divergence(api, found, slot, k4), btc_div=btc_div))
             if D_MIN in due:
                 kd = closed(api, s, D_MIN, slot)
-                found = find_engulf(s, kd, btc[D_MIN]) if kd is not None else None
+                if kd is None:
+                    time.sleep(getattr(api, "retry_wait", 0.0))
+                    kd = closed(api, s, D_MIN, slot)
+                for find in (find_doji, find_hammer) if cfg.daily and kd is not None else ():
+                    found = find(s, kd, btc[D_MIN], D_MIN)
+                    if found is not None:
+                        out.append(replace(found, div=divergence(api, found, slot, kd), btc_div=btc_div))
+                found = find_engulf(s, kd, btc[D_MIN]) if cfg.engulfing and kd is not None else None
                 if found is not None:
                     out.append(found)
             return out
@@ -309,7 +320,7 @@ def card(x: PatSignal) -> str:
     if x.pattern == ENGULF:
         lines.append(f"✅ Пара {'ниже' if long else 'выше'} всех {x.left} дневных свечей слева")
     else:
-        lines.append(f"✅ Тень {'ниже' if long else 'выше'} всех {x.left} свечей слева")
+        lines.append(f"✅ Тень {'ниже' if long else 'выше'} всех {x.left} {'свечей' if x.tf == H4_MIN else 'дневных свечей'} слева")
         lines.append(f"✅ Прокол Боллинджера и возврат внутрь (20; {1.5 if x.pattern == DOJI else 2.0:g})")
         lines.append(f"✅ Объём {x.volume:.1f}× от среднего")
     against = x.btc_side != 0 and x.btc_side != x.side
@@ -322,8 +333,10 @@ def card(x: PatSignal) -> str:
     if x.pattern != ENGULF:
         lines.append("❔ Дивергенция монеты: не проверена, свечи не загрузились" if x.div is None else RS.div_block("монеты", x.div))
         lines.append(RS.btc_block(x.side, x.btc_div))
-    if x.tf == H4_MIN:
+    if x.pattern != ENGULF:
         lines.append("✅ Новостей CPI/NFP/FOMC рядом нет")
+    if x.pattern != ENGULF and x.tf == D_MIN:
+        return "\n".join(lines)  # the history below is of the 4h candles
     wr, n = (HISTORY_AGAINST if against else HISTORY)[x.pattern]
     lines.append(f"📊 История 2021–2026: {wr:g}% плюсов ({wr / 10:.1f} из 10), {n} сделок")
     return "\n".join(lines)
@@ -525,8 +538,11 @@ class PatternScanner:
         net = sum(r["tp"] - FEE_PCT if r["win"] else -r["sl"] - FEE_PCT for r in done) / len(done)
         out += [f"Все: <b>{_of_ten(done)}</b>", f"В среднем за сделку после комиссий: {net:+.2f}%", f"Ещё открыто: {len(still)}", ""]
         for pat in (DOJI, HAMMER, ENGULF):
-            rows = [r for r in done if r["pat"] == pat]
+            main = D_MIN if pat == ENGULF else H4_MIN
+            rows = [r for r in done if r["pat"] == pat and r["tf"] == main]
             if pat == ENGULF and not rows and not self.cfg.engulfing:
                 continue
-            out.append(f"{PATTERN_NAME[pat]}: {_of_ten(rows)} (в истории {HISTORY[pat][0] / 10:.1f} из 10)")
+            out.append(f"{PATTERN_NAME[pat]}{'' if pat == ENGULF else ' 4ч'}: {_of_ten(rows)} (в истории {HISTORY[pat][0] / 10:.1f} из 10)")
+            if pat != ENGULF and self.cfg.daily:
+                out.append(f"{PATTERN_NAME[pat]} 1 день: {_of_ten([r for r in done if r['pat'] == pat and r['tf'] == D_MIN])}")
         return "\n".join(out)
