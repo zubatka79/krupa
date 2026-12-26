@@ -21,13 +21,14 @@ import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
 from ai_trader_v2 import reversal_scanner as RS
+from ai_trader_v2.rule_scanner import coin_div_line
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +41,7 @@ TF_NAME = {H4_MIN: "4ч", D_MIN: "1 день"}
 # History 2021-2026 on the same rules (news pause on): share of signals where take came before stop, number of signals.
 HISTORY = {DOJI: (62.6, 1159), HAMMER: (61.0, 1046), ENGULF: (63.0, 1981)}
 HISTORY_AGAINST = {DOJI: (55.6, 2577), HAMMER: (54.7, 2711), ENGULF: (58.1, 2245)}
+DIV_FRAMES = (15, 60, 240)  # doji and hammer: where the coin is checked for a divergence (a remark on the card)
 FEE_PCT = 0.10          # both sides together, as in the fitting
 STALE_MS = 20 * 60_000  # the bot was down: an older candle is not a fresh signal
 OPEN_DAYS = 35          # a paper trade still open after this long is dropped
@@ -76,6 +78,7 @@ class PatSignal:
     left: int           # candles to the left the tip is beyond
     volume: float = 0.0  # volume against the average of 20 candles (0 = not used by the rule)
     btc_side: int = 0   # 1 BTC above EMA(20), -1 below, 0 unknown
+    div: Optional[Tuple[Tuple[int, Tuple[str, ...]], ...]] = ()  # divergence on the coin: (timeframe, indicators); None = no candles
 
 
 # ---------------------------------------------------------------- numbers (pure)
@@ -197,6 +200,28 @@ def closed(api: Any, symbol: str, tf: int, slot: int, limit: int = 200) -> Optio
     return k if k is not None and len(k) and RS.close_time(k[-1, 0], tf) == RS.last_close(slot, tf) else None
 
 
+def divergence(api: Any, x: PatSignal, slot: int, k4: np.ndarray) -> Optional[Tuple[Tuple[int, Tuple[str, ...]], ...]]:
+    """Divergences of the coin on 15m, 1h and 4h whose newer point is inside the 4h candle of the pattern.
+    Only a remark: a failure here never costs the signal. None: nothing found and some candles did not load."""
+    out, lost = [], False
+    for tf in DIV_FRAMES:
+        try:
+            k = k4 if tf == H4_MIN else closed(api, x.symbol, tf, slot)
+            if k is None:  # right after the close the candle can be late
+                time.sleep(getattr(api, "retry_wait", 0.0))
+                k = closed(api, x.symbol, tf, slot)
+            if k is None:
+                lost = True
+                continue
+            names = RS.find_divergence(k[-200:], x.side, float(k4[-1, 0]))[0]
+            if names:
+                out.append((tf, tuple(names)))
+        except Exception as exc:
+            logger.info("Pattern scan, divergence %s %s: %s", x.symbol, tf, exc)
+            lost = True
+    return None if lost and not out else tuple(out)
+
+
 def scan(api: Any, slot: int, cfg: PatternConfig) -> Dict[str, Any]:
     """All signals of the candles that closed at `slot`."""
     due = due_frames(slot)
@@ -226,7 +251,7 @@ def scan(api: Any, slot: int, cfg: PatternConfig) -> Dict[str, Any]:
                 return out
             for found in (find_doji(s, k4, btc[H4_MIN]), find_hammer(s, k4, btc[H4_MIN])):
                 if found is not None:
-                    out.append(found)
+                    out.append(replace(found, div=divergence(api, found, slot, k4)))
             if D_MIN in due:
                 kd = closed(api, s, D_MIN, slot)
                 found = find_engulf(s, kd, btc[D_MIN]) if kd is not None else None
@@ -286,6 +311,8 @@ def card(x: PatSignal) -> str:
             lines.append(f"⚠️ Против тренда BTC ({tf} {btc_pos} EMA 20 — разворот на {'лое' if long else 'хае'})")
         else:
             lines.append(f"✅ По тренду BTC ({tf} {btc_pos} EMA 20)")
+    if x.pattern != ENGULF:
+        lines.append("❔ Дивергенция монеты: не проверена, свечи не загрузились" if x.div is None else coin_div_line(x.div))
     if x.tf == H4_MIN:
         lines.append("✅ Новостей CPI/NFP/FOMC рядом нет")
     wr, n = (HISTORY_AGAINST if against else HISTORY)[x.pattern]
