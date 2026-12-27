@@ -8,7 +8,10 @@ Bitcoin divergence). The signal is sent when the situation of the last candle is
 The keys (key_packs.npz) were picked on the whole history 2022 - 26.12.2026, looking at the outcomes. Only the strong ones
 are kept (owner, 2026-12-27): at least 8 cases on 5 different days or more, and all of them reached the take of 1.5%
 before the stop of 1.5%. 1142 keys on 128 coins. So the history says nothing about the
-future; this paper run is the check. A second bot (/klyuchi3, key_packs_all.npz) runs every key with 3 cases or more. No access to the executor: nothing is ever opened on the exchange.
+future; this paper run is the check. A second bot (/klyuchi3, key_packs_all.npz) runs every key with 3 cases or more.
+
+Both bots take a side only with Bitcoin (owner, 2026-12-28): RSI(14) of Bitcoin on the closed 15m candle above 55 - longs
+only, below 45 - shorts only, in between - no new trades. Open paper trades are not touched. No access to the executor: nothing is ever opened on the exchange.
 """
 from __future__ import annotations
 
@@ -55,12 +58,14 @@ class Variant:
     mark: str
 
 
-STRONG = Variant(PACKS_FILE, "key_bot_on", "key_bot_slot", "key_bot_open_strong", "key_bot_done_strong",
+STRONG = Variant(PACKS_FILE, "key_bot_on", "key_bot_slot", "key_bot_open_strong_v2", "key_bot_done_strong_v2",
                  "key_bot_report", "key_bot_error", "Только сильные ключи (от 8 случаев)", "🔑")
 # every key with 3 cases or more (owner, 2026-12-27: "I want to watch that one too"). It takes over the paper trades of the
 # first hours of /klyuchi, which were opened on these keys.
-ALL = Variant(PACKS_ALL_FILE, "key3_on", "key3_slot", "key_bot_open", "key_bot_done",
+# Both paper books were started anew on 2026-12-28 (owner: "clear all the statistics"): the _v2 names; the old records stay in the journal.
+ALL = Variant(PACKS_ALL_FILE, "key3_on", "key3_slot", "key_bot_open_v2", "key_bot_done_v2",
               "key3_report", "key3_error", "Все ключи (от 3 случаев)", "🗝")
+RSI_LONG, RSI_SHORT = 55.0, 45.0  # the corridor of Bitcoin's 15m RSI
 STALE_MS = 8 * 60_000  # the bot was down: an older candle is not a fresh signal
 
 
@@ -202,7 +207,7 @@ def btc_state(btc15: np.ndarray, btc4: np.ndarray, at_ms: float) -> Dict[str, An
     c = b[:, 4]
     ind = _indicators(b[:, 2], b[:, 3], c, b[:, 5])
     return {"h4": _trend(btc4, 4 * H1_MS, at_ms), "hour": int(np.sign(c[-1] - c[-5])),
-            "div": [any(_divergences(ind, c, side)) for side in (1, -1)], "t": float(b[-1, 0])}
+            "div": [any(_divergences(ind, c, side)) for side in (1, -1)], "rsi": float(ind[2][-1]), "t": float(b[-1, 0])}
 
 
 def situation(k: np.ndarray, h1: np.ndarray, h4: np.ndarray, d1: np.ndarray, btc: Dict[str, Any]) -> Tuple[Tuple[int, int], Tuple[bool, bool]]:
@@ -281,6 +286,16 @@ def situation(k: np.ndarray, h1: np.ndarray, h4: np.ndarray, d1: np.ndarray, btc
     zones += [bool(x) for x in btc["div"]]
     codes = tuple(sum(1 << i for i, bit in enumerate(fired[s] + ctx[s] + zones) if bit) for s in (0, 1))
     return codes, (any(fired[0]), any(fired[1]))
+
+
+def btc_allows(rsi: float) -> Tuple[bool, bool]:
+    """(longs allowed, shorts allowed) by Bitcoin's RSI."""
+    return rsi > RSI_LONG, rsi < RSI_SHORT
+
+
+def btc_words(rsi: float) -> str:
+    longs, shorts = btc_allows(rsi)
+    return f"RSI биткоина {rsi:.0f}: " + ("только лонги" if longs else "только шорты" if shorts else "новых сделок нет")
 
 
 def side_of(codes: Tuple[int, int], fired: Tuple[bool, bool], pack: Tuple[np.ndarray, np.ndarray]) -> int:
@@ -404,6 +419,7 @@ class KeyBot:
             raise RuntimeError("нет закрытой свечи BTC")
         btc = btc_state(btc15, self.candles.get(api, BTC, 240, slot, HIGH_LIMIT), slot)
         busy = {t["s"] for t in self.book.open()}
+        allow = btc_allows(btc["rsi"])
         errors: List[str] = []
         checked: List[str] = []
 
@@ -416,7 +432,7 @@ class KeyBot:
                 higher = [self.candles.get(api, sym, m, slot, HIGH_LIMIT) for m in (60, 240, 1440)]
                 codes, fired = situation(k, *higher, btc)
                 checked.append(sym)
-                side = side_of(codes, fired, pack)
+                side = side_of(codes, (fired[0] and allow[0], fired[1] and allow[1]), pack)
                 if not side:
                     return None
                 price = float(k[-1, 4])
@@ -434,7 +450,7 @@ class KeyBot:
         for text in messages(found, slot, self.variant.mark):
             self.send_fn(text)
         self.journal.set_kv(self.variant.report, json.dumps({"slot": slot, "paused": False, "checked": len(checked), "signals": len(found),
-                                                   "errors": len(errors), "sec": int(time.time() - started)}))
+                                                   "errors": len(errors), "sec": int(time.time() - started), "rsi": btc["rsi"]}))
         self.journal.set_kv(self.variant.error, "")
         logger.info("Key bot: %d coins, %d signals", len(checked), len(found))
         return found
@@ -456,6 +472,8 @@ class KeyBot:
             t = datetime.fromtimestamp(r["slot"] / 1000, tz=RS.WARSAW).strftime("%d.%m %H:%M")
             out.append(f"свеча {t}: пауза на новости" if r["paused"] else
                        f"свеча {t}: монет {r['checked']}, сигналов {r['signals']}, не загрузились {r['errors']}, за {r['sec']} с")
+            if "rsi" in r:
+                out.append(btc_words(r["rsi"]))
         elif not err:
             out.append("ещё не проверял")
         return "\n".join(out)
