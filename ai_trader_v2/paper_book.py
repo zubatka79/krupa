@@ -21,6 +21,7 @@ M15_MS, H1_MS, DAY_MS = 900_000, 3_600_000, 86_400_000
 COST_PCT = 0.25    # both fees 0.2% and the entry 0.05% worse than in the message
 KEEP_DAYS = 90     # a trade that touched nothing for this long (or a delisted coin) is dropped
 KEEP_DONE = 2000
+SINCE_MS = 1_798_376_992_000  # 27.12.2026 14:09 Warsaw (PR #129): older signals came under other rules, not counted or listed
 SHOW = 40          # rows of open and of closed trades in one list
 PAPER_DELAY_MS = 90_000  # after a 15m close the scans go first
 TF_NAME = {15: "15 минут", 60: "1 час", 240: "4 часа", 1440: "день", 10080: "неделя", 43200: "месяц"}
@@ -121,6 +122,11 @@ class PaperBook:
 
 
 # ---------------------------------------------------------------- texts
+def current(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Only for the lists and totals: the old trades stay in the journal and are still followed."""
+    return [r for r in rows if r.get("t", 0) >= SINCE_MS]
+
+
 def of_ten(rows: List[Dict[str, Any]]) -> str:
     return f"{int(sum(r['win'] for r in rows) / len(rows) * 100) / 10:.1f} из 10, сделок {len(rows)}" if rows else "пока нет"
 
