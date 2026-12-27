@@ -609,7 +609,7 @@ class VikaTelegramUI:
 
     def format_keys_panel(self) -> str:
         c = self.key_bot.cfg
-        return (f"🔑 <b>БУМАЖНЫЙ БОТ НА КЛЮЧАХ</b>\nУ каждой монеты свои ключи, 15 минут. Тейк {c.take_pct:g}%, стоп {c.stop_pct:g}%.\n"
+        return (f"🔑 <b>БУМАЖНЫЙ БОТ НА КЛЮЧАХ</b>\nТолько сильные ключи (от 8 случаев), у каждой монеты свои, 15 минут. Тейк {c.take_pct:g}%, стоп {c.stop_pct:g}%.\n"
                 "Перед CPI/NFP/FOMC сигналов нет. Сделки на бирже не открываются.\n\n"
                 + ("🟢 ВКЛ" if self.key_bot.is_on() else "⚪ ВЫКЛ"))
 

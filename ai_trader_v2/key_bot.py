@@ -5,8 +5,9 @@ Every coin has its own set of keys. A key is a situation on a closed 15m candle:
 market (trend of the coin on 1h / 4h / day, Bitcoin, quiet or wild, RSI / stochastic / MACD zones, support and resistance,
 Bitcoin divergence). The signal is sent when the situation of the last candle is one of the keys of the coin.
 
-The keys (key_packs.npz) were picked on the whole history 2022 - 26.12.2026, looking at the outcomes: every key had at
-least 3 cases and all of them reached the take of 1.5% before the stop of 1.5%. So the history says nothing about the
+The keys (key_packs.npz) were picked on the whole history 2022 - 26.12.2026, looking at the outcomes. Only the strong ones
+are kept (owner, 2026-12-27): at least 8 cases on 5 different days or more, and all of them reached the take of 1.5%
+before the stop of 1.5%. 1142 keys on 128 coins. So the history says nothing about the
 future; this paper run is the check. No access to the executor: nothing is ever opened on the exchange.
 """
 from __future__ import annotations
@@ -38,7 +39,7 @@ HIGH_LIMIT = 300       # 1h / 4h / day candles for the trend
 PACKS_FILE = Path(__file__).with_name("key_packs.npz")
 NAME = "ключи"
 KV_ON, KV_SLOT, KV_OPEN, KV_DONE, KV_REPORT, KV_ERROR = (
-    "key_bot_on", "key_bot_slot", "key_bot_open", "key_bot_done", "key_bot_report", "key_bot_error")
+    "key_bot_on", "key_bot_slot", "key_bot_open_strong", "key_bot_done_strong", "key_bot_report", "key_bot_error")
 STALE_MS = 8 * 60_000  # the bot was down: an older candle is not a fresh signal
 
 

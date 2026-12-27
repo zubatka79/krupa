@@ -46,7 +46,7 @@ def this_key():
 
 def test_packs_file_is_complete_and_sorted():
     packs = KB.load_packs()
-    assert len(packs) == 145
+    assert len(packs) == 128 and sum(len(a) + len(b) for a, b in packs.values()) == 1142
     for long_keys, short_keys in packs.values():
         assert np.all(np.diff(long_keys) > 0) and np.all(np.diff(short_keys) > 0)
 
