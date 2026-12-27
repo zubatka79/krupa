@@ -20,6 +20,8 @@ import numpy as np
 import pandas as pd
 import requests
 
+from ai_trader_v2 import paper_book as PB
+
 logger = logging.getLogger(__name__)
 
 H1_MS = 3_600_000
@@ -63,6 +65,7 @@ BINANCE_KLINES = "https://fapi.binance.com/fapi/v1/klines"  # public, no keys: B
 BINANCE_INTERVAL = {60: "1h", 240: "4h", D_MIN: "1d", W_MIN: "1w", MONTH_MIN: "1M"}
 KV_ON = "rev_scan_on"
 KV_SLOT = "rev_scan_slot"
+PAPER_FRESH_MS = 90 * 60_000  # an older candle checked by hand is not a trade that could have been taken
 KV_ONLY_DIV = "rev_scan_only_div"  # one switch for all timeframes of this scanner
 KV_RULES = "rev_scan_rules"  # rules of the last scan: after a change the last closed candle is scanned again
 CRYPTO_TYPES = {"", "innovation", "adventure"}  # symbolType of ordinary crypto perps; stock/commodity/forex/etf are skipped
@@ -80,6 +83,7 @@ class ScanConfig:
     big_body_atr: float = 0.8
     min_body_pct: float = 0.0     # and at least this % of price: 2.5 leaves about 1% net at the middle of the candle
     min_take_pct: float = 0.5
+    take_pct: float = 0.0         # fixed take in % of the entry (owner, 2026-12-27: 1.2); 0 = the middle of the big candle
     tail_rejection: bool = False  # heavy volume is a plus, not a minus, when the tail is at least half of the candle
     delay_sec: int = 240          # after the 4h close, so it never competes with the trading scan
     requests_per_sec: float = 25.0  # one limit for all scanners together (Bybit allows 120 per IP)
@@ -576,6 +580,10 @@ class BybitPublic:
                 continue
         return {str(x["symbol"]): float(x.get("turnover24h") or 0) for x in res.get("list") or []}
 
+    def prices(self) -> Dict[str, float]:
+        res = self.get("/v5/market/tickers", category="linear")
+        return {str(x["symbol"]): float(x.get("lastPrice") or 0) for x in res.get("list") or []}
+
     def klines(self, symbol: str, minutes: int, end_ms: int, limit: int = 200) -> np.ndarray:
         """Closed candles only, oldest first: every candle closes at or before end_ms."""
         res = self.get("/v5/market/kline", category="linear", symbol=symbol, interval=BYBIT_INTERVAL.get(minutes, str(minutes)), end=end_ms - 1, limit=limit)
@@ -772,6 +780,8 @@ def scan(api: Any, slot_end_ms: int, cfg: ScanConfig, test: bool = False) -> Dic
             sig.append(x)
     if failed > len(syms) / 2:
         raise RuntimeError(f"не загрузилось {failed} пар из {len(syms)}")
+    if cfg.take_pct > 0:
+        sig = [replace(x, take=x.entry * (1 + (1 if x.side == "LONG" else -1) * cfg.take_pct / 100), take_pct=cfg.take_pct) for x in sig]
     sig.sort(key=lambda x: (-x.strength, not x.ok_div, -x.confirmations, -x.turnover))  # the strongest first, then with a divergence
     weak = sorted((x for x in sig if x.confirmations < cfg.min_confirmations), key=lambda x: -x.turnover)
     sig = [x for x in sig if x.confirmations >= cfg.min_confirmations]
@@ -915,6 +925,16 @@ def status_report(scanners: List["ReversalScanner"], send_errors: List[str], now
     return "\n".join(out)[:4000]
 
 
+def paper_stats(scanners: List["ReversalScanner"]) -> str:
+    """How the signals of /skaner ended on paper, together and by timeframe."""
+    done, still = [r for x in scanners for r in x.book.done()], sum(len(x.book.open()) for x in scanners)
+    out = ["📊 <b>ИТОГИ СИГНАЛОВ</b>", "Сколько раз тейк сработал раньше стопа. Слабые сигналы не считаются.", ""]
+    if not done:
+        return "\n".join(out + [f"Закрытых сделок пока нет, открытых {still}."])
+    out += [f"Все: <b>{PB.of_ten(done)}</b>", f"В среднем за сделку после комиссий: {PB.net(done):+.2f}%", f"Ещё открыто: {still}", ""]
+    return "\n".join(out + [f"{PB.TF_NAME[x.cfg.tf_min].capitalize()}: {PB.of_ten(x.book.done())}" for x in scanners])
+
+
 def run_scheduler(scanners: List["ReversalScanner"], stop: threading.Event, every: float = 2.0) -> None:
     """Own clock, so a message never waits for the trading loop."""
     while not stop.is_set():
@@ -931,6 +951,7 @@ class ReversalScanner:
         sfx = "" if cfg.tf_min == 240 else f"_{cfg.tf_min}m"
         self.kv_on, self.kv_slot, self.kv_rules = KV_ON + sfx, KV_SLOT + sfx, KV_RULES + sfx
         self.kv_report, self.kv_error = "rev_report" + sfx, "rev_error" + sfx
+        self.book = PB.PaperBook(journal, "rev_paper_open" + sfx, "rev_paper_done" + sfx)
         self._lock = threading.Lock()
         self._running = False
         self._fails: Dict[int, int] = {}
@@ -938,6 +959,9 @@ class ReversalScanner:
 
     def is_on(self) -> bool:
         return self.cfg.enabled and str(self.journal.get_kv(self.kv_on, "1") or "1") == "1"
+
+    def paper(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        return self.book.open(), self.book.done()
 
     def only_div(self) -> bool:
         return only_div(self.journal, KV_ONLY_DIV, self.cfg.only_div)
@@ -975,6 +999,8 @@ class ReversalScanner:
     def tick(self, now_ms: int) -> bool:
         """Called from the main loop; starts a background thread when a scan is due. Never raises."""
         try:
+            if self.cfg.enabled:
+                self.book.tick(now_ms, lambda: self.api or BybitPublic(self.cfg.requests_per_sec))
             if not self.is_on():
                 return False
             slot = self.due_slot(now_ms)
@@ -1008,6 +1034,9 @@ class ReversalScanner:
                 res["rejected"]["nodiv"] = [x.symbol for x in res["signals"] + res["weak"] if not (x.ok_div or x.ok_btc)]
                 for key in ("signals", "weak"):
                     res[key] = [x for x in res[key] if x.ok_div or x.ok_btc]
+            if not test and time.time() * 1000 - slot <= PAPER_FRESH_MS:
+                self.book.add([PB.trade(x.symbol, 1 if x.side == "LONG" else -1, cfg.tf_min, x.pattern, slot, x.entry, x.take, x.stop)
+                               for x in res["signals"][:cfg.max_signals]])
             new_rules = (self.journal.get_kv(self.kv_rules, "") or "") != self._rules()  # first run: show that it works
             if res["signals"] or res["weak"] or cfg.send_empty or manual or new_rules:
                 for part in format_messages(res, cfg):

@@ -267,7 +267,7 @@ class ConfigAndButtonsTest(unittest.TestCase):
         for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
             c = Q.RuleConfig.from_cfg(json.loads((Path(Q.__file__).parent / name).read_text())["rule_scanner"])
             self.assertTrue(c.enabled)
-            self.assertEqual((c.take_pct, c.stop_pct, len(c.skip_coins)), (2.0, 5.0, 4))
+            self.assertEqual((c.take_pct, c.stop_pct, len(c.skip_coins)), (1.2, 5.0, 4))
 
     def _linked(self):
         ui = _ui()
