@@ -26,6 +26,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
 
+from ai_trader_v2 import paper_book as PB
 from ai_trader_v2 import reversal_scanner as RS
 from ai_trader_v2 import variant7 as V7
 from ai_trader_v2 import own_rules as OWN
@@ -61,16 +62,16 @@ BTN_PANIC = "🛑 Panic Close"
 # The pattern scanner can live in its own Telegram group (same bot): /skaner typed there by the owner links it.
 SCANNER_CMD = "/skaner"
 KV_SCANNER_CHAT = "scanner_chat_id"
-SCANNER_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки сканера", "callback_data": "scanner_panel"}]]}
-SCANNER_CALLBACKS = ("rev_toggle", "rev_now", "rev_test", "rev1_toggle", "rev1_now", "revb_toggle", "rev_div", "scan_errors", "scanner_panel")
+SCANNER_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки сканера", "callback_data": "scanner_panel"}, {"text": "📋 Сделки", "callback_data": "rev_trades"}]]}
+SCANNER_CALLBACKS = ("rev_toggle", "rev_now", "rev_test", "rev1_toggle", "rev1_now", "revb_toggle", "rev_div", "rev_trades", "rev_stats", "scan_errors", "scanner_panel")
 # The 11 rules have a group of their own, linked by /pravila; nothing is scanned or sent before that.
 RULES_CMD = "/pravila"
 KV_RULES_CHAT = "rules_chat_id"
-RULES_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки", "callback_data": "rule_panel"}, {"text": "📊 Итоги", "callback_data": "rule_stats"}]]}
+RULES_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки", "callback_data": "rule_panel"}, {"text": "📋 Сделки", "callback_data": "rule_trades"}, {"text": "📊 Итоги", "callback_data": "rule_stats"}]]}
 # The 4h/1d pattern scanner (doji, hammer, engulfing) has its own group, linked by /signaly; nothing is scanned before that.
 PATTERNS_CMD = "/signaly"
 KV_PATTERNS_CHAT = "patterns_chat_id"
-PATTERNS_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки", "callback_data": "pat_panel"}, {"text": "📊 Итоги", "callback_data": "pat_stats"}]]}
+PATTERNS_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки", "callback_data": "pat_panel"}, {"text": "📋 Сделки", "callback_data": "pat_trades"}, {"text": "📊 Итоги", "callback_data": "pat_stats"}]]}
 
 
 def _div_row(scanner: Any, data: str) -> List[Dict[str, str]]:
@@ -443,9 +444,30 @@ class VikaTelegramUI:
             rows.append([{"text": label, "callback_data": f"revb_{k}"} for k, label in (("1d", "📅 День"), ("1w", "🗓 Неделя"), ("1mo", "🌙 Месяц")) if k in big])
         if rs is not None and hasattr(rs, "only_div"):
             rows.append(_div_row(rs, "rev_div"))
+            rows.append([{"text": "📋 Сделки", "callback_data": "rev_trades"}, {"text": "📊 Итоги", "callback_data": "rev_stats"}])
         if rs is not None:
             rows.append([{"text": "🛠 Ошибки сканера и отсеянное", "callback_data": "scan_errors"}])
         return rows
+
+    def _send_trades(self, scanners: List[Any], cid: str) -> threading.Thread:
+        """The list of paper trades; in its own thread, because the current prices are asked from Bybit."""
+        def work() -> None:
+            try:
+                both = [x.paper() for x in scanners]
+                open_, done = [t for a, _ in both for t in a], [t for _, b in both for t in b]
+                prices: Dict[str, float] = {}
+                try:
+                    prices = (scanners[0].api or RS.BybitPublic(5)).prices() if open_ else {}
+                except Exception as exc:
+                    logger.info("Paper trades, prices: %s", exc)
+                for text in PB.trades_text(open_, done, prices):
+                    self.send_message(text, chat_id=cid)
+            except Exception as exc:
+                logger.warning("Paper trades list: %s", exc)
+                self.send_message("⚠️ Не получилось собрать список сделок, попробуйте ещё раз.", chat_id=cid)
+        th = threading.Thread(target=work, name="paper-list", daemon=True)
+        th.start()
+        return th
 
     def _menu_scanner_rows(self) -> List[List[Dict[str, str]]]:
         """Scanner buttons of the trading menu: none once the scanner has its own group."""
@@ -463,7 +485,8 @@ class VikaTelegramUI:
         on = self.rule_scanner.is_on()
         return {"inline_keyboard": [[{"text": f"🎯 Сигналы: {'ВКЛ' if on else 'ВЫКЛ'}", "callback_data": "rule_toggle"}],
                                     _div_row(self.rule_scanner, "rule_div"),
-                                    [{"text": "📊 Итоги", "callback_data": "rule_stats"}, {"text": "🛠 Проверка", "callback_data": "rule_check"}]]}
+                                    [{"text": "📋 Сделки", "callback_data": "rule_trades"}, {"text": "📊 Итоги", "callback_data": "rule_stats"}],
+                                    [{"text": "🛠 Проверка", "callback_data": "rule_check"}]]}
 
     def format_rules_panel(self) -> str:
         c = self.rule_scanner.cfg
@@ -518,7 +541,8 @@ class VikaTelegramUI:
         return {"inline_keyboard": [[{"text": f"🎯 Сигналы: {'ВКЛ' if on else 'ВЫКЛ'}", "callback_data": "pat_toggle"}],
                                     _div_row(self.pattern_scanner, "pat_div"),
                                     [{"text": "🔄 Проверить сейчас", "callback_data": "pat_now"}],
-                                    [{"text": "📊 Итоги", "callback_data": "pat_stats"}, {"text": "🛠 Проверка", "callback_data": "pat_check"}]]}
+                                    [{"text": "📋 Сделки", "callback_data": "pat_trades"}, {"text": "📊 Итоги", "callback_data": "pat_stats"}],
+                                    [{"text": "🛠 Проверка", "callback_data": "pat_check"}]]}
 
     def format_patterns_panel(self) -> str:
         return ("🎯 <b>СИГНАЛЫ: ДОДЖИ, МОЛОТ</b>\n"
@@ -1528,6 +1552,9 @@ class VikaTelegramUI:
                 pats.set_only_div(not pats.only_div())
                 self._answer_callback(cq["id"], _div_note(pats))
                 self.edit_message_text(cid, int(cq_msg.get("message_id") or 0), self.format_patterns_panel(), reply_markup=self._patterns_kb())
+            elif cdata == "pat_trades":
+                self._answer_callback(cq["id"], "📋 Собираю сделки")
+                VikaTelegramUI._send_trades(self, [pats], cid)
             elif cdata == "pat_now":
                 started = pats.run_now()
                 self._answer_callback(cq["id"], "🔎 Проверяю последнюю 4ч свечу, ответ через ~15 с" if started else "🔎 Проверка уже идёт")
@@ -1584,6 +1611,9 @@ class VikaTelegramUI:
                 rules.set_only_div(not rules.only_div())
                 self._answer_callback(cq["id"], _div_note(rules))
                 self.edit_message_text(cid, int(cq_msg.get("message_id") or 0), self.format_rules_panel(), reply_markup=self._rules_kb())
+            elif cdata == "rule_trades":
+                self._answer_callback(cq["id"], "📋 Собираю сделки")
+                VikaTelegramUI._send_trades(self, [rules], cid)
             elif cdata in ("rule_panel", "rule_stats", "rule_check"):
                 self._answer_callback(cq["id"])
                 if cdata == "rule_panel":
@@ -1724,6 +1754,13 @@ class VikaTelegramUI:
                 self.rev_scanner.set_only_div(not self.rev_scanner.only_div())
                 self._answer_callback(cq["id"], _div_note(self.rev_scanner))
                 self._scanner_panel_reply(cid, msg_id)
+            elif cdata in ("rev_trades", "rev_stats") and self.rev_scanner is not None:
+                scanners = [x for x in (getattr(self, "rev_scanner_1h", None), self.rev_scanner, *getattr(self, "rev_big", {}).values()) if x is not None and x.cfg.enabled]
+                self._answer_callback(cq["id"], "📋 Собираю сделки")
+                if cdata == "rev_stats":
+                    self.send_message(RS.paper_stats(scanners), chat_id=cid)
+                else:
+                    VikaTelegramUI._send_trades(self, scanners, cid)
             elif cdata == "rev1_now" and self.rev_scanner_1h is not None:
                 started = self.rev_scanner_1h.run_now()
                 self._answer_callback(cq["id"], "⏱ Проверяю часовую свечу, ответ через минуту" if started else "⏱ Проверка уже идёт")

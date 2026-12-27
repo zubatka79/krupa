@@ -1,8 +1,9 @@
 """Rule scanner (information only): 11 fixed rules for doji, hammer and engulfing on 15m / 1h / 4h / day candles.
 
 After every 15m close it checks all crypto USDT perpetuals on Bybit (public data, no keys) and sends one Telegram message
-per signal: entry, take 2%, stop 5%. It never opens, closes or blocks trades: it has no access to the executor.
-The rules were fitted on Bybit candles from 2021 to December 2026 (take before stop in about 81% of the signals there).
+per signal: entry, take and stop from the config. It never opens, closes or blocks trades: it has no access to the executor.
+The rules were fitted on Bybit candles from 2021 to December 2026 (take 2% before stop 5% in about 81% of the signals there);
+since 2026-12-27 the owner uses take 1.2%, the rules were not fitted again.
 Every signal is followed on paper, so the real result of the rules can be read later (stats()).
 """
 from __future__ import annotations
@@ -19,6 +20,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
+from ai_trader_v2 import paper_book as PB
 from ai_trader_v2 import reversal_scanner as RS
 from ai_trader_v2.btc_rsi_filter import R3Config, btc_rsi_series
 
@@ -38,6 +40,7 @@ LOW_FUNDING = 0.005  # % per 8 hours; the usual one is 0.01
 GREEN, WHITE, RED = "green", "white", "red"
 COLOR_TEXT = {GREEN: "🟢 <b>ЛУЧШЕ ОБЫЧНОГО</b>", WHITE: "⚪ <b>ОБЫЧНЫЙ</b>", RED: "🔴 <b>ЛУЧШЕ ПРОПУСТИТЬ</b>"}
 FEE_PCT = 0.2      # both sides together
+OLD_TAKE = 2.0     # trades saved before the take was written into them
 WORSE = 0.0005     # the paper entry is 0.05% worse than the close
 KV_ONLY_DIV = "rule_scan_only_div"
 KV_ON, KV_SLOT, KV_OPEN, KV_DONE, KV_DAY, KV_REPORT, KV_ERROR = (
@@ -378,13 +381,14 @@ def scan(api: Any, slot: int, cfg: RuleConfig) -> Dict[str, Any]:
 def follow(t: Dict[str, Any], k15: np.ndarray, cfg: RuleConfig) -> Optional[Dict[str, Any]]:
     """Closed 15m candles after the entry: the finished trade, or None while it is open. Take and stop in one candle = stop."""
     e, sd = t["entry"], t["side"]
-    take, stop = e * (1 + sd * cfg.take_pct / 100), e * (1 - sd * cfg.stop_pct / 100)
+    tp, sl = t.get("tp", OLD_TAKE), t.get("sl", cfg.stop_pct)  # as it was in the message
+    take, stop = e * (1 + sd * tp / 100), e * (1 - sd * sl / 100)
     for x in k15[k15[:, 0] >= t["next"]]:
         hit_stop = x[3] <= stop if sd > 0 else x[2] >= stop
         hit_take = x[2] >= take if sd > 0 else x[3] <= take
         t["next"] = int(x[0]) + M15_MS
         if hit_stop or hit_take:
-            return {**{a: t[a] for a in ("s", "side", "rule", "tf", "t", "coins", "n")}, "color": t.get("color"), "win": int(not hit_stop), "end": t["next"]}
+            return {**{a: t[a] for a in ("s", "side", "rule", "tf", "t", "coins", "n")}, "color": t.get("color"), "entry": e, "tp": tp, "sl": sl, "win": int(not hit_stop), "end": t["next"]}
     return None
 
 
@@ -507,7 +511,7 @@ class RuleScanner:
         numbered = [(x, number + i + 1) for i, x in enumerate(fresh)]
         for x, i in numbered:
             still.append({"s": x.symbol, "side": x.side, "rule": x.rule, "tf": x.tf, "t": slot, "next": slot, "coins": x.coins, "color": x.color, "n": i,
-                          "entry": x.price * (1 + x.side * WORSE)})
+                          "entry": x.price * (1 + x.side * WORSE), "tp": self.cfg.take_pct, "sl": self.cfg.stop_pct})
         # state first: a restart in the middle must not send the same signals twice
         self.journal.set_kv(KV_OPEN, json.dumps(still))
         self.journal.set_kv(KV_DAY, json.dumps({"day": day, "n": number + len(fresh)}))
@@ -568,18 +572,26 @@ class RuleScanner:
             out.append("ещё не проверял после обновления")
         return "\n".join(out)
 
+    def paper(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """Open and closed paper trades for the list."""
+        full = lambda rows: [{"entry": 0.0, "tp": OLD_TAKE, "sl": self.cfg.stop_pct, **t} for t in rows]
+        return full(self._json(KV_OPEN, [])), full(self._json(KV_DONE, []))
+
     def stats(self) -> str:
-        """How the signals really ended: take 2% before stop 5%."""
-        done, still = self._json(KV_DONE, []), self._json(KV_OPEN, [])
+        """How the signals really ended: take before stop."""
+        every, still = self._json(KV_DONE, []), self._json(KV_OPEN, [])
+        done = [r for r in every if abs(r.get("tp", OLD_TAKE) - self.cfg.take_pct) < 0.01]
+        old = [r for r in every if r not in done]
+        before = ["", f"Раньше, с тейком {OLD_TAKE:g}%: {_of_ten(old)}"] if old else []
         out = ["📊 <b>ИТОГИ СИГНАЛОВ ПО ПРАВИЛАМ</b>", "Сколько раз тейк сработал раньше стопа. Считается каждый присланный сигнал.", ""]
         if not done:
-            return "\n".join(out + [f"Закрытых сигналов пока нет, открытых {len(still)}."])
+            return "\n".join(out + [f"Закрытых сигналов пока нет, открытых {len(still)}."] + before)
         pick = lambda f: [r for r in done if f(r)]
         net = sum(self.cfg.take_pct - FEE_PCT if r["win"] else -self.cfg.stop_pct - FEE_PCT for r in done) / len(done)
-        out += [f"Все: <b>{_of_ten(done)}</b>", f"В среднем за сделку после комиссий: {net:+.2f}%", f"Ещё открыто: {len(still)}", "В ноль выходит при 7.4 из 10.", "",
+        out += [f"Все: <b>{_of_ten(done)}</b>", f"В среднем за сделку после комиссий: {net:+.2f}%", f"Ещё открыто: {len(still)}", f"В ноль выходит при {(self.cfg.stop_pct + FEE_PCT) / (self.cfg.take_pct + self.cfg.stop_pct) * 10:.1f} из 10.", "",
                 f"Первые {self.cfg.day_limit} за день: {_of_ten(pick(lambda r: r['n'] <= self.cfg.day_limit))}", "",
                 f"🟢 Лучше обычного: {_of_ten(pick(lambda r: r.get('color') == GREEN))}", f"⚪ Обычные: {_of_ten(pick(lambda r: r.get('color') == WHITE))}",
                 f"🔴 Лучше пропустить: {_of_ten(pick(lambda r: r.get('color') == RED))}", ""]
         for rule in sorted({r["rule"] for r in done}):
             out.append(f"{rule} {RULE_NAME[rule]}: {_of_ten(pick(lambda r: r['rule'] == rule))}")
-        return "\n".join(out)
+        return "\n".join(out + before)

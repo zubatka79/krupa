@@ -1,0 +1,153 @@
+"""Paper trades of the signal groups (information only): every signal sent is followed until its take or stop is touched.
+
+A trade is a dict: s coin, side 1/-1, tf candle minutes, name pattern, t time of the signal, next first candle not looked at yet,
+entry, take, stop, tp / sl in %. A finished one also has win 1/0 and end. No access to the executor: nothing is opened on the exchange.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import threading
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
+
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+WARSAW = ZoneInfo("Europe/Warsaw")
+M15_MS, H1_MS, DAY_MS = 900_000, 3_600_000, 86_400_000
+COST_PCT = 0.25    # both fees 0.2% and the entry 0.05% worse than in the message
+KEEP_DAYS = 90     # a trade that touched nothing for this long (or a delisted coin) is dropped
+KEEP_DONE = 2000
+SHOW = 40          # rows of open and of closed trades in one list
+PAPER_DELAY_MS = 90_000  # after a 15m close the scans go first
+TF_NAME = {15: "15 минут", 60: "1 час", 240: "4 часа", 1440: "день", 10080: "неделя", 43200: "месяц"}
+
+
+def trade(symbol: str, side: int, tf: int, name: str, slot: int, entry: float, take: float, stop: float, **more: Any) -> Dict[str, Any]:
+    return {"s": symbol, "side": side, "tf": tf, "name": name, "t": slot, "next": slot, "entry": entry, "take": take, "stop": stop,
+            "tp": round(side * (take / entry - 1) * 100, 3), "sl": round(side * (1 - stop / entry) * 100, 3), **more}
+
+
+def follow(t: Dict[str, Any], k: np.ndarray, step_ms: int) -> Optional[Dict[str, Any]]:
+    """Closed candles after the entry: the finished trade, or None while it is open. Take and stop in one candle = stop."""
+    sd = t["side"]
+    for x in k[k[:, 0] >= t["next"]]:
+        hit_stop = x[3] <= t["stop"] if sd > 0 else x[2] >= t["stop"]
+        hit_take = x[2] >= t["take"] if sd > 0 else x[3] <= t["take"]
+        t["next"] = int(x[0]) + step_ms
+        if hit_stop or hit_take:
+            return {**{a: b for a, b in t.items() if a != "next"}, "win": int(not hit_stop), "end": t["next"]}
+    return None
+
+
+class PaperBook:
+    def __init__(self, journal: Any, kv_open: str, kv_done: str) -> None:
+        self.journal, self.kv_open, self.kv_done = journal, kv_open, kv_done
+        self._lock = threading.Lock()   # the lists in the journal
+        self._busy = threading.Lock()   # one update at a time
+        self._slot = 0
+
+    def _load(self, key: str) -> List[Dict[str, Any]]:
+        try:
+            return json.loads(self.journal.get_kv(key, "") or "null") or []
+        except ValueError:
+            return []
+
+    def open(self) -> List[Dict[str, Any]]:
+        return self._load(self.kv_open)
+
+    def done(self) -> List[Dict[str, Any]]:
+        return self._load(self.kv_done)
+
+    @staticmethod
+    def _key(t: Dict[str, Any]) -> Tuple:
+        return t["s"], t["side"], t["tf"], t["t"], t.get("name") or t.get("pat")
+
+    def add(self, trades: List[Dict[str, Any]]) -> None:
+        """The same signal twice (a manual check of the same candle) is one trade."""
+        with self._lock:
+            have = self.open()
+            known = {self._key(t) for t in have + self.done()}
+            for t in trades:
+                if self._key(t) not in known:
+                    known.add(self._key(t))
+                    have.append(t)
+            self.journal.set_kv(self.kv_open, json.dumps(have))
+
+    def advance(self, api: Any, slot: int) -> None:
+        """Look at the candles closed since the last time. A coin that did not load waits for the next time."""
+        with self._busy:
+            seen: Dict[Tuple, Tuple[int, Optional[Dict[str, Any]]]] = {}
+            for t in self.open():
+                if slot <= t["next"]:
+                    continue
+                need = (slot - t["next"]) // M15_MS + 2
+                tf, limit = (15, need) if need <= 1000 else (60, 1000)
+                try:
+                    k = api.klines(t["s"], tf, slot, int(limit))
+                    row = follow(t, k, tf * 60_000) if k is not None and len(k) else None
+                except Exception as exc:
+                    logger.info("Paper trade %s: %s", t["s"], exc)
+                    continue
+                seen[self._key(t)] = (t["next"], row)
+            with self._lock:
+                still, done = [], self.done()
+                for t in self.open():
+                    nxt, row = seen.get(self._key(t), (t["next"], None))
+                    if row is not None:
+                        done.append(row)
+                    elif slot - t["t"] <= KEEP_DAYS * DAY_MS:
+                        still.append({**t, "next": nxt})
+                self.journal.set_kv(self.kv_done, json.dumps(done[-KEEP_DONE:]))
+                self.journal.set_kv(self.kv_open, json.dumps(still))
+
+    def tick(self, now_ms: int, make_api: Any) -> None:
+        """Every 15 minutes, in its own thread, also while the signals are switched off: open trades have to end somewhere."""
+        slot = now_ms // M15_MS * M15_MS
+        if slot <= self._slot or now_ms - slot < PAPER_DELAY_MS:
+            return
+        self._slot = slot
+        if self.open():
+            threading.Thread(target=self._advance_safe, args=(make_api, slot), name="paper-trades", daemon=True).start()
+
+    def _advance_safe(self, make_api: Any, slot: int) -> None:
+        try:
+            self.advance(make_api(), slot)
+        except Exception as exc:
+            logger.warning("Paper trades update failed (no trading impact): %s", exc)
+
+
+# ---------------------------------------------------------------- texts
+def of_ten(rows: List[Dict[str, Any]]) -> str:
+    return f"{int(sum(r['win'] for r in rows) / len(rows) * 100) / 10:.1f} из 10, сделок {len(rows)}" if rows else "пока нет"
+
+
+def net(rows: List[Dict[str, Any]], cost: float = COST_PCT) -> float:
+    return sum((r["tp"] if r["win"] else -r["sl"]) - cost for r in rows) / len(rows)
+
+
+def _when(ms: int) -> str:
+    return datetime.fromtimestamp(ms / 1000, tz=WARSAW).strftime("%d.%m %H:%M")
+
+
+def _row(t: Dict[str, Any]) -> str:
+    return f"{'лонг' if t['side'] > 0 else 'шорт'} <b>{t['s'].removesuffix('USDT')}</b> · {TF_NAME.get(t['tf'], t['tf'])}"
+
+
+def trades_text(open_: List[Dict[str, Any]], done: List[Dict[str, Any]], prices: Dict[str, float]) -> List[str]:
+    """Two messages: the open trades and the closed ones, the newest first."""
+    rest = lambda rows: [f"и ещё {len(rows) - SHOW}"] if len(rows) > SHOW else []
+    a = [f"⏳ <b>ЕЩЁ ОТКРЫТЫ: {len(open_)}</b>"]
+    for t in sorted(open_, key=lambda t: -t["t"])[:SHOW]:
+        p = prices.get(t["s"])
+        now = "" if not p else f" · сейчас {t['side'] * (p / t['entry'] - 1) * 100:+.1f}%"
+        a.append(f"⏳ {_row(t)} · с {_when(t['t'])}{now}")
+    wins = sum(r["win"] for r in done)
+    b = [f"🏁 <b>ЗАКРЫЛИСЬ: {len(done)}</b>" + (f"\nПо тейку: {wins}, по стопу: {len(done) - wins}" if done else "")]
+    for r in sorted(done, key=lambda r: -r["end"])[:SHOW]:
+        b.append(f"{'✅' if r['win'] else '❌'} {_row(r)} · {_when(r['end'])} · " + (f"+{r['tp']:.1f}%" if r["win"] else f"−{r['sl']:.1f}%"))
+    a += rest(open_) + ["", "Сделки на бумаге, на бирже ничего не открыто. Проверка каждые 15 минут."]
+    return ["\n".join(a), "\n".join(b + rest(done))]

@@ -14,7 +14,7 @@ The rules were fitted on Bybit candles from 2021 to December 2026 (143 coins, ea
     engulfing 1d  the pair is beyond the 5 day candles to the left, body >= 0.6 ATR, BTC day close on the side of the trade
                   against its EMA(20); take 1.2 ATR, stop 1.5 ATR
 No signal is sent 5 hours before and 1 hour after CPI / NFP / FOMC (the macro guard of the bot).
-Every signal is followed on paper (1h candles, take and stop in one candle = stop), so the real result can be read (stats()).
+Every signal is followed on paper (15m candles, take and stop in one candle = stop), so the real result can be read (stats()).
 """
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
+from ai_trader_v2 import paper_book as PB
 from ai_trader_v2 import reversal_scanner as RS
 
 logger = logging.getLogger(__name__)
@@ -44,10 +45,8 @@ TF_NAME = {H4_MIN: "4ч", D_MIN: "1 день"}
 HISTORY = {DOJI: (62.6, 1159), HAMMER: (61.0, 1046), ENGULF: (63.0, 1981)}
 HISTORY_AGAINST = {DOJI: (55.6, 2577), HAMMER: (54.7, 2711), ENGULF: (58.1, 2245)}
 DIV_FRAMES = RS.ALL_DIV  # doji and hammer: where the coin is checked for a divergence (a remark on the card)
-FEE_PCT = 0.10          # both sides together, as in the fitting
 MAX_DAY_SHADOW = 20.0   # % of price, day doji
 STALE_MS = 20 * 60_000  # the bot was down: an older candle is not a fresh signal
-OPEN_DAYS = 35          # a paper trade still open after this long is dropped
 KV_ONLY_DIV = "pat_scan_only_div"
 KV_ON, KV_SLOT, KV_OPEN, KV_DONE, KV_REPORT, KV_ERROR = (
     "pat_scan_on", "pat_scan_slot", "pat_scan_open", "pat_scan_done", "pat_scan_report", "pat_scan_error")
@@ -60,6 +59,7 @@ class PatternConfig:
     delay_sec: int = 5
     requests_per_sec: float = 25.0  # shared with the other scanners
     workers: int = 6
+    take_pct: float = 0.0   # fixed take in % of the entry (owner, 2026-12-27: 1.2); 0 = the take of the rule
     only_div: bool = False  # only signals with a divergence tick (coin or BTC); the button in the group overrides it
     max_cards: int = 12
     engulfing: bool = False
@@ -87,6 +87,7 @@ class PatSignal:
     btc_side: int = 0   # 1 BTC above EMA(20), -1 below, 0 unknown
     div: Optional[Tuple[Tuple[int, Tuple[str, ...]], ...]] = ()  # divergence on the coin: (timeframe, indicators); None = no candles
     btc_div: Optional[Dict[int, Tuple]] = field(default_factory=dict)  # the same for Bitcoin by direction (1 up, -1 down)
+    own_take: bool = True  # False: the fixed take of the config
 
 
 # ---------------------------------------------------------------- numbers (pure)
@@ -307,22 +308,10 @@ def scan(api: Any, slot: int, cfg: PatternConfig) -> Dict[str, Any]:
             found += [x for r in pool.map(one, late) for x in r]
     if len(missing) > len(syms) / 2:
         raise RuntimeError(f"не загрузилось {len(missing)} пар из {len(syms)}")
+    if cfg.take_pct > 0:
+        found = [replace(x, take=x.entry * (1 + x.side * cfg.take_pct / 100), take_pct=cfg.take_pct, own_take=False) for x in found]
     found.sort(key=lambda x: (0 if x.btc_side == x.side else 1, -turn.get(x.symbol, 0.0)))
     return {"slot": slot, "signals": found, "checked": len(syms) - len(missing), "errors": sorted(missing), "btc": btc}
-
-
-# ---------------------------------------------------------------- paper result
-def follow(t: Dict[str, Any], k1h: np.ndarray) -> Optional[Dict[str, Any]]:
-    """Closed 1h candles after the entry: the finished trade, or None while it is open. Take and stop in one candle = stop."""
-    sd = t["side"]
-    for x in k1h[k1h[:, 0] >= t["next"]]:
-        hit_stop = x[3] <= t["stop"] if sd > 0 else x[2] >= t["stop"]
-        hit_take = x[2] >= t["take"] if sd > 0 else x[3] <= t["take"]
-        t["next"] = int(x[0]) + RS.H1_MS
-        if hit_stop or hit_take:
-            return {"s": t["s"], "side": sd, "pat": t["pat"], "tf": t["tf"], "t": t["t"], "win": int(not hit_stop),
-                    "tp": t["tp"], "sl": t["sl"], "end": t["next"]}
-    return None
 
 
 # ---------------------------------------------------------------- text
@@ -354,7 +343,8 @@ def card(x: PatSignal) -> str:
     if x.pattern != ENGULF and x.tf == D_MIN:
         return "\n".join(lines)  # the history below is of the 4h candles
     wr, n = (HISTORY_AGAINST if against else HISTORY)[x.pattern]
-    lines.append(f"📊 История 2021–2026: {wr:g}% плюсов ({wr / 10:.1f} из 10), {n} сделок")
+    if x.own_take:  # the history was counted with the take of the rule
+        lines.append(f"📊 История 2021–2026: {wr:g}% плюсов ({wr / 10:.1f} из 10), {n} сделок")
     return "\n".join(lines)
 
 
@@ -368,10 +358,6 @@ def messages(signals: List[PatSignal], cfg: PatternConfig) -> List[str]:
     return out
 
 
-def _of_ten(rows: List[Dict[str, Any]]) -> str:
-    return f"{int(sum(r['win'] for r in rows) / len(rows) * 100) / 10:.1f} из 10, сделок {len(rows)}" if rows else "пока нет"
-
-
 # ---------------------------------------------------------------- background job
 class PatternScanner:
     def __init__(self, cfg: PatternConfig, journal: Any, send_fn: Callable[[str], None],
@@ -379,6 +365,7 @@ class PatternScanner:
                  linked: Optional[Callable[[], bool]] = None) -> None:
         self.cfg, self.journal, self.send_fn, self.news_pause, self.api = cfg, journal, send_fn, news_pause, api
         self.linked = linked  # is there a Telegram group for the signals; without one nothing is scanned
+        self.book = PB.PaperBook(journal, KV_OPEN, KV_DONE)
         self._lock = threading.Lock()
         self._running = False
         self._fails: Dict[int, int] = {}
@@ -405,6 +392,8 @@ class PatternScanner:
     def tick(self, now_ms: int) -> bool:
         """Called by the scanner clock; starts a background thread when a 4h candle has closed. Never raises."""
         try:
+            if self.cfg.enabled:
+                self.book.tick(now_ms, lambda: self.api or RS.BybitPublic(self.cfg.requests_per_sec))
             slot = now_ms // H4_MS * H4_MS
             if not self.is_on() or (self.linked and not self.linked()) or now_ms - slot < self.cfg.delay_sec * 1000 or now_ms < self._next_try_ms:
                 return False
@@ -447,15 +436,11 @@ class PatternScanner:
         """One 4h close: update the paper trades, find signals, send them."""
         api = self.api or RS.BybitPublic(self.cfg.requests_per_sec)
         res = scan(api, slot, self.cfg)
-        still = self._update_open(api, slot)
         nodiv = self._drop_without_div(res)
         paused = bool(self.news_pause and self.news_pause(datetime.fromtimestamp(slot / 1000, tz=timezone.utc)))
         fresh: List[PatSignal] = [] if paused else res["signals"]
-        for x in fresh:
-            still.append({"s": x.symbol, "side": x.side, "pat": x.pattern, "tf": x.tf, "t": slot, "next": slot, "entry": x.entry,
-                          "take": x.take, "stop": x.stop, "tp": round(x.take_pct, 3), "sl": round(x.stop_pct, 3)})
         # state first: a restart in the middle must not send the same signals twice
-        self.journal.set_kv(KV_OPEN, json.dumps(still))
+        self.book.add([PB.trade(x.symbol, x.side, x.tf, PATTERN_NAME[x.pattern].lower(), slot, x.entry, x.take, x.stop, pat=x.pattern) for x in fresh])
         self.journal.set_kv(KV_SLOT, str(slot))
         for text in messages(fresh, self.cfg):
             self.send_fn(text)
@@ -525,26 +510,6 @@ class PatternScanner:
         res["signals"] = keep
         return dropped
 
-    def _update_open(self, api: Any, slot: int) -> List[Dict[str, Any]]:
-        still, done = [], self._json(KV_DONE, [])
-        before = len(done)
-        for t in self._json(KV_OPEN, []):
-            if slot - t["t"] > OPEN_DAYS * DAY_MS:
-                continue
-            try:
-                k = api.klines(t["s"], 60, slot, 1000)
-                r = follow(t, k) if k is not None and len(k) else None
-            except Exception as exc:
-                logger.info("Pattern scan, paper trade %s: %s", t["s"], exc)
-                r = None
-            if r is None:
-                still.append(t)
-            else:
-                done.append(r)
-        if len(done) != before:
-            self.journal.set_kv(KV_DONE, json.dumps(done[-3000:]))
-        return still
-
     # ---- texts for the buttons
     def status(self) -> str:
         r, err = self._json(KV_REPORT, {}), self.journal.get_kv(KV_ERROR, "") or ""
@@ -564,20 +529,22 @@ class PatternScanner:
             out.append("ещё не проверял после обновления")
         return "\n".join(out)
 
+    def paper(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        return self.book.open(), self.book.done()
+
     def stats(self) -> str:
-        """How the signals really ended: take before stop (paper trades on 1h candles)."""
-        done, still = self._json(KV_DONE, []), self._json(KV_OPEN, [])
+        """How the signals really ended: take before stop."""
+        done, still = self.book.done(), self.book.open()
         out = ["📊 <b>ИТОГИ СИГНАЛОВ</b>", "Сколько раз тейк сработал раньше стопа. Считается каждый присланный сигнал.", ""]
-        if not done:
-            return "\n".join(out + [f"Закрытых сигналов пока нет, открытых {len(still)}."])
-        net = sum(r["tp"] - FEE_PCT if r["win"] else -r["sl"] - FEE_PCT for r in done) / len(done)
-        out += [f"Все: <b>{_of_ten(done)}</b>", f"В среднем за сделку после комиссий: {net:+.2f}%", f"Ещё открыто: {len(still)}", ""]
-        for pat in (DOJI, HAMMER, ENGULF):
-            main = D_MIN if pat == ENGULF else H4_MIN
-            rows = [r for r in done if r["pat"] == pat and r["tf"] == main]
-            if pat == ENGULF and not rows and not self.cfg.engulfing:
-                continue
-            out.append(f"{PATTERN_NAME[pat]}{'' if pat == ENGULF else ' 4ч'}: {_of_ten(rows)} (в истории {HISTORY[pat][0] / 10:.1f} из 10)")
-            if pat != ENGULF and self.cfg.daily:
-                out.append(f"{PATTERN_NAME[pat]} 1 день: {_of_ten([r for r in done if r['pat'] == pat and r['tf'] == D_MIN])}")
-        return "\n".join(out)
+        new = [r for r in done if not self.cfg.take_pct or abs(r["tp"] - self.cfg.take_pct) < 0.01]
+        old = [r for r in done if r not in new]
+        if new:
+            out += [f"Все: <b>{PB.of_ten(new)}</b>", f"В среднем за сделку после комиссий: {PB.net(new):+.2f}%", f"Ещё открыто: {len(still)}", ""]
+            for pat in (DOJI, HAMMER, ENGULF):
+                for tf in (H4_MIN, D_MIN):
+                    rows = [r for r in new if r["pat"] == pat and r["tf"] == tf]
+                    if rows or (pat != ENGULF and (tf == H4_MIN or self.cfg.daily)):
+                        out.append(f"{PATTERN_NAME[pat]}, {PB.TF_NAME[tf]}: {PB.of_ten(rows)}")
+        else:
+            out.append(f"Закрытых сигналов пока нет, открытых {len(still)}.")
+        return "\n".join(out + (["", f"Раньше, с другим тейком: {PB.of_ten(old)}"] if old else []))

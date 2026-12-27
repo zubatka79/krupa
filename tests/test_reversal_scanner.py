@@ -143,7 +143,7 @@ def test_status_buttons():
             setattr(ui, _n, getattr(VikaTelegramUI, _n).__get__(ui))
         btn = lambda: [b for r in ui._status_inline_keyboard()["inline_keyboard"] for b in r if b["callback_data"].startswith("rev_")]
         press = lambda c: VikaTelegramUI._handle_update(ui, {"callback_query": {"id": "c", "data": c, "from": {"id": 1}, "message": {"chat": {"id": 1}, "message_id": 5}}})
-        assert [b["callback_data"] for b in btn()] == ["rev_toggle", "rev_now", "rev_test", "rev_div"] and btn()[0]["text"].endswith(": ВКЛ")
+        assert [b["callback_data"] for b in btn()] == ["rev_toggle", "rev_now", "rev_test", "rev_div", "rev_trades", "rev_stats"] and btn()[0]["text"].endswith(": ВКЛ")
         press("rev_toggle")
         assert not sc.is_on() and btn()[0]["text"].endswith("ВЫКЛ")
         press("rev_now"); _wait(sc)
