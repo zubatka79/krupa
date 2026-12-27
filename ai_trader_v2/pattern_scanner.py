@@ -530,11 +530,11 @@ class PatternScanner:
         return "\n".join(out)
 
     def paper(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-        return self.book.open(), self.book.done()
+        return PB.current(self.book.open()), PB.current(self.book.done())
 
     def stats(self) -> str:
         """How the signals really ended: take before stop."""
-        done, still = self.book.done(), self.book.open()
+        done, still = self.paper()[1], self.paper()[0]
         out = ["📊 <b>ИТОГИ СИГНАЛОВ</b>", "Сколько раз тейк сработал раньше стопа. Считается каждый присланный сигнал.", ""]
         new = [r for r in done if not self.cfg.take_pct or abs(r["tp"] - self.cfg.take_pct) < 0.01]
         old = [r for r in done if r not in new]

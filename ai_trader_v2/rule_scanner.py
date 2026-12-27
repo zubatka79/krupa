@@ -575,11 +575,11 @@ class RuleScanner:
     def paper(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         """Open and closed paper trades for the list."""
         full = lambda rows: [{"entry": 0.0, "tp": OLD_TAKE, "sl": self.cfg.stop_pct, **t} for t in rows]
-        return full(self._json(KV_OPEN, [])), full(self._json(KV_DONE, []))
+        return full(PB.current(self._json(KV_OPEN, []))), full(PB.current(self._json(KV_DONE, [])))
 
     def stats(self) -> str:
         """How the signals really ended: take before stop."""
-        every, still = self._json(KV_DONE, []), self._json(KV_OPEN, [])
+        every, still = PB.current(self._json(KV_DONE, [])), PB.current(self._json(KV_OPEN, []))
         done = [r for r in every if abs(r.get("tp", OLD_TAKE) - self.cfg.take_pct) < 0.01]
         old = [r for r in every if r not in done]
         before = ["", f"Раньше, с тейком {OLD_TAKE:g}%: {_of_ten(old)}"] if old else []

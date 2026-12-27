@@ -927,12 +927,12 @@ def status_report(scanners: List["ReversalScanner"], send_errors: List[str], now
 
 def paper_stats(scanners: List["ReversalScanner"]) -> str:
     """How the signals of /skaner ended on paper, together and by timeframe."""
-    done, still = [r for x in scanners for r in x.book.done()], sum(len(x.book.open()) for x in scanners)
+    done, still = [r for x in scanners for r in x.paper()[1]], sum(len(x.paper()[0]) for x in scanners)
     out = ["📊 <b>ИТОГИ СИГНАЛОВ</b>", "Сколько раз тейк сработал раньше стопа. Слабые сигналы не считаются.", ""]
     if not done:
         return "\n".join(out + [f"Закрытых сделок пока нет, открытых {still}."])
     out += [f"Все: <b>{PB.of_ten(done)}</b>", f"В среднем за сделку после комиссий: {PB.net(done):+.2f}%", f"Ещё открыто: {still}", ""]
-    return "\n".join(out + [f"{PB.TF_NAME[x.cfg.tf_min].capitalize()}: {PB.of_ten(x.book.done())}" for x in scanners])
+    return "\n".join(out + [f"{PB.TF_NAME[x.cfg.tf_min].capitalize()}: {PB.of_ten(x.paper()[1])}" for x in scanners])
 
 
 def run_scheduler(scanners: List["ReversalScanner"], stop: threading.Event, every: float = 2.0) -> None:
@@ -961,7 +961,7 @@ class ReversalScanner:
         return self.cfg.enabled and str(self.journal.get_kv(self.kv_on, "1") or "1") == "1"
 
     def paper(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-        return self.book.open(), self.book.done()
+        return PB.current(self.book.open()), PB.current(self.book.done())
 
     def only_div(self) -> bool:
         return only_div(self.journal, KV_ONLY_DIV, self.cfg.only_div)
