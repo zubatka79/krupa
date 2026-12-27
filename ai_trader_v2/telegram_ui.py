@@ -76,7 +76,8 @@ KV_KEYS_CHAT = "keys_chat_id"
 # the second paper bot, with every key from 3 cases: its own group. (command, journal key of the group, attribute of the bot)
 KEYS3_CMD = "/klyuchi3"
 KV_KEYS3_CHAT = "keys3_chat_id"
-KEY_GROUPS = ((KEYS_CMD, KV_KEYS_CHAT, "key_bot"), (KEYS3_CMD, KV_KEYS3_CHAT, "key_bot_all"))
+KEY_GROUPS = ((KEYS_CMD, KV_KEYS_CHAT, "key_bot"), (KEYS3_CMD, KV_KEYS3_CHAT, "key_bot_all"),
+              ("/klyuchi5", "keys5_chat_id", "key_bot_5"), ("/klyuchi53", "keys53_chat_id", "key_bot_5_all"))
 KEYS_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки", "callback_data": "key_panel"}, {"text": "📋 Сделки", "callback_data": "key_trades"}, {"text": "📊 Итоги", "callback_data": "key_stats"}]]}
 KV_PATTERNS_CHAT = "patterns_chat_id"
 PATTERNS_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки", "callback_data": "pat_panel"}, {"text": "📋 Сделки", "callback_data": "pat_trades"}, {"text": "📊 Итоги", "callback_data": "pat_stats"}]]}
@@ -133,6 +134,8 @@ class VikaTelegramUI:
         self.rule_scanner: Any = None  # RuleScanner (11 fixed rules)
         self.key_bot: Any = None  # KeyBot (paper bot on per-coin keys)
         self.key_bot_all: Any = None  # the same on every key from 3 cases
+        self.key_bot_5: Any = None  # the same two on 5m candles
+        self.key_bot_5_all: Any = None
         self.pattern_scanner: Any = None  # PatternScanner (4h doji/hammer, 1d engulfing)
         self.rev_big: Dict[str, Any] = {}  # day / week / month scanners by "1d", "1w", "1mo"
         self.executor = executor
@@ -249,7 +252,7 @@ class VikaTelegramUI:
             reply_markup = RULES_PANEL_KB
         if reply_markup is None and target_chat == VikaTelegramUI.patterns_chat(self):
             reply_markup = PATTERNS_PANEL_KB
-        if reply_markup is None and target_chat in (VikaTelegramUI.keys_chat(self), VikaTelegramUI.keys_chat(self, KV_KEYS3_CHAT)):
+        if reply_markup is None and target_chat in [VikaTelegramUI.keys_chat(self, kv) for _c, kv, _a in KEY_GROUPS]:
             reply_markup = KEYS_PANEL_KB
         payload: Dict[str, Any] = {
             "chat_id": target_chat,
@@ -346,7 +349,8 @@ class VikaTelegramUI:
                 continue
             kind, text = text if isinstance(text, tuple) else ("", text)
             send = {"scanner": self.send_scanner, "rules": self.send_rules, "patterns": self.send_patterns,
-                    "keys": self.send_keys, "keys3": self.send_keys_all}.get(kind, self.send_message)
+                    "keys": self.send_keys, "keys3": self.send_keys_all,
+                    "keys5": lambda t: self.send_keys(t, "keys5_chat_id"), "keys53": lambda t: self.send_keys(t, "keys53_chat_id")}.get(kind, self.send_message)
             try:
                 if not send(text):
                     self._note_send_error(text)
@@ -616,7 +620,7 @@ class VikaTelegramUI:
     def format_keys_panel(self, bot: Any = None) -> str:
         bot = bot or self.key_bot
         c, v = bot.cfg, bot.variant
-        return (f"{v.mark} <b>БУМАЖНЫЙ БОТ НА КЛЮЧАХ</b>\n{v.about}, у каждой монеты свои, 15 минут. Тейк {c.take_pct:g}%, стоп {c.stop_pct:g}%.\n"
+        return (f"{v.mark} <b>БУМАЖНЫЙ БОТ НА КЛЮЧАХ</b>\n{v.about}, у каждой монеты свои, {v.tf} минут. Тейк {c.take_pct:g}%, стоп {c.stop_pct:g}%.\n"
                 "Перед CPI/NFP/FOMC сигналов нет. Сделки на бирже не открываются.\n\n"
                 + ("🟢 ВКЛ" if bot.is_on() else "⚪ ВЫКЛ"))
 
@@ -657,6 +661,12 @@ class VikaTelegramUI:
 
     def enqueue_keys_all(self, text: str) -> None:
         self.enqueue_keys(text, "keys3")
+
+    def enqueue_keys_5(self, text: str) -> None:
+        self.enqueue_keys(text, "keys5")
+
+    def enqueue_keys_5_all(self, text: str) -> None:
+        self.enqueue_keys(text, "keys53")
 
     def _handle_keys_chat(self, upd: Dict[str, Any]) -> bool:
         """Linking the groups of the paper bots and everything typed or pressed there."""
@@ -708,7 +718,7 @@ class VikaTelegramUI:
             if cid != linked:
                 self.journal.set_kv(kv, cid)
                 self.register_keys_commands()
-                self.send_message("✅ Готово: сюда будут приходить сигналы бумажного бота на ключах, раз в 15 минут одним сообщением. "
+                self.send_message("✅ Готово: сюда будут приходить сигналы бумажного бота на ключах, одним сообщением после свечи. "
                                   f"Настройки: {cmd}", reply_markup={"remove_keyboard": True}, chat_id=cid)
             self.send_message(self.format_keys_panel(bot), reply_markup=self._keys_kb(bot), chat_id=cid)
             return True
