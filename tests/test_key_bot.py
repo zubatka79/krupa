@@ -58,20 +58,32 @@ def test_side_needs_a_known_key_and_a_fired_signal():
     assert KB.side_of((6, 8), (True, True), pack) == 0
 
 
-def test_signal_is_sent_once_and_followed_on_paper():
+def test_signal_is_sent_once_and_followed_on_paper(monkeypatch):
     (codes, fired), price = this_key()
     assert any(fired)
     side = 1 if fired[0] else -1
     pack = [np.array([], np.int64), np.array([], np.int64)]
     pack[0 if side > 0 else 1] = np.array([codes[0 if side > 0 else 1]], np.int64)
+    real = KB.btc_state
+    rsi = [50.0]
+    monkeypatch.setattr(KB, "btc_state", lambda *a: dict(real(*a), rsi=rsi[0]))
     sent = []
     bot = KB.KeyBot(KB.KeyConfig(enabled=True, workers=1), Journal(), sent.append, api=Api(), packs={"AUSDT": tuple(pack)})
+    assert bot.run(SLOT) == [] and "новых сделок нет" in bot.status()  # inside the corridor
+    rsi[0] = 40.0 if side > 0 else 60.0
+    assert bot.run(SLOT) == []  # Bitcoin is on the other side
+    rsi[0] = 60.0 if side > 0 else 40.0
     found = bot.run(SLOT)
     assert [x["s"] for x in found] == ["AUSDT"] and found[0]["side"] == side
     assert found[0]["entry"] == price and found[0]["tp"] == 1.5 and found[0]["sl"] == 1.5
     assert len(sent) == 1 and "сигналов 1" in sent[0]
     assert bot.run(SLOT) == []  # the coin already has an open trade
     assert "открытых 1" in bot.stats()
+
+
+def test_bitcoin_corridor():
+    assert KB.btc_allows(56) == (True, False) and KB.btc_allows(44) == (False, True)
+    assert KB.btc_allows(55) == KB.btc_allows(45) == (False, False)
 
 
 def test_news_pause_and_stale_candle_send_nothing():
