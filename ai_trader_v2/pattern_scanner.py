@@ -1,5 +1,6 @@
 """Pattern scanner (information only): doji and hammer on 4h and day candles.
-The day candles (2026-12-26, asked by the owner) use the 4h rules as they are, they were not fitted for the day.
+The day candles (2026-12-26, asked by the owner) use the 4h rules, they were not fitted for the day. Since 2026-12-27 a day
+candle may also close outside the Bollinger band when one of the 3 candles to the left is big, and its shadow may be up to 20%.
 Engulfing on day candles is off since 2026-12-26 (owner: only in the /pravila group), config "engulfing": true brings it back.
 
 After every 4h close it checks all crypto USDT perpetuals on Bybit (public data, no keys) and sends one Telegram message
@@ -44,6 +45,7 @@ HISTORY = {DOJI: (62.6, 1159), HAMMER: (61.0, 1046), ENGULF: (63.0, 1981)}
 HISTORY_AGAINST = {DOJI: (55.6, 2577), HAMMER: (54.7, 2711), ENGULF: (58.1, 2245)}
 DIV_FRAMES = RS.ALL_DIV  # doji and hammer: where the coin is checked for a divergence (a remark on the card)
 FEE_PCT = 0.10          # both sides together, as in the fitting
+MAX_DAY_SHADOW = 20.0   # % of price, day doji
 STALE_MS = 20 * 60_000  # the bot was down: an older candle is not a fresh signal
 OPEN_DAYS = 35          # a paper trade still open after this long is dropped
 KV_ON, KV_SLOT, KV_OPEN, KV_DONE, KV_REPORT, KV_ERROR = (
@@ -112,6 +114,17 @@ def _beyond(k: np.ndarray, side: int, n: int) -> bool:
     return bool(k[-1, 3] < k[-1 - n:-1, 3].min()) if side > 0 else bool(k[-1, 2] > k[-1 - n:-1, 2].max())
 
 
+def _big_left(k: np.ndarray, side: int) -> bool:
+    """Day candles (owner, 2026-12-27): one of the 3 candles to the left is big (body >= 0.5 ATR and >= 2%) and the nearest
+    big one goes against the trade: up before a short, down before a long."""
+    atr = RS._atr(k)
+    for i in (-2, -3, -4):
+        body = float(k[i, 4] - k[i, 1])
+        if abs(body) >= 0.5 * atr[i] and abs(body) / k[i, 1] * 100 >= 2.0:
+            return body * side < 0
+    return False
+
+
 def _levels(symbol: str, side: int, pattern: str, tf: int, entry: float, take_pct: float, stop_pct: float, left: int,
             volume: float = 0.0, stop: Optional[float] = None, btc_side: int = 0) -> PatSignal:
     take = entry * (1 + side * take_pct / 100)
@@ -132,15 +145,16 @@ def find_doji(symbol: str, k: np.ndarray, btc: int = 0, tf: int = H4_MIN) -> Opt
     up, lo = h - max(o, c), min(o, c) - l
     side = 0
     low, high = _bands(k, 1.5)
-    if lo >= 0.5 * rng and _beyond(k, 1, 5) and l < low and c > low:
+    if lo >= 0.5 * rng and _beyond(k, 1, 5) and l < low and (c > low or tf == D_MIN and _big_left(k, 1)):
         side = 1
-    elif up >= 0.5 * rng and _beyond(k, -1, 5) and h > high and c < high:
+    elif up >= 0.5 * rng and _beyond(k, -1, 5) and h > high and (c < high or tf == D_MIN and _big_left(k, -1)):
         side = -1
     if not side:
         return None
     stop = l * 0.9985 if side > 0 else h * 1.0015
     stop_pct = side * (1 - stop / c) * 100
-    if not 0.45 <= stop_pct <= 18.0:
+    # day candles: a shadow up to 20% of the price (owner, 2026-12-27), 4h: as in the fitting
+    if stop_pct < 0.45 or (max(up, lo) / c * 100 > MAX_DAY_SHADOW if tf == D_MIN else stop_pct > 18.0):
         return None
     return _levels(symbol, side, DOJI, tf, c, 0.75 * stop_pct, stop_pct, 5, v / vsma, stop=stop, btc_side=btc)
 
@@ -158,9 +172,9 @@ def find_hammer(symbol: str, k: np.ndarray, btc: int = 0, tf: int = H4_MIN) -> O
     up, lo = h - max(o, c), min(o, c) - l
     side = 0
     low, high = _bands(k, 2.0)
-    if lo >= 2 * body and up <= 0.15 * rng and _beyond(k, 1, 10) and l < low and c > low:
+    if lo >= 2 * body and up <= 0.15 * rng and _beyond(k, 1, 10) and l < low and (c > low or tf == D_MIN and _big_left(k, 1)):
         side = 1
-    elif up >= 2 * body and lo <= 0.15 * rng and _beyond(k, -1, 10) and h > high and c < high:
+    elif up >= 2 * body and lo <= 0.15 * rng and _beyond(k, -1, 10) and h > high and (c < high or tf == D_MIN and _big_left(k, -1)):
         side = -1
     if not side:
         return None

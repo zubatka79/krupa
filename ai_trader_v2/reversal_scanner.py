@@ -90,6 +90,7 @@ class ScanConfig:
     div_tf_min: int = 60          # RSI divergence timeframe: 60 for the 4h scan, 15 for the 1h scan
     send_empty: bool = True       # False: stay silent when there is nothing to show
     max_figures: int = 3          # up to this many dojis / hammers in a row after the big candle
+    max_gap: int = 0              # small candles allowed between the big one and the last doji / hammer (day: 2, asked 2026-12-27)
     engulfing: bool = True        # False: dojis and hammers only
     min_bars: int = 60            # closed candles a coin needs; fewer on week / month, young coins have no 60 of them
 
@@ -243,8 +244,44 @@ def figures(k4: np.ndarray, cfg: ScanConfig, any_shadow: bool = False) -> Option
             beyond = k4[-1, 3] < big[3] if side > 0 else k4[-1, 2] > big[2]
             return (side, shapes) if beyond or any_shadow else None
         if not candle_shape(big):  # only dojis / hammers may stand between the big candle and the last one
-            return None
-    return None
+            break
+    back = _gap_back(k4, cfg)
+    if not back:
+        return None
+    side = 1 if k4[-back - 1, 4] < k4[-back - 1, 1] else -1
+    left = k4[-back - 1:-1]
+    beyond = k4[-1, 3] < left[:, 3].min() if side > 0 else k4[-1, 2] > left[:, 2].max()
+    return (side, [candle_shape(k4[-1])]) if beyond or any_shadow else None
+
+
+def _is_big(k4: np.ndarray, i: int, atr: np.ndarray, cfg: ScanConfig) -> bool:
+    body = abs(k4[i, 4] - k4[i, 1])
+    return bool(body > 0 and body >= cfg.big_body_atr * atr[i] and body / k4[i, 1] * 100 >= cfg.min_body_pct)
+
+
+def _gap_back(k4: np.ndarray, cfg: ScanConfig) -> int:
+    """How many candles ago the nearest big candle closed when only small ones stand between it and the last doji / hammer
+    (cfg.max_gap of them at most); 0: no such candle, or the last one does not fit it."""
+    shape = candle_shape(k4[-1])
+    if not cfg.max_gap or not shape:
+        return 0
+    atr = _atr(k4)
+    for back in range(1, cfg.max_gap + 2):
+        if close_time(k4[-back - 1, 0], cfg.tf_min) != k4[-back, 0]:
+            return 0
+        if _is_big(k4, -back - 1, atr, cfg):
+            down = k4[-back - 1, 4] < k4[-back - 1, 1]
+            return back if back > 1 and shape in ("доджи", "молот" if down else "перевёрнутый молот") else 0
+    return 0
+
+
+def big_back(k4: np.ndarray, cfg: ScanConfig) -> int:
+    """How many candles ago the big candle of the pattern stands (1: right before the last one)."""
+    p = figures(k4, cfg)
+    if p is None:
+        return 1
+    n = len(p[1])
+    return n if _is_big(k4, -n - 1, _atr(k4), cfg) else _gap_back(k4, cfg)
 
 
 def pattern_name(shapes: List[str]) -> str:
@@ -424,8 +461,7 @@ def btc_block(side: int, both: Optional[Dict[int, Tuple]]) -> str:
 def build_signal(symbol: str, k4: np.ndarray, k1: Optional[np.ndarray], btc_pct: float, turnover: float,
                  side: int, pattern: str, cfg: ScanConfig, extra: Optional[np.ndarray] = None,
                  btc: Optional[List[Tuple[int, np.ndarray]]] = None, more: Optional[List[Tuple[int, np.ndarray]]] = None) -> Optional[Signal]:
-    p = figures(k4, cfg)
-    n = len(p[1]) if p else 1
+    n = big_back(k4, cfg)
     big, last = k4[-n - 1], k4[-1]
     eng = pattern == ENGULFING
     entry, take = float(last[4]), float((big[1] + big[4]) / 2)
@@ -606,7 +642,7 @@ def confirmed_before(k4: np.ndarray, cfg: ScanConfig) -> Optional[Tuple[int, str
     p = figures(k4[:-1], cfg)
     if p is None or close_time(k4[-2, 0], cfg.tf_min) != k4[-1, 0]:
         return None
-    side, n, last = p[0], len(p[1]), k4[-1]
+    side, n, last = p[0], big_back(k4[:-1], cfg), k4[-1]
     big, tails = k4[-n - 2], k4[-n - 1:-1]
     middle = (big[1] + big[4]) / 2
     if (last[4] - last[1]) * side <= 0 or (last[4] - big[4]) * side <= 0:
@@ -694,7 +730,7 @@ def scan(api: Any, slot_end_ms: int, cfg: ScanConfig, test: bool = False) -> Dic
                              [(m, k) for m, k in ((m, extra_frame(s, m)) for m in others) if k is not None])
             if x is None:
                 return "ok", shape, "take", None
-            x = _add_flow(api, x, k4, 1 if p[1] == ENGULFING else len(figures(k4, cfg)[1]), slot_end_ms, cfg)
+            x = _add_flow(api, x, k4, 1 if p[1] == ENGULFING else big_back(k4, cfg), slot_end_ms, cfg)
             if x.confirmations >= cfg.min_confirmations - (1 if cfg.max_weak else 0):
                 return "ok", shape, "", x
             return "ok", shape, "noconf", None
@@ -898,7 +934,7 @@ class ReversalScanner:
 
     def _rules(self) -> str:
         c = self.cfg
-        return f"{c.big_body_atr:g}|{c.min_confirmations}|{c.min_take_pct:g}|{c.min_turnover_usd:g}|{c.min_body_pct:g}|{int(c.tail_rejection)}|{c.max_weak}|10 checks, cards, trend, hammer, last shadow, btc window by chart, retrace 20"
+        return f"{c.big_body_atr:g}|{c.min_confirmations}|{c.min_take_pct:g}|{c.min_turnover_usd:g}|{c.min_body_pct:g}|{int(c.tail_rejection)}|{c.max_weak}|10 checks, cards, trend, hammer, last shadow, btc window by chart, retrace 20" + (f"|gap {c.max_gap}" if c.max_gap else "")
 
     def _mark_done(self, slot: int) -> None:
         self.journal.set_kv(self.kv_slot, str(slot))
