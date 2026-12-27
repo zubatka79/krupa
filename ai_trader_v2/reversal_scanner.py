@@ -63,6 +63,7 @@ BINANCE_KLINES = "https://fapi.binance.com/fapi/v1/klines"  # public, no keys: B
 BINANCE_INTERVAL = {60: "1h", 240: "4h", D_MIN: "1d", W_MIN: "1w", MONTH_MIN: "1M"}
 KV_ON = "rev_scan_on"
 KV_SLOT = "rev_scan_slot"
+KV_ONLY_DIV = "rev_scan_only_div"  # one switch for all timeframes of this scanner
 KV_RULES = "rev_scan_rules"  # rules of the last scan: after a change the last closed candle is scanned again
 CRYPTO_TYPES = {"", "innovation", "adventure"}  # symbolType of ordinary crypto perps; stock/commodity/forex/etf are skipped
 SKIP_BASES = {
@@ -91,6 +92,7 @@ class ScanConfig:
     send_empty: bool = True       # False: stay silent when there is nothing to show
     max_figures: int = 3          # up to this many dojis / hammers in a row after the big candle
     max_gap: int = 0              # small candles allowed between the big one and the last doji / hammer (day: 2, asked 2026-12-27)
+    only_div: bool = False        # only signals with a divergence tick (coin or BTC); the button in the group overrides it
     engulfing: bool = True        # False: dojis and hammers only
     min_bars: int = 60            # closed candles a coin needs; fewer on week / month, young coins have no 60 of them
 
@@ -437,6 +439,11 @@ def btc_divergence(frames: List[Tuple[int, np.ndarray]]) -> Dict[int, Tuple[Tupl
         got = [(tf, find_divergence(k, sd, k[-min(BTC_DIV_CANDLES.get(tf, 3), len(k)), 0], BTC_DIV_RETRACE)[0]) for tf, k in frames if len(k)]
         out[sd] = tuple((tf, tuple(names)) for tf, names in got if names)
     return out
+
+
+def only_div(journal: Any, key: str, default: bool) -> bool:
+    """Is the scanner limited to signals with a divergence: the button in Telegram, the config until it is pressed."""
+    return str(journal.get_kv(key, "") or ("1" if default else "0")) == "1"
 
 
 def div_block(title: str, div: Tuple) -> str:
@@ -899,7 +906,7 @@ def status_report(scanners: List["ReversalScanner"], send_errors: List[str], now
                 if r.get(key):
                     lines.append(f"• нет данных {what}: {_names(r[key])}")
             rej = r["rejected"]
-            for key, why in (("take", f"цель меньше {c.min_take_pct:g}%"), ("noconf", "нет ни одного подтверждения"),
+            for key, why in (("take", f"цель меньше {c.min_take_pct:g}%"), ("noconf", "нет ни одного подтверждения"), ("nodiv", "нет дивергенции"),
                              ("cut", "слабые, не поместились в сообщение"), ("trend", "поглощение против старшего тренда"), ("shadow", "тень не вышла за край большой свечи"), ("nobig", "нет большой свечи перед фигурой")):
                 if rej.get(key):
                     lines.append(f"• {why}: {_names(rej[key])}")
@@ -931,6 +938,12 @@ class ReversalScanner:
 
     def is_on(self) -> bool:
         return self.cfg.enabled and str(self.journal.get_kv(self.kv_on, "1") or "1") == "1"
+
+    def only_div(self) -> bool:
+        return only_div(self.journal, KV_ONLY_DIV, self.cfg.only_div)
+
+    def set_only_div(self, on: bool) -> None:
+        self.journal.set_kv(KV_ONLY_DIV, "1" if on else "0")
 
     def _rules(self) -> str:
         c = self.cfg
@@ -991,6 +1004,10 @@ class ReversalScanner:
         try:
             cfg = replace(self.cfg, big_body_atr=0.5, min_body_pct=0.0, min_confirmations=1, min_take_pct=0.3, max_signals=10, max_weak=0) if test else self.cfg
             res = scan(self.api or BybitPublic(self.cfg.requests_per_sec), slot, cfg, test=test)
+            if not test and self.only_div():
+                res["rejected"]["nodiv"] = [x.symbol for x in res["signals"] + res["weak"] if not (x.ok_div or x.ok_btc)]
+                for key in ("signals", "weak"):
+                    res[key] = [x for x in res[key] if x.ok_div or x.ok_btc]
             new_rules = (self.journal.get_kv(self.kv_rules, "") or "") != self._rules()  # first run: show that it works
             if res["signals"] or res["weak"] or cfg.send_empty or manual or new_rules:
                 for part in format_messages(res, cfg):

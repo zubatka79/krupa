@@ -143,7 +143,7 @@ def test_status_buttons():
             setattr(ui, _n, getattr(VikaTelegramUI, _n).__get__(ui))
         btn = lambda: [b for r in ui._status_inline_keyboard()["inline_keyboard"] for b in r if b["callback_data"].startswith("rev_")]
         press = lambda c: VikaTelegramUI._handle_update(ui, {"callback_query": {"id": "c", "data": c, "from": {"id": 1}, "message": {"chat": {"id": 1}, "message_id": 5}}})
-        assert [b["callback_data"] for b in btn()] == ["rev_toggle", "rev_now", "rev_test"] and btn()[0]["text"].endswith(": ВКЛ")
+        assert [b["callback_data"] for b in btn()] == ["rev_toggle", "rev_now", "rev_test", "rev_div"] and btn()[0]["text"].endswith(": ВКЛ")
         press("rev_toggle")
         assert not sc.is_on() and btn()[0]["text"].endswith("ВЫКЛ")
         press("rev_now"); _wait(sc)
@@ -230,6 +230,8 @@ def test_hourly_scan_is_separate_and_reports_empty():
     with tempfile.TemporaryDirectory() as d:
         j = VikaJournal(Path(d) / "j.db"); sent = []
         h1 = RS.ReversalScanner(CFG1, j, sent.append, api=_Api1(_k4()))
+        assert h1.only_div()
+        h1.set_only_div(False)  # these candles have no divergence
         t = SLOT + H1
         assert not h1.tick(t + 2_000) and h1.tick(t + 130_000); _wait(h1)
         assert "РАЗВОРОТЫ 1 ЧАС" in sent[0] and "· <b>1 ЧАС</b>" in sent[1] and "RSI" in sent[1] and _Api1.asked == 4  # turnover from 1M: the 4.9M coin is scanned too

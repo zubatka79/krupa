@@ -62,7 +62,7 @@ BTN_PANIC = "🛑 Panic Close"
 SCANNER_CMD = "/skaner"
 KV_SCANNER_CHAT = "scanner_chat_id"
 SCANNER_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки сканера", "callback_data": "scanner_panel"}]]}
-SCANNER_CALLBACKS = ("rev_toggle", "rev_now", "rev_test", "rev1_toggle", "rev1_now", "revb_toggle", "scan_errors", "scanner_panel")
+SCANNER_CALLBACKS = ("rev_toggle", "rev_now", "rev_test", "rev1_toggle", "rev1_now", "revb_toggle", "rev_div", "scan_errors", "scanner_panel")
 # The 11 rules have a group of their own, linked by /pravila; nothing is scanned or sent before that.
 RULES_CMD = "/pravila"
 KV_RULES_CHAT = "rules_chat_id"
@@ -71,6 +71,14 @@ RULES_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Наст
 PATTERNS_CMD = "/signaly"
 KV_PATTERNS_CHAT = "patterns_chat_id"
 PATTERNS_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки", "callback_data": "pat_panel"}, {"text": "📊 Итоги", "callback_data": "pat_stats"}]]}
+
+
+def _div_row(scanner: Any, data: str) -> List[Dict[str, str]]:
+    return [{"text": f"🔀 Только с дивергенцией: {'ВКЛ' if scanner.only_div() else 'ВЫКЛ'}", "callback_data": data}]
+
+
+def _div_note(scanner: Any) -> str:
+    return "Приходят только сигналы с дивергенцией" if scanner.only_div() else "Приходят все сигналы, как раньше"
 
 
 def is_scanner_callback(cdata: str) -> bool:
@@ -433,6 +441,8 @@ class VikaTelegramUI:
         if big:
             rows.append([{"text": f"📅 День / неделя / месяц: {'ВКЛ' if any(x.is_on() for x in big.values()) else 'ВЫКЛ'}", "callback_data": "revb_toggle"}])
             rows.append([{"text": label, "callback_data": f"revb_{k}"} for k, label in (("1d", "📅 День"), ("1w", "🗓 Неделя"), ("1mo", "🌙 Месяц")) if k in big])
+        if rs is not None and hasattr(rs, "only_div"):
+            rows.append(_div_row(rs, "rev_div"))
         if rs is not None:
             rows.append([{"text": "🛠 Ошибки сканера и отсеянное", "callback_data": "scan_errors"}])
         return rows
@@ -452,6 +462,7 @@ class VikaTelegramUI:
     def _rules_kb(self) -> Dict[str, Any]:
         on = self.rule_scanner.is_on()
         return {"inline_keyboard": [[{"text": f"🎯 Сигналы: {'ВКЛ' if on else 'ВЫКЛ'}", "callback_data": "rule_toggle"}],
+                                    _div_row(self.rule_scanner, "rule_div"),
                                     [{"text": "📊 Итоги", "callback_data": "rule_stats"}, {"text": "🛠 Проверка", "callback_data": "rule_check"}]]}
 
     def format_rules_panel(self) -> str:
@@ -505,12 +516,13 @@ class VikaTelegramUI:
     def _patterns_kb(self) -> Dict[str, Any]:
         on = self.pattern_scanner.is_on()
         return {"inline_keyboard": [[{"text": f"🎯 Сигналы: {'ВКЛ' if on else 'ВЫКЛ'}", "callback_data": "pat_toggle"}],
+                                    _div_row(self.pattern_scanner, "pat_div"),
                                     [{"text": "🔄 Проверить сейчас", "callback_data": "pat_now"}],
                                     [{"text": "📊 Итоги", "callback_data": "pat_stats"}, {"text": "🛠 Проверка", "callback_data": "pat_check"}]]}
 
     def format_patterns_panel(self) -> str:
         return ("🎯 <b>СИГНАЛЫ: ДОДЖИ, МОЛОТ</b>\n"
-                "Доджи и молот на 4ч и на дневном графике. Приходят все сигналы (в карточке пометка по тренду BTC или против), пауза вокруг CPI/NFP/FOMC.\n"
+                "Доджи и молот на 4ч и на дневном графике. В карточке пометка: по тренду BTC или против, пауза вокруг CPI/NFP/FOMC.\n"
                 f"Только сигналы, сделки по ним не открываются.\n\n{'🟢 ВКЛ' if self.pattern_scanner.is_on() else '⚪ ВЫКЛ'}")
 
     def register_patterns_commands(self) -> None:
@@ -1512,6 +1524,10 @@ class VikaTelegramUI:
                 pats.set_on(not pats.is_on())
                 self._answer_callback(cq["id"], f"Сигналы: {'ВКЛ' if pats.is_on() else 'ВЫКЛ'}")
                 self.edit_message_text(cid, int(cq_msg.get("message_id") or 0), self.format_patterns_panel(), reply_markup=self._patterns_kb())
+            elif cdata == "pat_div":
+                pats.set_only_div(not pats.only_div())
+                self._answer_callback(cq["id"], _div_note(pats))
+                self.edit_message_text(cid, int(cq_msg.get("message_id") or 0), self.format_patterns_panel(), reply_markup=self._patterns_kb())
             elif cdata == "pat_now":
                 started = pats.run_now()
                 self._answer_callback(cq["id"], "🔎 Проверяю последнюю 4ч свечу, ответ через ~15 с" if started else "🔎 Проверка уже идёт")
@@ -1563,6 +1579,10 @@ class VikaTelegramUI:
             elif cdata == "rule_toggle":
                 rules.set_on(not rules.is_on())
                 self._answer_callback(cq["id"], f"Сигналы: {'ВКЛ' if rules.is_on() else 'ВЫКЛ'}")
+                self.edit_message_text(cid, int(cq_msg.get("message_id") or 0), self.format_rules_panel(), reply_markup=self._rules_kb())
+            elif cdata == "rule_div":
+                rules.set_only_div(not rules.only_div())
+                self._answer_callback(cq["id"], _div_note(rules))
                 self.edit_message_text(cid, int(cq_msg.get("message_id") or 0), self.format_rules_panel(), reply_markup=self._rules_kb())
             elif cdata in ("rule_panel", "rule_stats", "rule_check"):
                 self._answer_callback(cq["id"])
@@ -1699,6 +1719,10 @@ class VikaTelegramUI:
                 new_on = not self.rev_scanner_1h.is_on()
                 self.rev_scanner_1h.set_on(new_on)
                 self._answer_callback(cq["id"], f"⏱ Развороты 1ч: {'ВКЛ' if new_on else 'ВЫКЛ'}")
+                self._scanner_panel_reply(cid, msg_id)
+            elif cdata == "rev_div" and self.rev_scanner is not None:
+                self.rev_scanner.set_only_div(not self.rev_scanner.only_div())
+                self._answer_callback(cq["id"], _div_note(self.rev_scanner))
                 self._scanner_panel_reply(cid, msg_id)
             elif cdata == "rev1_now" and self.rev_scanner_1h is not None:
                 started = self.rev_scanner_1h.run_now()
