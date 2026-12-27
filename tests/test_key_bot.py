@@ -127,3 +127,55 @@ def test_second_bot_has_its_own_keys_group_and_paper_book():
     ui.key_bot_all.set_on(False)
     assert ui.key_bot.is_on() and not ui.key_bot_all.is_on()
     assert ui.key_bot_all.book.kv_open != ui.key_bot.book.kv_open
+
+
+M5 = KB.M5_MS
+
+
+class Api5(Api):
+    def get(self, path, **params):
+        at = params["endTime"]
+        if "funding" in path:
+            return {"list": [{"fundingRate": "0.0002", "fundingRateTimestamp": str(at)}]}
+        if "account-ratio" in path:
+            return {"list": [{"buyRatio": "0.7", "timestamp": str(at)}]}
+        return {"list": [{"openInterest": str(103 if i == 0 else 100), "timestamp": str(at - i * 3_600_000)} for i in range(5)]}
+
+    def klines(self, symbol, minutes, end_ms, limit=200):
+        k = candles(minutes, SLOT + 100 * M15, (3400 if minutes in (5, 15) else 500))
+        return k[k[:, 0] + minutes * 60_000 <= end_ms][-limit:]
+
+
+def test_extra_bits_of_the_5m_keys():
+    assert KB.extra_bits(0.0002, 0.7, 0.03) == (1 << 56) | (1 << 58) | (1 << 60)
+    assert KB.extra_bits(-0.0001, 0.4, -0.03) == (1 << 57) | (1 << 59) | (1 << 61)
+    assert KB.load_extras(Api5(), "AUSDT", SLOT) == (1 << 56) | (1 << 58) | (1 << 60)
+
+
+def test_5m_packs_are_complete_and_sorted():
+    for variant, coins, keys in ((KB.FIVE, 110, 2210), (KB.FIVE_ALL, 118, 623372)):
+        packs = KB.load_packs(variant.packs_file)
+        assert len(packs) == coins and sum(len(a) + len(b) for a, b in packs.values()) == keys
+        assert all(np.all(np.diff(x) > 0) for pair in packs.values() for x in pair)
+
+
+def test_5m_bot_sends_a_known_key_and_follows_it_on_5m_candles(monkeypatch):
+    api = Api5()
+    btc = KB.btc_state(api.klines("BTCUSDT", 5, SLOT, 3100), api.klines("BTCUSDT", 240, SLOT, 300), SLOT, M5)
+    k = api.klines("AUSDT", 5, SLOT, 3100)
+    codes, fired = KB.situation(k, *[api.klines("AUSDT", m, SLOT, 300) for m in (60, 240, 1440)], btc, M5)
+    assert any(fired)
+    s = 0 if fired[0] else 1
+    pack = [np.array([], np.int64), np.array([], np.int64)]
+    pack[s] = np.array([codes[s] | KB.load_extras(api, "AUSDT", SLOT)], np.int64)
+    monkeypatch.setattr(KB, "_rsi", lambda c, n=14, real=KB._rsi: np.full(len(c), 60.0 if s == 0 else 40.0) if len(c) == 3100 else real(c, n))
+    sent = []
+    bot = KB.KeyBot(KB.KeyConfig(enabled=True, take_pct=1.0, stop_pct=1.0, workers=1), Journal(), sent.append, api=api,
+                    packs={"AUSDT": tuple(pack)}, variant=KB.FIVE)
+    found = bot.run(SLOT)
+    assert [x["tf"] for x in found] == [5] and found[0]["tp"] == 1.0 and "5 минут" in sent[0]
+    asked = []
+    monkeypatch.setattr(api, "klines", lambda sym, m, end, limit=200: asked.append(m) or np.empty((0, 6)))
+    bot.book.advance(api, SLOT + M5)
+    assert asked == [5]
+    assert "63 тейков" not in bot.stats()  # no closed trades yet

@@ -11,7 +11,12 @@ before the stop of 1.5%. 1142 keys on 128 coins. So the history says nothing abo
 future; this paper run is the check. A second bot (/klyuchi3, key_packs_all.npz) runs every key with 3 cases or more.
 
 Both bots take a side only with Bitcoin (owner, 2026-12-28): RSI(14) of Bitcoin on the closed 15m candle above 55 - longs
-only, below 45 - shorts only, in between - no new trades. Open paper trades are not touched. No access to the executor: nothing is ever opened on the exchange.
+only, below 45 - shorts only, in between - no new trades. Open paper trades are not touched.
+
+Two more bots on 5m candles (owner, 2026-12-28): /klyuchi5 (key_packs_5m.npz, keys from 8 cases on 5 days) and /klyuchi53
+(key_packs_5m_all.npz, from 3 cases), take 1% and stop 1%, the same corridor of Bitcoin's 15m RSI. Their key has 6 more
+bits: funding, share of long accounts, open interest over 4 hours. Picked on the whole history from 2022, looking at the
+outcomes. No access to the executor: nothing is ever opened on the exchange.
 """
 from __future__ import annotations
 
@@ -34,7 +39,8 @@ from ai_trader_v2 import reversal_scanner as RS
 
 logger = logging.getLogger(__name__)
 
-M15_MS, H1_MS, DAY_MS = 900_000, 3_600_000, 86_400_000
+M5_MS, M15_MS, H1_MS, DAY_MS = 300_000, 900_000, 3_600_000, 86_400_000
+BASE_BITS = (1 << 56) - 1  # the 5m keys carry 6 more bits above these
 BTC = "BTCUSDT"
 NEED = 3000            # 15m candles a coin must have, as in the picking
 WINDOW = 3100          # 15m candles kept in memory
@@ -56,6 +62,8 @@ class Variant:
     error: str
     about: str
     mark: str
+    tf: int = 15
+    stale_ms: int = 8 * 60_000  # the bot was down: an older candle is not a fresh signal
 
 
 STRONG = Variant(PACKS_FILE, "key_bot_on", "key_bot_slot", "key_bot_open_strong_v2", "key_bot_done_strong_v2",
@@ -66,7 +74,10 @@ STRONG = Variant(PACKS_FILE, "key_bot_on", "key_bot_slot", "key_bot_open_strong_
 ALL = Variant(PACKS_ALL_FILE, "key3_on", "key3_slot", "key_bot_open_v2", "key_bot_done_v2",
               "key3_report", "key3_error", "Все ключи (от 3 случаев)", "🗝")
 RSI_LONG, RSI_SHORT = 55.0, 45.0  # the corridor of Bitcoin's 15m RSI
-STALE_MS = 8 * 60_000  # the bot was down: an older candle is not a fresh signal
+FIVE = Variant(PACKS_FILE.with_name("key_packs_5m.npz"), "key5_on", "key5_slot", "key5_open", "key5_done",
+               "key5_report", "key5_error", "Пять минут, сильные ключи (от 8 случаев)", "⚡", 5, 4 * 60_000)
+FIVE_ALL = Variant(PACKS_FILE.with_name("key_packs_5m_all.npz"), "key53_on", "key53_slot", "key53_open", "key53_done",
+                   "key53_report", "key53_error", "Пять минут, все ключи (от 3 случаев)", "💥", 5, 4 * 60_000)
 
 
 @dataclass(frozen=True)
@@ -201,20 +212,20 @@ def _trend(k: np.ndarray, step_ms: int, at_ms: float) -> int:
     return int(np.sign(c[-1] - _ema(c, 50)[-1]))
 
 
-def btc_state(btc15: np.ndarray, btc4: np.ndarray, at_ms: float) -> Dict[str, Any]:
-    """Everything about Bitcoin for the candle that closed at at_ms."""
-    b = btc15[btc15[:, 0] + M15_MS <= at_ms]
+def btc_state(btc15: np.ndarray, btc4: np.ndarray, at_ms: float, step: int = M15_MS) -> Dict[str, Any]:
+    """Everything about Bitcoin for the candle (of step) that closed at at_ms."""
+    b = btc15[btc15[:, 0] + step <= at_ms]
     c = b[:, 4]
     ind = _indicators(b[:, 2], b[:, 3], c, b[:, 5])
-    return {"h4": _trend(btc4, 4 * H1_MS, at_ms), "hour": int(np.sign(c[-1] - c[-5])),
+    return {"h4": _trend(btc4, 4 * H1_MS, at_ms), "hour": int(np.sign(c[-1] - c[-1 - H1_MS // step])),
             "div": [any(_divergences(ind, c, side)) for side in (1, -1)], "rsi": float(ind[2][-1]), "t": float(b[-1, 0])}
 
 
-def situation(k: np.ndarray, h1: np.ndarray, h4: np.ndarray, d1: np.ndarray, btc: Dict[str, Any]) -> Tuple[Tuple[int, int], Tuple[bool, bool]]:
+def situation(k: np.ndarray, h1: np.ndarray, h4: np.ndarray, d1: np.ndarray, btc: Dict[str, Any], step: int = M15_MS) -> Tuple[Tuple[int, int], Tuple[bool, bool]]:
     """(key of the long side, key of the short side) and whether any signal fired, for the last candle of k (t,o,h,l,c,v)."""
     o, h, l, c, v = (k[:, i] for i in range(1, 6))
     n = len(c)
-    at_ms = float(k[-1, 0]) + M15_MS
+    at_ms = float(k[-1, 0]) + step
     ind = _indicators(h, l, c, v)
     macd, hist, rsi, st, cci, _mom, _obv, _vwm, _cmf, mfi = ind
     sig = macd - hist
@@ -298,6 +309,25 @@ def btc_words(rsi: float) -> str:
     return f"RSI биткоина {rsi:.0f}: " + ("только лонги" if longs else "только шорты" if shorts else "новых сделок нет")
 
 
+def extra_bits(funding: float, long_share: float, oi_change: float) -> int:
+    """The 6 bits of the 5m keys above the base ones."""
+    bits = (funding > 0.0001, funding < 0, long_share > 0.68, long_share < 0.5, oi_change > 0.02, oi_change < -0.02)
+    return sum(1 << (56 + i) for i, b in enumerate(bits) if b)
+
+
+def load_extras(api: Any, symbol: str, at_ms: int) -> int:
+    """Funding, long accounts and open interest as known at at_ms, the same series as in the picking."""
+    def rows(path: str, stamp: str, **params: Any) -> List[Dict[str, Any]]:
+        got = api.get(path, category="linear", symbol=symbol, endTime=at_ms, **params).get("list") or []
+        return sorted((x for x in got if int(x[stamp]) <= at_ms), key=lambda x: int(x[stamp]))
+
+    f = rows("/v5/market/funding/history", "fundingRateTimestamp", limit=1)
+    r = rows("/v5/market/account-ratio", "timestamp", period="15min", limit=1)
+    oi = rows("/v5/market/open-interest", "timestamp", intervalTime="1h", limit=5)
+    change = float(oi[-1]["openInterest"]) / (float(oi[-5]["openInterest"]) + 1e-12) - 1 if len(oi) >= 5 else 0.0
+    return extra_bits(float(f[-1]["fundingRate"]) if f else 0.0, float(r[-1]["buyRatio"]) if r else 0.5, change)
+
+
 def side_of(codes: Tuple[int, int], fired: Tuple[bool, bool], pack: Tuple[np.ndarray, np.ndarray]) -> int:
     """1 long, -1 short, 0 none; long first, as in the picking."""
     for s, side in ((0, 1), (1, -1)):
@@ -315,6 +345,7 @@ class Candles:
 
     def __init__(self) -> None:
         self._data: Dict[Tuple[str, int], np.ndarray] = {}
+        self.seen: Dict[Tuple[str, int], Tuple[int, Any]] = {}  # (coin, tf) -> (candle, key): the two bots count it once
 
     def get(self, api: Any, symbol: str, minutes: int, end_ms: int, keep: int) -> np.ndarray:
         step = minutes * 60_000
@@ -370,11 +401,12 @@ class KeyBot:
         self.journal.set_kv(self.variant.on, "1" if on else "0")
 
     def tick(self, now_ms: int) -> bool:
-        """Called by the scanner clock; starts a background thread after a 15m close. Never raises."""
+        """Called by the scanner clock; starts a background thread after a candle close. Never raises."""
         try:
             if not self.cfg.enabled:
                 return False
-            slot = now_ms // M15_MS * M15_MS
+            step = self.variant.tf * 60_000
+            slot = now_ms // step * step
             if not self.is_on() or (self.linked and not self.linked()):
                 self.book.tick(now_ms, lambda: self.api or RS.BybitPublic(self.cfg.requests_per_sec))
                 return False
@@ -386,7 +418,7 @@ class KeyBot:
                 self._running = True
             try:
                 self.journal.set_kv(self.variant.slot, str(slot))
-                threading.Thread(target=self._work, args=(slot, now_ms - slot <= STALE_MS), name="key-bot", daemon=True).start()
+                threading.Thread(target=self._work, args=(slot, now_ms - slot <= self.variant.stale_ms), name="key-bot", daemon=True).start()
             except Exception:
                 self._running = False
                 raise
@@ -407,17 +439,26 @@ class KeyBot:
                 self._running = False
 
     def run(self, slot: int, fresh: bool = True) -> List[Dict[str, Any]]:
-        """One 15m close: finish the paper trades that ended, look for keys, send the new signals in one message."""
+        """One candle close: finish the paper trades that ended, look for keys, send the new signals in one message."""
         api = self.api or RS.BybitPublic(self.cfg.requests_per_sec)
         started = time.time()
         self.book.advance(api, slot)
         if not fresh or (self.news_pause and self.news_pause(datetime.fromtimestamp(slot / 1000, tz=timezone.utc))):
             self.journal.set_kv(self.variant.report, json.dumps({"slot": slot, "paused": fresh, "checked": 0, "signals": 0, "errors": 0, "sec": 0}))
             return []
-        btc15 = self.candles.get(api, BTC, 15, slot, WINDOW)
-        if not len(btc15) or btc15[-1, 0] != slot - M15_MS:
+        tf = self.variant.tf
+        step = tf * 60_000
+        base = self.candles.get(api, BTC, tf, slot, WINDOW)
+        if not len(base) or base[-1, 0] != slot - step:
             raise RuntimeError("нет закрытой свечи BTC")
-        btc = btc_state(btc15, self.candles.get(api, BTC, 240, slot, HIGH_LIMIT), slot)
+        btc = btc_state(base, self.candles.get(api, BTC, 240, slot, HIGH_LIMIT), slot, step)
+        if tf != 15:  # the corridor is always on the 15m candle
+            end15 = slot // M15_MS * M15_MS
+            k15 = self.candles.get(api, BTC, 15, end15, WINDOW)
+            k15 = k15[k15[:, 0] + M15_MS <= end15]
+            if not len(k15) or k15[-1, 0] != end15 - M15_MS:
+                raise RuntimeError("нет закрытой свечи BTC 15 минут")
+            btc["rsi"] = float(_rsi(k15[:, 4])[-1])
         busy = {t["s"] for t in self.book.open()}
         allow = btc_allows(btc["rsi"])
         errors: List[str] = []
@@ -426,17 +467,30 @@ class KeyBot:
         def one(item: Tuple[str, Any]) -> Optional[Dict[str, Any]]:
             sym, pack = item
             try:
-                k = self.candles.get(api, sym, 15, slot, WINDOW)
-                if len(k) < NEED or k[-1, 0] != slot - M15_MS:
+                k = self.candles.get(api, sym, tf, slot, WINDOW)
+                if len(k) < NEED or k[-1, 0] != slot - step:
                     return None
-                higher = [self.candles.get(api, sym, m, slot, HIGH_LIMIT) for m in (60, 240, 1440)]
-                codes, fired = situation(k, *higher, btc)
+                cached = self.candles.seen.get((sym, tf))
+                if cached and cached[0] == slot:
+                    codes, fired = cached[1]
+                else:
+                    higher = [self.candles.get(api, sym, m, slot, HIGH_LIMIT) for m in (60, 240, 1440)]
+                    codes, fired = situation(k, *higher, btc, step)
+                    self.candles.seen[(sym, tf)] = (slot, (codes, fired))
                 checked.append(sym)
-                side = side_of(codes, (fired[0] and allow[0], fired[1] and allow[1]), pack)
+                may = (fired[0] and allow[0], fired[1] and allow[1])
+                if tf == 5:
+                    # the extra data is asked for only when the rest of the key is already known
+                    may = tuple(bool(may[s] and np.any((pack[s] & BASE_BITS) == codes[s])) for s in (0, 1))
+                    if not any(may):
+                        return None
+                    extra = load_extras(api, sym, slot)
+                    codes = (codes[0] | extra, codes[1] | extra)
+                side = side_of(codes, may, pack)
                 if not side:
                     return None
                 price = float(k[-1, 4])
-                return PB.trade(sym, side, 15, NAME, slot, price, price * (1 + side * self.cfg.take_pct / 100),
+                return PB.trade(sym, side, tf, NAME, slot, price, price * (1 + side * self.cfg.take_pct / 100),
                                 price * (1 - side * self.cfg.stop_pct / 100))
             except Exception as exc:
                 logger.info("Key bot %s: %s", sym, exc)
@@ -447,7 +501,7 @@ class KeyBot:
         with ThreadPoolExecutor(max_workers=max(self.cfg.workers, 1), thread_name_prefix="key-load") as pool:
             found = [x for x in pool.map(one, todo) if x]
         self.book.add(found)
-        for text in messages(found, slot, self.variant.mark):
+        for text in messages(found, slot, self.variant.mark, tf):
             self.send_fn(text)
         self.journal.set_kv(self.variant.report, json.dumps({"slot": slot, "paused": False, "checked": len(checked), "signals": len(found),
                                                    "errors": len(errors), "sec": int(time.time() - started), "rsi": btc["rsi"]}))
@@ -488,18 +542,19 @@ class KeyBot:
                 wins = sum(r["win"] for r in rows)
                 out.append(f"{label}: сделок {len(rows)}, по тейку {wins}, по стопу {len(rows) - wins}, "
                            f"тейков из 100: {wins * 100 / len(rows):.0f}, в среднем {PB.net(rows):+.2f}%")
-        out += [f"Открыто: {len(still)}", "", "Средний итог уже с комиссиями. Для нуля нужно 58 тейков из 100."]
+        out += [f"Открыто: {len(still)}", "", "Средний итог уже с комиссиями. Для нуля нужно "
+                f"{(self.cfg.stop_pct + PB.COST_PCT) / (self.cfg.take_pct + self.cfg.stop_pct) * 100:.0f} тейков из 100."]
         if len(done) >= PB.KEEP_DONE:
             out.append(f"Показаны последние {PB.KEEP_DONE} сделок.")
         return "\n".join(out)
 
 
-def messages(found: List[Dict[str, Any]], slot: int, mark: str = "🔑") -> List[str]:
+def messages(found: List[Dict[str, Any]], slot: int, mark: str = "🔑", tf: int = 15) -> List[str]:
     """One message per candle, split when it is too long."""
     if not found:
         return []
     when = datetime.fromtimestamp(slot / 1000, tz=RS.WARSAW).strftime("%d.%m %H:%M")
     rows = [f"{'🟢 лонг' if x['side'] > 0 else '🔴 шорт'} {RS._link(x['s'])} <code>{RS._px(x['entry'])}</code> · "
             f"тейк {RS._px(x['take'])} · стоп {RS._px(x['stop'])}" for x in found]
-    head = f"{mark} <b>{when}</b> · сигналов {len(found)} · на бумаге"
+    head = f"{mark} <b>{when}</b> · {tf} минут · сигналов {len(found)} · на бумаге"
     return ["\n".join([head] + rows[i:i + 20]) for i in range(0, len(rows), 20)]

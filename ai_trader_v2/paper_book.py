@@ -24,7 +24,7 @@ KEEP_DONE = 2000
 SINCE_MS = 1_798_376_992_000  # 27.12.2026 14:09 Warsaw (PR #129): older signals came under other rules, not counted or listed
 SHOW = 40          # rows of open and of closed trades in one list
 PAPER_DELAY_MS = 90_000  # after a 15m close the scans go first
-TF_NAME = {15: "15 минут", 60: "1 час", 240: "4 часа", 1440: "день", 10080: "неделя", 43200: "месяц"}
+TF_NAME = {5: "5 минут", 15: "15 минут", 60: "1 час", 240: "4 часа", 1440: "день", 10080: "неделя", 43200: "месяц"}
 
 
 def trade(symbol: str, side: int, tf: int, name: str, slot: int, entry: float, take: float, stop: float, **more: Any) -> Dict[str, Any]:
@@ -85,8 +85,9 @@ class PaperBook:
             for t in self.open():
                 if slot <= t["next"]:
                     continue
-                need = (slot - t["next"]) // M15_MS + 2
-                tf, limit = (15, need) if need <= 1000 else (60, 1000)
+                base = 5 if t["tf"] == 5 else 15  # a 5m trade starts between 15m candles
+                need = (slot - t["next"]) // (base * 60_000) + 2
+                tf, limit = (base, need) if need <= 1000 else (60, 1000)
                 try:
                     k = api.klines(t["s"], tf, slot, int(limit))
                     row = follow(t, k, tf * 60_000) if k is not None and len(k) else None
