@@ -96,3 +96,22 @@ def test_group_is_linked_by_the_owner_only():
     assert ui._handle_keys_chat(msg(2)) is True and ui.keys_chat() == ""
     assert ui._handle_keys_chat(msg(1)) is True and ui.keys_chat() == "-5"
     assert any("Готово" in x for x in said)
+
+
+def test_second_bot_has_its_own_keys_group_and_paper_book():
+    packs = KB.load_packs(KB.PACKS_ALL_FILE)
+    assert len(packs) > 128 and sum(len(a) + len(b) for a, b in packs.values()) > 100_000
+    ui = TG.VikaTelegramUI.__new__(TG.VikaTelegramUI)
+    ui.journal, ui.chat_id, ui.allowed_users, ui.enabled = Journal(), "1", {"1"}, False
+    ui.key_bot = KB.KeyBot(KB.KeyConfig(enabled=True), ui.journal, lambda t: None, packs={})
+    ui.key_bot_all = KB.KeyBot(KB.KeyConfig(enabled=True), ui.journal, lambda t: None, packs={}, variant=KB.ALL)
+    said = []
+    ui.send_message = lambda text, **kw: said.append((text, kw.get("chat_id"))) or True
+    msg = lambda chat, cmd: {"message": {"chat": {"id": chat, "type": "group"}, "from": {"id": 1}, "text": cmd}}
+    assert ui._handle_keys_chat(msg(-5, "/klyuchi")) and ui._handle_keys_chat(msg(-7, "/klyuchi3"))
+    assert ui.keys_chat() == "-5" and ui.keys_chat(TG.KV_KEYS3_CHAT) == "-7"
+    assert ui._handle_keys_chat(msg(-5, "/klyuchi3")) and ui.keys_chat(TG.KV_KEYS3_CHAT) == "-7"  # the group is taken
+    assert any("Все ключи" in t and c == "-7" for t, c in said)
+    ui.key_bot_all.set_on(False)
+    assert ui.key_bot.is_on() and not ui.key_bot_all.is_on()
+    assert ui.key_bot_all.book.kv_open != ui.key_bot.book.kv_open

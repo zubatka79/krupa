@@ -8,7 +8,7 @@ Bitcoin divergence). The signal is sent when the situation of the last candle is
 The keys (key_packs.npz) were picked on the whole history 2022 - 26.12.2026, looking at the outcomes. Only the strong ones
 are kept (owner, 2026-12-27): at least 8 cases on 5 different days or more, and all of them reached the take of 1.5%
 before the stop of 1.5%. 1142 keys on 128 coins. So the history says nothing about the
-future; this paper run is the check. No access to the executor: nothing is ever opened on the exchange.
+future; this paper run is the check. A second bot (/klyuchi3, key_packs_all.npz) runs every key with 3 cases or more. No access to the executor: nothing is ever opened on the exchange.
 """
 from __future__ import annotations
 
@@ -38,8 +38,29 @@ WINDOW = 3100          # 15m candles kept in memory
 HIGH_LIMIT = 300       # 1h / 4h / day candles for the trend
 PACKS_FILE = Path(__file__).with_name("key_packs.npz")
 NAME = "ключи"
-KV_ON, KV_SLOT, KV_OPEN, KV_DONE, KV_REPORT, KV_ERROR = (
-    "key_bot_on", "key_bot_slot", "key_bot_open_strong", "key_bot_done_strong", "key_bot_report", "key_bot_error")
+PACKS_ALL_FILE = Path(__file__).with_name("key_packs_all.npz")
+
+
+@dataclass(frozen=True)
+class Variant:
+    """One paper bot: its keys, its names in the journal and its words. Each has its own Telegram group."""
+    packs_file: Path
+    on: str
+    slot: str
+    open: str
+    done: str
+    report: str
+    error: str
+    about: str
+    mark: str
+
+
+STRONG = Variant(PACKS_FILE, "key_bot_on", "key_bot_slot", "key_bot_open_strong", "key_bot_done_strong",
+                 "key_bot_report", "key_bot_error", "Только сильные ключи (от 8 случаев)", "🔑")
+# every key with 3 cases or more (owner, 2026-12-27: "I want to watch that one too"). It takes over the paper trades of the
+# first hours of /klyuchi, which were opened on these keys.
+ALL = Variant(PACKS_ALL_FILE, "key3_on", "key3_slot", "key_bot_open", "key_bot_done",
+              "key3_report", "key3_error", "Все ключи (от 3 случаев)", "🗝")
 STALE_MS = 8 * 60_000  # the bot was down: an older candle is not a fresh signal
 
 
@@ -311,25 +332,27 @@ class Candles:
 class KeyBot:
     def __init__(self, cfg: KeyConfig, journal: Any, send_fn: Callable[[str], None],
                  news_pause: Optional[Callable[[datetime], bool]] = None, api: Any = None,
-                 linked: Optional[Callable[[], bool]] = None, packs: Optional[Dict[str, Any]] = None) -> None:
+                 linked: Optional[Callable[[], bool]] = None, packs: Optional[Dict[str, Any]] = None,
+                 variant: Variant = STRONG, candles: Optional[Candles] = None) -> None:
         self.cfg, self.journal, self.send_fn, self.news_pause, self.api = cfg, journal, send_fn, news_pause, api
         self.linked = linked  # is there a Telegram group; without one nothing is scanned
-        self.book = PB.PaperBook(journal, KV_OPEN, KV_DONE)
-        self.candles = Candles()
+        self.variant = variant
+        self.book = PB.PaperBook(journal, variant.open, variant.done)
+        self.candles = candles or Candles()  # shared between the bots: the same coins are loaded once
         self._packs = packs
         self._lock = threading.Lock()
         self._running = False
 
     def packs(self) -> Dict[str, Any]:
         if self._packs is None:
-            self._packs = load_packs()
+            self._packs = load_packs(self.variant.packs_file)
         return self._packs
 
     def is_on(self) -> bool:
-        return self.cfg.enabled and str(self.journal.get_kv(KV_ON, "1") or "1") == "1"
+        return self.cfg.enabled and str(self.journal.get_kv(self.variant.on, "1") or "1") == "1"
 
     def set_on(self, on: bool) -> None:
-        self.journal.set_kv(KV_ON, "1" if on else "0")
+        self.journal.set_kv(self.variant.on, "1" if on else "0")
 
     def tick(self, now_ms: int) -> bool:
         """Called by the scanner clock; starts a background thread after a 15m close. Never raises."""
@@ -340,14 +363,14 @@ class KeyBot:
             if not self.is_on() or (self.linked and not self.linked()):
                 self.book.tick(now_ms, lambda: self.api or RS.BybitPublic(self.cfg.requests_per_sec))
                 return False
-            if now_ms - slot < self.cfg.delay_sec * 1000 or int(self.journal.get_kv(KV_SLOT, "0") or "0") >= slot:
+            if now_ms - slot < self.cfg.delay_sec * 1000 or int(self.journal.get_kv(self.variant.slot, "0") or "0") >= slot:
                 return False
             with self._lock:
                 if self._running:
                     return False
                 self._running = True
             try:
-                self.journal.set_kv(KV_SLOT, str(slot))
+                self.journal.set_kv(self.variant.slot, str(slot))
                 threading.Thread(target=self._work, args=(slot, now_ms - slot <= STALE_MS), name="key-bot", daemon=True).start()
             except Exception:
                 self._running = False
@@ -363,7 +386,7 @@ class KeyBot:
         except Exception as exc:
             logger.warning("Key bot failed (no trading impact): %s", exc)
             when = datetime.now(RS.WARSAW).strftime("%d.%m %H:%M")
-            self.journal.set_kv(KV_ERROR, f"ошибка проверки {when}: {str(exc)[:150]}")
+            self.journal.set_kv(self.variant.error, f"ошибка проверки {when}: {str(exc)[:150]}")
         finally:
             with self._lock:
                 self._running = False
@@ -374,7 +397,7 @@ class KeyBot:
         started = time.time()
         self.book.advance(api, slot)
         if not fresh or (self.news_pause and self.news_pause(datetime.fromtimestamp(slot / 1000, tz=timezone.utc))):
-            self.journal.set_kv(KV_REPORT, json.dumps({"slot": slot, "paused": fresh, "checked": 0, "signals": 0, "errors": 0, "sec": 0}))
+            self.journal.set_kv(self.variant.report, json.dumps({"slot": slot, "paused": fresh, "checked": 0, "signals": 0, "errors": 0, "sec": 0}))
             return []
         btc15 = self.candles.get(api, BTC, 15, slot, WINDOW)
         if not len(btc15) or btc15[-1, 0] != slot - M15_MS:
@@ -408,11 +431,11 @@ class KeyBot:
         with ThreadPoolExecutor(max_workers=max(self.cfg.workers, 1), thread_name_prefix="key-load") as pool:
             found = [x for x in pool.map(one, todo) if x]
         self.book.add(found)
-        for text in messages(found, slot):
+        for text in messages(found, slot, self.variant.mark):
             self.send_fn(text)
-        self.journal.set_kv(KV_REPORT, json.dumps({"slot": slot, "paused": False, "checked": len(checked), "signals": len(found),
+        self.journal.set_kv(self.variant.report, json.dumps({"slot": slot, "paused": False, "checked": len(checked), "signals": len(found),
                                                    "errors": len(errors), "sec": int(time.time() - started)}))
-        self.journal.set_kv(KV_ERROR, "")
+        self.journal.set_kv(self.variant.error, "")
         logger.info("Key bot: %d coins, %d signals", len(checked), len(found))
         return found
 
@@ -422,11 +445,11 @@ class KeyBot:
 
     def status(self) -> str:
         out = ["<b>БУМАЖНЫЙ БОТ НА КЛЮЧАХ</b>" + ("" if self.is_on() else ": выключен")]
-        err = self.journal.get_kv(KV_ERROR, "") or ""
+        err = self.journal.get_kv(self.variant.error, "") or ""
         if err:
             out.append("⚠️ " + html.escape(err))
         try:
-            r = json.loads(self.journal.get_kv(KV_REPORT, "") or "null")
+            r = json.loads(self.journal.get_kv(self.variant.report, "") or "null")
         except ValueError:
             r = None
         if r:
@@ -453,12 +476,12 @@ class KeyBot:
         return "\n".join(out)
 
 
-def messages(found: List[Dict[str, Any]], slot: int) -> List[str]:
+def messages(found: List[Dict[str, Any]], slot: int, mark: str = "🔑") -> List[str]:
     """One message per candle, split when it is too long."""
     if not found:
         return []
     when = datetime.fromtimestamp(slot / 1000, tz=RS.WARSAW).strftime("%d.%m %H:%M")
     rows = [f"{'🟢 лонг' if x['side'] > 0 else '🔴 шорт'} {RS._link(x['s'])} <code>{RS._px(x['entry'])}</code> · "
             f"тейк {RS._px(x['take'])} · стоп {RS._px(x['stop'])}" for x in found]
-    head = f"🔑 <b>{when}</b> · сигналов {len(found)} · на бумаге"
+    head = f"{mark} <b>{when}</b> · сигналов {len(found)} · на бумаге"
     return ["\n".join([head] + rows[i:i + 20]) for i in range(0, len(rows), 20)]

@@ -73,6 +73,10 @@ PATTERNS_CMD = "/signaly"
 # The paper bot on per-coin keys has its own group, linked by /klyuchi; nothing is scanned or sent before that.
 KEYS_CMD = "/klyuchi"
 KV_KEYS_CHAT = "keys_chat_id"
+# the second paper bot, with every key from 3 cases: its own group. (command, journal key of the group, attribute of the bot)
+KEYS3_CMD = "/klyuchi3"
+KV_KEYS3_CHAT = "keys3_chat_id"
+KEY_GROUPS = ((KEYS_CMD, KV_KEYS_CHAT, "key_bot"), (KEYS3_CMD, KV_KEYS3_CHAT, "key_bot_all"))
 KEYS_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки", "callback_data": "key_panel"}, {"text": "📋 Сделки", "callback_data": "key_trades"}, {"text": "📊 Итоги", "callback_data": "key_stats"}]]}
 KV_PATTERNS_CHAT = "patterns_chat_id"
 PATTERNS_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки", "callback_data": "pat_panel"}, {"text": "📋 Сделки", "callback_data": "pat_trades"}, {"text": "📊 Итоги", "callback_data": "pat_stats"}]]}
@@ -128,6 +132,7 @@ class VikaTelegramUI:
         self.rev_scanner_1h: Any = None  # the same for 1h candles
         self.rule_scanner: Any = None  # RuleScanner (11 fixed rules)
         self.key_bot: Any = None  # KeyBot (paper bot on per-coin keys)
+        self.key_bot_all: Any = None  # the same on every key from 3 cases
         self.pattern_scanner: Any = None  # PatternScanner (4h doji/hammer, 1d engulfing)
         self.rev_big: Dict[str, Any] = {}  # day / week / month scanners by "1d", "1w", "1mo"
         self.executor = executor
@@ -244,7 +249,7 @@ class VikaTelegramUI:
             reply_markup = RULES_PANEL_KB
         if reply_markup is None and target_chat == VikaTelegramUI.patterns_chat(self):
             reply_markup = PATTERNS_PANEL_KB
-        if reply_markup is None and target_chat == VikaTelegramUI.keys_chat(self):
+        if reply_markup is None and target_chat in (VikaTelegramUI.keys_chat(self), VikaTelegramUI.keys_chat(self, KV_KEYS3_CHAT)):
             reply_markup = KEYS_PANEL_KB
         payload: Dict[str, Any] = {
             "chat_id": target_chat,
@@ -291,8 +296,9 @@ class VikaTelegramUI:
                 self.journal.set_kv(KV_RULES_CHAT, str(moved))
             if moved and target_chat == self.patterns_chat():
                 self.journal.set_kv(KV_PATTERNS_CHAT, str(moved))
-            if moved and target_chat == self.keys_chat():
-                self.journal.set_kv(KV_KEYS_CHAT, str(moved))
+            for _cmd, kv, _attr in KEY_GROUPS:
+                if moved and target_chat == self.keys_chat(kv):
+                    self.journal.set_kv(kv, str(moved))
             if parse_mode == "HTML" and r.status_code == 400:
                 # Fallback to plain text if any dynamic string had unexpected HTML characters
                 plain_payload = dict(payload)
@@ -340,7 +346,7 @@ class VikaTelegramUI:
                 continue
             kind, text = text if isinstance(text, tuple) else ("", text)
             send = {"scanner": self.send_scanner, "rules": self.send_rules, "patterns": self.send_patterns,
-                    "keys": self.send_keys}.get(kind, self.send_message)
+                    "keys": self.send_keys, "keys3": self.send_keys_all}.get(kind, self.send_message)
             try:
                 if not send(text):
                     self._note_send_error(text)
@@ -593,63 +599,74 @@ class VikaTelegramUI:
         except queue.Full:
             logger.warning("Telegram outgoing queue full (%d) - dropping a pattern signal", TG_QUEUE_MAX)
 
-    # ---- group of the paper bot on keys (/klyuchi) ----------------------
-    def keys_chat(self) -> str:
+    # ---- groups of the paper bots on keys (/klyuchi, /klyuchi3) ----------
+    def keys_chat(self, kv: str = KV_KEYS_CHAT) -> str:
         journal = getattr(self, "journal", None)
         try:
-            return str(journal.get_kv(KV_KEYS_CHAT, "") or "") if journal is not None else ""
+            return str(journal.get_kv(kv, "") or "") if journal is not None else ""
         except Exception:
             return ""
 
-    def _keys_kb(self) -> Dict[str, Any]:
-        on = self.key_bot.is_on()
+    def _keys_kb(self, bot: Any = None) -> Dict[str, Any]:
+        on = (bot or self.key_bot).is_on()
         return {"inline_keyboard": [[{"text": f"🎯 Сигналы: {'ВКЛ' if on else 'ВЫКЛ'}", "callback_data": "key_toggle"}],
                                     [{"text": "📋 Сделки", "callback_data": "key_trades"}, {"text": "📊 Итоги", "callback_data": "key_stats"}],
                                     [{"text": "🛠 Проверка", "callback_data": "key_check"}]]}
 
-    def format_keys_panel(self) -> str:
-        c = self.key_bot.cfg
-        return (f"🔑 <b>БУМАЖНЫЙ БОТ НА КЛЮЧАХ</b>\nТолько сильные ключи (от 8 случаев), у каждой монеты свои, 15 минут. Тейк {c.take_pct:g}%, стоп {c.stop_pct:g}%.\n"
+    def format_keys_panel(self, bot: Any = None) -> str:
+        bot = bot or self.key_bot
+        c, v = bot.cfg, bot.variant
+        return (f"{v.mark} <b>БУМАЖНЫЙ БОТ НА КЛЮЧАХ</b>\n{v.about}, у каждой монеты свои, 15 минут. Тейк {c.take_pct:g}%, стоп {c.stop_pct:g}%.\n"
                 "Перед CPI/NFP/FOMC сигналов нет. Сделки на бирже не открываются.\n\n"
-                + ("🟢 ВКЛ" if self.key_bot.is_on() else "⚪ ВЫКЛ"))
+                + ("🟢 ВКЛ" if bot.is_on() else "⚪ ВЫКЛ"))
 
     def register_keys_commands(self) -> None:
-        cid = self.keys_chat()
-        if not (self.enabled and cid):
-            return
-        try:
-            with self._send_lock:
-                self._send_session.post(f"{self.api_base}/setMyCommands", timeout=15, json={
-                    "commands": [{"command": KEYS_CMD[1:], "description": "Бумажный бот на ключах"}],
-                    "scope": {"type": "chat", "chat_id": cid}})
-        except Exception as exc:
-            logger.warning("Telegram keys commands: %s", exc)
+        for cmd, kv, _attr in KEY_GROUPS:
+            cid = self.keys_chat(kv)
+            if not (self.enabled and cid):
+                continue
+            try:
+                with self._send_lock:
+                    self._send_session.post(f"{self.api_base}/setMyCommands", timeout=15, json={
+                        "commands": [{"command": cmd[1:], "description": "Бумажный бот на ключах"}],
+                        "scope": {"type": "chat", "chat_id": cid}})
+            except Exception as exc:
+                logger.warning("Telegram keys commands: %s", exc)
 
-    def send_keys(self, text: str) -> bool:
-        """A signal of the paper bot: only to its own group, never to the trading chat."""
-        cid = self.keys_chat()
+    def send_keys(self, text: str, kv: str = KV_KEYS_CHAT) -> bool:
+        """A signal of a paper bot: only to its own group, never to the trading chat."""
+        cid = self.keys_chat(kv)
         if not cid:
             return True
         if self.send_message(text, chat_id=cid):
             return True
-        new_cid = self.keys_chat()
+        new_cid = self.keys_chat(kv)
         return new_cid != cid and self.send_message(text, chat_id=new_cid)
 
-    def enqueue_keys(self, text: str) -> None:
+    def send_keys_all(self, text: str) -> bool:
+        return self.send_keys(text, KV_KEYS3_CHAT)
+
+    def enqueue_keys(self, text: str, kind: str = "keys") -> None:
         if not self.enabled:
             return
         self._ensure_out_worker()
         try:
-            self._out_q.put_nowait(("keys", text))
+            self._out_q.put_nowait((kind, text))
         except queue.Full:
             logger.warning("Telegram outgoing queue full (%d) - dropping a key signal", TG_QUEUE_MAX)
 
+    def enqueue_keys_all(self, text: str) -> None:
+        self.enqueue_keys(text, "keys3")
+
     def _handle_keys_chat(self, upd: Dict[str, Any]) -> bool:
-        """Linking the group of the paper bot and everything typed or pressed there."""
-        bot = getattr(self, "key_bot", None)
+        """Linking the groups of the paper bots and everything typed or pressed there."""
+        return any(VikaTelegramUI._handle_key_group(self, upd, cmd, kv, attr) for cmd, kv, attr in KEY_GROUPS)
+
+    def _handle_key_group(self, upd: Dict[str, Any], cmd: str, kv: str, attr: str) -> bool:
+        bot = getattr(self, attr, None)
         if bot is None or not bot.cfg.enabled:
             return False
-        linked = self.keys_chat()
+        linked = self.keys_chat(kv)
         if "callback_query" in upd:
             cq = upd["callback_query"]
             cq_msg = cq.get("message", {}) or {}
@@ -661,14 +678,14 @@ class VikaTelegramUI:
             elif cdata == "key_toggle":
                 bot.set_on(not bot.is_on())
                 self._answer_callback(cq["id"], f"Сигналы: {'ВКЛ' if bot.is_on() else 'ВЫКЛ'}")
-                self.edit_message_text(cid, int(cq_msg.get("message_id") or 0), self.format_keys_panel(), reply_markup=self._keys_kb())
+                self.edit_message_text(cid, int(cq_msg.get("message_id") or 0), self.format_keys_panel(bot), reply_markup=self._keys_kb(bot))
             elif cdata == "key_trades":
                 self._answer_callback(cq["id"], "📋 Собираю сделки")
                 VikaTelegramUI._send_trades(self, [bot], cid)
             elif cdata in ("key_panel", "key_stats", "key_check"):
                 self._answer_callback(cq["id"])
                 if cdata == "key_panel":
-                    self.send_message(self.format_keys_panel(), reply_markup=self._keys_kb(), chat_id=cid)
+                    self.send_message(self.format_keys_panel(bot), reply_markup=self._keys_kb(bot), chat_id=cid)
                 else:
                     self.send_message(bot.stats() if cdata == "key_stats" else bot.status(), chat_id=cid)
             return True
@@ -676,23 +693,24 @@ class VikaTelegramUI:
         chat = msg.get("chat", {}) or {}
         cid = str(chat.get("id", ""))
         if linked and cid == linked and msg.get("migrate_to_chat_id"):
-            self.journal.set_kv(KV_KEYS_CHAT, str(msg["migrate_to_chat_id"]))
+            self.journal.set_kv(kv, str(msg["migrate_to_chat_id"]))
             self.register_keys_commands()
             return True
         words = (msg.get("text") or "").split()
-        if words and words[0].split("@")[0].lower() == KEYS_CMD:
+        if words and words[0].split("@")[0].lower() == cmd:
             if not self.is_owner(msg.get("from", {}) or {}):
                 return True
-            taken = (self.chat_id, self.scanner_chat(), self.rules_chat(), self.patterns_chat())
+            taken = (self.chat_id, self.scanner_chat(), self.rules_chat(), self.patterns_chat(),
+                     *(self.keys_chat(other) for _c, other, _a in KEY_GROUPS if other != kv))
             if chat.get("type") not in ("group", "supergroup") or cid in taken:
-                self.send_message(f"Создайте новую группу, добавьте туда этого бота и напишите там {KEYS_CMD}", chat_id=cid)
+                self.send_message(f"Создайте новую группу, добавьте туда этого бота и напишите там {cmd}", chat_id=cid)
                 return True
             if cid != linked:
-                self.journal.set_kv(KV_KEYS_CHAT, cid)
+                self.journal.set_kv(kv, cid)
                 self.register_keys_commands()
                 self.send_message("✅ Готово: сюда будут приходить сигналы бумажного бота на ключах, раз в 15 минут одним сообщением. "
-                                  f"Настройки: {KEYS_CMD}", reply_markup={"remove_keyboard": True}, chat_id=cid)
-            self.send_message(self.format_keys_panel(), reply_markup=self._keys_kb(), chat_id=cid)
+                                  f"Настройки: {cmd}", reply_markup={"remove_keyboard": True}, chat_id=cid)
+            self.send_message(self.format_keys_panel(bot), reply_markup=self._keys_kb(bot), chat_id=cid)
             return True
         return bool(linked and cid == linked)  # no trading commands in this group
 
