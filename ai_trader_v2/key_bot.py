@@ -1,0 +1,463 @@
+"""Paper bot "keys" (information only), asked by the owner on 2026-12-27.
+
+Every coin has its own set of keys. A key is a situation on a closed 15m candle: which signals fired in the last 4 candles
+(divergences, RSI, stochastic, MACD, EMA, Bollinger, breakouts, candles, volume, CCI, MFI) together with the state of the
+market (trend of the coin on 1h / 4h / day, Bitcoin, quiet or wild, RSI / stochastic / MACD zones, support and resistance,
+Bitcoin divergence). The signal is sent when the situation of the last candle is one of the keys of the coin.
+
+The keys (key_packs.npz) were picked on the whole history 2022 - 26.12.2026, looking at the outcomes: every key had at
+least 3 cases and all of them reached the take of 1.5% before the stop of 1.5%. So the history says nothing about the
+future; this paper run is the check. No access to the executor: nothing is ever opened on the exchange.
+"""
+from __future__ import annotations
+
+import html
+import json
+import logging
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import numpy as np
+import pandas as pd
+
+from ai_trader_v2 import paper_book as PB
+from ai_trader_v2 import reversal_scanner as RS
+
+logger = logging.getLogger(__name__)
+
+M15_MS, H1_MS, DAY_MS = 900_000, 3_600_000, 86_400_000
+BTC = "BTCUSDT"
+NEED = 3000            # 15m candles a coin must have, as in the picking
+WINDOW = 3100          # 15m candles kept in memory
+HIGH_LIMIT = 300       # 1h / 4h / day candles for the trend
+PACKS_FILE = Path(__file__).with_name("key_packs.npz")
+NAME = "ключи"
+KV_ON, KV_SLOT, KV_OPEN, KV_DONE, KV_REPORT, KV_ERROR = (
+    "key_bot_on", "key_bot_slot", "key_bot_open", "key_bot_done", "key_bot_report", "key_bot_error")
+STALE_MS = 8 * 60_000  # the bot was down: an older candle is not a fresh signal
+
+
+@dataclass(frozen=True)
+class KeyConfig:
+    enabled: bool = False
+    take_pct: float = 1.5
+    stop_pct: float = 1.5
+    delay_sec: int = 60     # the trading bot and the other scanners go first
+    requests_per_sec: float = 25.0
+    workers: int = 3
+
+    @staticmethod
+    def from_cfg(cfg: Optional[Dict[str, Any]]) -> "KeyConfig":
+        c, d = cfg or {}, KeyConfig()
+        return KeyConfig(**{k: type(getattr(d, k))(c.get(k, getattr(d, k))) for k in d.__dataclass_fields__})
+
+
+def load_packs(path: Path = PACKS_FILE) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
+    with np.load(path) as z:
+        coins = sorted({n.split("|")[0] for n in z.files})
+        return {s: (z[s + "|L"], z[s + "|S"]) for s in coins}
+
+
+# ---------------------------------------------------------------- numbers (pure), the same as in the picking
+def _ema(x: np.ndarray, n: int) -> np.ndarray:
+    return pd.Series(np.nan_to_num(x)).ewm(alpha=2 / (n + 1), adjust=False).mean().to_numpy()
+
+
+def _sma(x: np.ndarray, n: int) -> np.ndarray:
+    return pd.Series(x).rolling(n).mean().to_numpy()
+
+
+def _roll(x: np.ndarray, n: int, how: str) -> np.ndarray:
+    return getattr(pd.Series(x).rolling(n), how)().to_numpy()
+
+
+def _prev(x: np.ndarray, n: int = 1) -> np.ndarray:
+    return np.r_[x[:n], x[:-n]]
+
+
+def _rsi(c: np.ndarray, n: int = 14) -> np.ndarray:
+    d = np.diff(c)
+    up = pd.Series(np.r_[0.0, np.maximum(d, 0)]).ewm(alpha=1 / n, adjust=False).mean().to_numpy()
+    down = pd.Series(np.r_[0.0, np.maximum(-d, 0)]).ewm(alpha=1 / n, adjust=False).mean().to_numpy()
+    r = 100 - 100 / (1 + up / (down + 1e-12))
+    r[0] = 50
+    return r
+
+
+def _atr(h: np.ndarray, l: np.ndarray, c: np.ndarray, n: int = 14) -> np.ndarray:
+    before = np.r_[c[0], c[:-1]]
+    tr = np.maximum(h - l, np.maximum(np.abs(h - before), np.abs(l - before)))
+    tr[0] = h[0] - l[0]
+    return pd.Series(tr).ewm(alpha=1 / n, adjust=False).mean().to_numpy()
+
+
+def _indicators(h: np.ndarray, l: np.ndarray, c: np.ndarray, v: np.ndarray) -> List[np.ndarray]:
+    m = _ema(c, 12) - _ema(c, 26)
+    hist = m - _ema(m, 9)
+    top, bot = _roll(h, 14, "max"), _roll(l, 14, "min")
+    stoch = _sma(100 * (c - bot) / (top - bot + 1e-12), 3)
+    w = np.full((len(c), 10), np.nan)
+    w[9:] = np.lib.stride_tricks.sliding_window_view(c, 10)
+    mean = w.mean(1)
+    cci = (c - mean) / (0.015 * np.abs(w - mean[:, None]).mean(1) + 1e-12)
+    mom = c - np.r_[np.full(10, np.nan), c[:-10]]
+    obv = np.cumsum(np.r_[0, np.sign(np.diff(c)) * v[1:]])
+
+    def vw(n: int) -> np.ndarray:
+        return _sma(c * v, n) / (_sma(v, n) + 1e-12)
+
+    mfm = ((c - l) - (h - c)) / (h - l + 1e-12)
+    cmf = _sma(mfm * v, 21) / (_sma(v, 21) + 1e-12)
+    tp = (h + l + c) / 3
+    d = np.r_[0, np.diff(tp)]
+    mfi = 100 - 100 / (1 + _sma(np.where(d > 0, tp * v, 0), 14) / (_sma(np.where(d < 0, tp * v, 0), 14) + 1e-12))
+    return [m, hist, _rsi(c), stoch, cci, mom, obv, vw(12) - vw(26), cmf, mfi]
+
+
+def _divergences(ind: List[np.ndarray], c: np.ndarray, side: int) -> List[int]:
+    """How many indicators diverge on each of the last 4 candles (regular, pivots of 5, at most 10 pivots and 100 candles)."""
+    n = len(c)
+    first = max(12, n - 4 - 110)
+    x = (c * -side).tolist()
+    cl = c[:].tolist()
+    lines = [s.tolist() for s in ind]
+    pivots: List[int] = []
+    out: List[int] = []
+    for i in range(first, n):
+        p = i - 5
+        if p >= 5:
+            left, right = x[p - 5:p], x[p + 1:p + 6]
+            if all(v < x[p] for v in left) and all(v <= x[p] for v in right):
+                pivots.append(p)
+        if i < n - 4:
+            continue
+        cnt = 0
+        for s in lines:
+            if not (side * (s[i] - s[i - 1]) > 0 or side * (cl[i] - cl[i - 1]) > 0):
+                continue
+            for p in pivots[-1:-11:-1]:
+                ln = i - p
+                if ln > 100:
+                    break
+                if ln <= 5:
+                    continue
+                if side * (s[i - 1] - s[p]) > 0 and side * (cl[i - 1] - cl[p]) < 0:
+                    s1 = (s[i - 1] - s[p]) / (ln - 1)
+                    v1 = s[i - 1] - s1
+                    s2 = (cl[i - 1] - cl[p]) / (ln - 1)
+                    v2 = cl[i - 1] - s2
+                    good = True
+                    for y in range(2, ln):
+                        if side * (s[i - y] - v1) < 0 or side * (cl[i - y] - v2) < 0:
+                            good = False
+                            break
+                        v1 -= s1
+                        v2 -= s2
+                    if good:
+                        cnt += 1
+                        break
+        out.append(cnt)
+    return out
+
+
+def _trend(k: np.ndarray, step_ms: int, at_ms: float) -> int:
+    """Side of the last higher candle closed by at_ms against its EMA(50); 0 with less than 50 candles before it."""
+    i = int(np.searchsorted(k[:, 0] + step_ms, at_ms, "right")) - 1
+    if i < 50:
+        return 0
+    c = k[:i + 1, 4]
+    return int(np.sign(c[-1] - _ema(c, 50)[-1]))
+
+
+def btc_state(btc15: np.ndarray, btc4: np.ndarray, at_ms: float) -> Dict[str, Any]:
+    """Everything about Bitcoin for the candle that closed at at_ms."""
+    b = btc15[btc15[:, 0] + M15_MS <= at_ms]
+    c = b[:, 4]
+    ind = _indicators(b[:, 2], b[:, 3], c, b[:, 5])
+    return {"h4": _trend(btc4, 4 * H1_MS, at_ms), "hour": int(np.sign(c[-1] - c[-5])),
+            "div": [any(_divergences(ind, c, side)) for side in (1, -1)], "t": float(b[-1, 0])}
+
+
+def situation(k: np.ndarray, h1: np.ndarray, h4: np.ndarray, d1: np.ndarray, btc: Dict[str, Any]) -> Tuple[Tuple[int, int], Tuple[bool, bool]]:
+    """(key of the long side, key of the short side) and whether any signal fired, for the last candle of k (t,o,h,l,c,v)."""
+    o, h, l, c, v = (k[:, i] for i in range(1, 6))
+    n = len(c)
+    at_ms = float(k[-1, 0]) + M15_MS
+    ind = _indicators(h, l, c, v)
+    macd, hist, rsi, st, cci, _mom, _obv, _vwm, _cmf, mfi = ind
+    sig = macd - hist
+    d = _sma(st, 3)
+    e9, e21, e50, e200 = (_ema(c, m) for m in (9, 21, 50, 200))
+    atr = _atr(h, l, c)
+    m20, sd20 = _sma(c, 20), pd.Series(c).rolling(20).std(ddof=0).to_numpy()
+    vavg = _sma(v, 96)
+    rng, body = h - l + 1e-12, np.abs(c - o)
+    div = [_divergences(ind, c, side) for side in (1, -1)]
+
+    def xup(a: Any, b: Any) -> np.ndarray:
+        a = np.asarray(a) * np.ones(n)
+        b = np.asarray(b) * np.ones(n)
+        return (a > b) & (_prev(a) <= _prev(b))
+
+    sigs: List[Tuple[Any, Any]] = []
+    for z in (20, 30):
+        sigs.append((xup(rsi, z), xup(100 - rsi, z)))
+    for z in (20, 30):
+        sigs.append((xup(st, d) & (_prev(st) < z), xup(d, st) & (_prev(st) > 100 - z)))
+    sigs.append((xup(macd, sig), xup(sig, macd)))
+    sigs.append(((hist > _prev(hist)) & (_prev(hist) <= _prev(hist, 2)) & (hist < 0),
+                 (hist < _prev(hist)) & (_prev(hist) >= _prev(hist, 2)) & (hist > 0)))
+    for a, b in ((e9, e21), (e21, e50), (e50, e200)):
+        sigs.append((xup(a, b), xup(b, a)))
+    sigs.append((xup(c, m20 - 2 * sd20), xup(m20 + 2 * sd20, c)))
+    for e in (e50, e200):
+        sigs.append(((l <= e) & (c > e) & (_prev(c) > _prev(e)), (h >= e) & (c < e) & (_prev(c) < _prev(e))))
+    for span in (20, 96, 288):
+        hi, lo = _prev(_roll(h, span, "max")), _prev(_roll(l, span, "min"))
+        sigs.append((xup(c, hi), xup(lo, c)))
+        sigs.append(((l < lo) & (c > lo), (h > hi) & (c < hi)))
+    low_wick, up_wick = np.minimum(o, c) - l, h - np.maximum(o, c)
+    sigs.append(((low_wick > 2 * body) & (up_wick < 0.25 * rng) & (rng > atr), (up_wick > 2 * body) & (low_wick < 0.25 * rng) & (rng > atr)))
+    sigs.append(((c > o) & (_prev(c) < _prev(o)) & (c > _prev(o)) & (o <= _prev(c)) & (body > 0.5 * atr),
+                 (c < o) & (_prev(c) > _prev(o)) & (c < _prev(o)) & (o >= _prev(c)) & (body > 0.5 * atr)))
+    fired: List[List[bool]] = [[bool(np.any(m[side][-4:])) for m in sigs] for side in (0, 1)]
+    for side in (0, 1):
+        fired[side] += [any(x >= need for x in div[side]) for need in (1, 3, 5)]
+    tail: List[Tuple[Any, Any]] = []
+    for m in (2, 3):
+        move = c - _prev(c, 4)
+        tail.append((move < -m * atr, move > m * atr))
+    loud = v > 3 * vavg
+    tail.append((loud & (c > o), loud & (c < o)))
+    tail.append((loud & (c < o), loud & (c > o)))
+    tail.append((xup(cci, -100), xup(-cci, -100)))
+    tail.append((xup(mfi, 20), xup(100 - mfi, 20)))
+    for side in (0, 1):
+        fired[side] += [bool(np.any(m[side][-4:])) for m in tail]
+
+    trends = [_trend(h1, H1_MS, at_ms), _trend(h4, 4 * H1_MS, at_ms), _trend(d1, DAY_MS, at_ms), btc["h4"], btc["hour"]]
+    ap = atr / c
+    usual = float(_sma(np.nan_to_num(ap), 2880)[-1])
+    ctx: List[List[bool]] = []
+    for side in (1, -1):
+        bits: List[bool] = []
+        for x in trends:
+            bits += [x == side, x == -side]
+        bits += [bool(ap[-1] < usual), bool(ap[-1] > usual)]
+        ctx.append(bits)
+    zones = [bool(rsi[-1] < 30), bool(rsi[-1] > 70), bool(st[-1] < 20), bool(st[-1] > 80), bool(macd[-1] > 0)]
+    a = float(atr[-1])
+    for span in (288, 1344):
+        hi, lo = float(h[-span - 1:-1].max()), float(l[-span - 1:-1].min())
+        zones += [bool(c[-1] <= hi and hi - c[-1] <= a), bool(c[-1] >= lo and c[-1] - lo <= a),
+                  bool(h[-1] >= hi - 0.3 * a and c[-1] < hi - 0.7 * a), bool(l[-1] <= lo + 0.3 * a and c[-1] > lo + 0.7 * a)]
+    zones += [bool(x) for x in btc["div"]]
+    codes = tuple(sum(1 << i for i, bit in enumerate(fired[s] + ctx[s] + zones) if bit) for s in (0, 1))
+    return codes, (any(fired[0]), any(fired[1]))
+
+
+def side_of(codes: Tuple[int, int], fired: Tuple[bool, bool], pack: Tuple[np.ndarray, np.ndarray]) -> int:
+    """1 long, -1 short, 0 none; long first, as in the picking."""
+    for s, side in ((0, 1), (1, -1)):
+        if fired[s]:
+            keys = pack[s]
+            i = int(np.searchsorted(keys, codes[s]))
+            if i < len(keys) and int(keys[i]) == codes[s]:
+                return side
+    return 0
+
+
+# ---------------------------------------------------------------- candles
+class Candles:
+    """Closed candles kept in memory: the history is loaded once, then only the new ones."""
+
+    def __init__(self) -> None:
+        self._data: Dict[Tuple[str, int], np.ndarray] = {}
+
+    def get(self, api: Any, symbol: str, minutes: int, end_ms: int, keep: int) -> np.ndarray:
+        step = minutes * 60_000
+        last_close = end_ms // step * step
+        have = self._data.get((symbol, minutes))
+        if have is not None and len(have) and have[-1, 0] + step >= last_close:
+            return have
+        if have is not None and len(have) and (last_close - have[-1, 0]) / step < 900:
+            new = api.klines(symbol, minutes, end_ms, int((last_close - have[-1, 0]) // step) + 2)
+            if new is not None and len(new):
+                have = np.vstack([have[have[:, 0] < new[0, 0]], new])[-keep:]
+        else:
+            parts: List[np.ndarray] = []
+            end, got = end_ms, 0
+            while got < keep:
+                k = api.klines(symbol, minutes, end, 1000)
+                if k is None or not len(k):
+                    break
+                parts.insert(0, k)
+                got += len(k)
+                if len(k) < 990:
+                    break
+                end = int(k[0, 0])
+            have = np.vstack(parts)[-keep:] if parts else np.empty((0, 6))
+        self._data[(symbol, minutes)] = have
+        return have
+
+
+# ---------------------------------------------------------------- background job
+class KeyBot:
+    def __init__(self, cfg: KeyConfig, journal: Any, send_fn: Callable[[str], None],
+                 news_pause: Optional[Callable[[datetime], bool]] = None, api: Any = None,
+                 linked: Optional[Callable[[], bool]] = None, packs: Optional[Dict[str, Any]] = None) -> None:
+        self.cfg, self.journal, self.send_fn, self.news_pause, self.api = cfg, journal, send_fn, news_pause, api
+        self.linked = linked  # is there a Telegram group; without one nothing is scanned
+        self.book = PB.PaperBook(journal, KV_OPEN, KV_DONE)
+        self.candles = Candles()
+        self._packs = packs
+        self._lock = threading.Lock()
+        self._running = False
+
+    def packs(self) -> Dict[str, Any]:
+        if self._packs is None:
+            self._packs = load_packs()
+        return self._packs
+
+    def is_on(self) -> bool:
+        return self.cfg.enabled and str(self.journal.get_kv(KV_ON, "1") or "1") == "1"
+
+    def set_on(self, on: bool) -> None:
+        self.journal.set_kv(KV_ON, "1" if on else "0")
+
+    def tick(self, now_ms: int) -> bool:
+        """Called by the scanner clock; starts a background thread after a 15m close. Never raises."""
+        try:
+            if not self.cfg.enabled:
+                return False
+            slot = now_ms // M15_MS * M15_MS
+            if not self.is_on() or (self.linked and not self.linked()):
+                self.book.tick(now_ms, lambda: self.api or RS.BybitPublic(self.cfg.requests_per_sec))
+                return False
+            if now_ms - slot < self.cfg.delay_sec * 1000 or int(self.journal.get_kv(KV_SLOT, "0") or "0") >= slot:
+                return False
+            with self._lock:
+                if self._running:
+                    return False
+                self._running = True
+            try:
+                self.journal.set_kv(KV_SLOT, str(slot))
+                threading.Thread(target=self._work, args=(slot, now_ms - slot <= STALE_MS), name="key-bot", daemon=True).start()
+            except Exception:
+                self._running = False
+                raise
+            return True
+        except Exception as exc:
+            logger.warning("Key bot tick failed (no trading impact): %s", exc)
+            return False
+
+    def _work(self, slot: int, fresh: bool) -> None:
+        try:
+            self.run(slot, fresh)
+        except Exception as exc:
+            logger.warning("Key bot failed (no trading impact): %s", exc)
+            when = datetime.now(RS.WARSAW).strftime("%d.%m %H:%M")
+            self.journal.set_kv(KV_ERROR, f"ошибка проверки {when}: {str(exc)[:150]}")
+        finally:
+            with self._lock:
+                self._running = False
+
+    def run(self, slot: int, fresh: bool = True) -> List[Dict[str, Any]]:
+        """One 15m close: finish the paper trades that ended, look for keys, send the new signals in one message."""
+        api = self.api or RS.BybitPublic(self.cfg.requests_per_sec)
+        started = time.time()
+        self.book.advance(api, slot)
+        if not fresh or (self.news_pause and self.news_pause(datetime.fromtimestamp(slot / 1000, tz=timezone.utc))):
+            self.journal.set_kv(KV_REPORT, json.dumps({"slot": slot, "paused": fresh, "checked": 0, "signals": 0, "errors": 0, "sec": 0}))
+            return []
+        btc15 = self.candles.get(api, BTC, 15, slot, WINDOW)
+        if not len(btc15) or btc15[-1, 0] != slot - M15_MS:
+            raise RuntimeError("нет закрытой свечи BTC")
+        btc = btc_state(btc15, self.candles.get(api, BTC, 240, slot, HIGH_LIMIT), slot)
+        busy = {t["s"] for t in self.book.open()}
+        errors: List[str] = []
+        checked: List[str] = []
+
+        def one(item: Tuple[str, Any]) -> Optional[Dict[str, Any]]:
+            sym, pack = item
+            try:
+                k = self.candles.get(api, sym, 15, slot, WINDOW)
+                if len(k) < NEED or k[-1, 0] != slot - M15_MS:
+                    return None
+                higher = [self.candles.get(api, sym, m, slot, HIGH_LIMIT) for m in (60, 240, 1440)]
+                codes, fired = situation(k, *higher, btc)
+                checked.append(sym)
+                side = side_of(codes, fired, pack)
+                if not side:
+                    return None
+                price = float(k[-1, 4])
+                return PB.trade(sym, side, 15, NAME, slot, price, price * (1 + side * self.cfg.take_pct / 100),
+                                price * (1 - side * self.cfg.stop_pct / 100))
+            except Exception as exc:
+                logger.info("Key bot %s: %s", sym, exc)
+                errors.append(sym)
+                return None
+
+        todo = [(s, p) for s, p in self.packs().items() if s not in busy]
+        with ThreadPoolExecutor(max_workers=max(self.cfg.workers, 1), thread_name_prefix="key-load") as pool:
+            found = [x for x in pool.map(one, todo) if x]
+        self.book.add(found)
+        for text in messages(found, slot):
+            self.send_fn(text)
+        self.journal.set_kv(KV_REPORT, json.dumps({"slot": slot, "paused": False, "checked": len(checked), "signals": len(found),
+                                                   "errors": len(errors), "sec": int(time.time() - started)}))
+        self.journal.set_kv(KV_ERROR, "")
+        logger.info("Key bot: %d coins, %d signals", len(checked), len(found))
+        return found
+
+    # ---- texts for the buttons
+    def paper(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        return self.book.open(), self.book.done()
+
+    def status(self) -> str:
+        out = ["<b>БУМАЖНЫЙ БОТ НА КЛЮЧАХ</b>" + ("" if self.is_on() else ": выключен")]
+        err = self.journal.get_kv(KV_ERROR, "") or ""
+        if err:
+            out.append("⚠️ " + html.escape(err))
+        try:
+            r = json.loads(self.journal.get_kv(KV_REPORT, "") or "null")
+        except ValueError:
+            r = None
+        if r:
+            t = datetime.fromtimestamp(r["slot"] / 1000, tz=RS.WARSAW).strftime("%d.%m %H:%M")
+            out.append(f"свеча {t}: пауза на новости" if r["paused"] else
+                       f"свеча {t}: монет {r['checked']}, сигналов {r['signals']}, не загрузились {r['errors']}, за {r['sec']} с")
+        elif not err:
+            out.append("ещё не проверял")
+        return "\n".join(out)
+
+    def stats(self) -> str:
+        still, done = self.paper()
+        out = ["📊 <b>ИТОГИ КЛЮЧЕЙ (на бумаге)</b>", ""]
+        if not done:
+            return "\n".join(out + [f"Закрытых сделок пока нет, открытых {len(still)}."])
+        for label, rows in (("Все", done), ("Лонг", [r for r in done if r["side"] > 0]), ("Шорт", [r for r in done if r["side"] < 0])):
+            if rows:
+                wins = sum(r["win"] for r in rows)
+                out.append(f"{label}: сделок {len(rows)}, по тейку {wins}, по стопу {len(rows) - wins}, "
+                           f"тейков из 100: {wins * 100 / len(rows):.0f}, в среднем {PB.net(rows):+.2f}%")
+        out += [f"Открыто: {len(still)}", "", "Средний итог уже с комиссиями. Для нуля нужно 58 тейков из 100."]
+        if len(done) >= PB.KEEP_DONE:
+            out.append(f"Показаны последние {PB.KEEP_DONE} сделок.")
+        return "\n".join(out)
+
+
+def messages(found: List[Dict[str, Any]], slot: int) -> List[str]:
+    """One message per candle, split when it is too long."""
+    if not found:
+        return []
+    when = datetime.fromtimestamp(slot / 1000, tz=RS.WARSAW).strftime("%d.%m %H:%M")
+    rows = [f"{'🟢 лонг' if x['side'] > 0 else '🔴 шорт'} {RS._link(x['s'])} <code>{RS._px(x['entry'])}</code> · "
+            f"тейк {RS._px(x['take'])} · стоп {RS._px(x['stop'])}" for x in found]
+    head = f"🔑 <b>{when}</b> · сигналов {len(found)} · на бумаге"
+    return ["\n".join([head] + rows[i:i + 20]) for i in range(0, len(rows), 20)]

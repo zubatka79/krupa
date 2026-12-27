@@ -1,0 +1,98 @@
+"""Paper bot on per-coin keys (information only)."""
+import threading
+
+import numpy as np
+
+from ai_trader_v2 import key_bot as KB
+from ai_trader_v2 import telegram_ui as TG
+
+M15 = KB.M15_MS
+SLOT = 2_000_000 * M15
+
+
+class Journal:
+    def __init__(self):
+        self.kv = {}
+
+    def get_kv(self, k, d=None):
+        return self.kv.get(k, d)
+
+    def set_kv(self, k, v):
+        self.kv[k] = str(v)
+
+
+def candles(minutes, end_ms, n, seed=1):
+    step = minutes * 60_000
+    last = end_ms // step * step
+    c = 100 + np.cumsum(np.random.default_rng(seed).normal(0, 0.2, n))
+    o = np.r_[c[0], c[:-1]]
+    t = last - step * np.arange(n, 0, -1)
+    return np.c_[t, o, np.maximum(o, c) + 0.1, np.minimum(o, c) - 0.1, c, np.full(n, 10.0)]
+
+
+class Api:
+    def klines(self, symbol, minutes, end_ms, limit=200):
+        n = 3200 if minutes == 15 else 300
+        k = candles(minutes, SLOT + 100 * M15, n + 200)
+        return k[k[:, 0] + minutes * 60_000 <= end_ms][-limit:]
+
+
+def this_key():
+    api = Api()
+    btc = KB.btc_state(api.klines("BTCUSDT", 15, SLOT, 3100), api.klines("BTCUSDT", 240, SLOT, 300), SLOT)
+    k = api.klines("AUSDT", 15, SLOT, 3100)
+    return KB.situation(k, *[api.klines("AUSDT", m, SLOT, 300) for m in (60, 240, 1440)], btc), float(k[-1, 4])
+
+
+def test_packs_file_is_complete_and_sorted():
+    packs = KB.load_packs()
+    assert len(packs) == 145
+    for long_keys, short_keys in packs.values():
+        assert np.all(np.diff(long_keys) > 0) and np.all(np.diff(short_keys) > 0)
+
+
+def test_side_needs_a_known_key_and_a_fired_signal():
+    pack = (np.array([5, 9], np.int64), np.array([7], np.int64))
+    assert KB.side_of((9, 7), (True, True), pack) == 1
+    assert KB.side_of((9, 7), (False, True), pack) == -1
+    assert KB.side_of((6, 8), (True, True), pack) == 0
+
+
+def test_signal_is_sent_once_and_followed_on_paper():
+    (codes, fired), price = this_key()
+    assert any(fired)
+    side = 1 if fired[0] else -1
+    pack = [np.array([], np.int64), np.array([], np.int64)]
+    pack[0 if side > 0 else 1] = np.array([codes[0 if side > 0 else 1]], np.int64)
+    sent = []
+    bot = KB.KeyBot(KB.KeyConfig(enabled=True, workers=1), Journal(), sent.append, api=Api(), packs={"AUSDT": tuple(pack)})
+    found = bot.run(SLOT)
+    assert [x["s"] for x in found] == ["AUSDT"] and found[0]["side"] == side
+    assert found[0]["entry"] == price and found[0]["tp"] == 1.5 and found[0]["sl"] == 1.5
+    assert len(sent) == 1 and "сигналов 1" in sent[0]
+    assert bot.run(SLOT) == []  # the coin already has an open trade
+    assert "открытых 1" in bot.stats()
+
+
+def test_news_pause_and_stale_candle_send_nothing():
+    sent = []
+    bot = KB.KeyBot(KB.KeyConfig(enabled=True), Journal(), sent.append, news_pause=lambda t: True, api=Api(), packs={})
+    assert bot.run(SLOT) == [] and not sent
+    assert "пауза на новости" in bot.status()
+
+
+def test_nothing_is_scanned_without_a_group():
+    bot = KB.KeyBot(KB.KeyConfig(enabled=True), Journal(), lambda t: None, api=Api(), packs={}, linked=lambda: False)
+    assert bot.tick(SLOT + 90_000) is False
+
+
+def test_group_is_linked_by_the_owner_only():
+    ui = TG.VikaTelegramUI.__new__(TG.VikaTelegramUI)
+    ui.journal, ui.chat_id, ui.allowed_users, ui.enabled = Journal(), "1", {"1"}, False
+    ui.key_bot = KB.KeyBot(KB.KeyConfig(enabled=True), ui.journal, lambda t: None, packs={})
+    said = []
+    ui.send_message = lambda text, **kw: said.append(text) or True
+    msg = lambda uid: {"message": {"chat": {"id": -5, "type": "group"}, "from": {"id": uid}, "text": "/klyuchi"}}
+    assert ui._handle_keys_chat(msg(2)) is True and ui.keys_chat() == ""
+    assert ui._handle_keys_chat(msg(1)) is True and ui.keys_chat() == "-5"
+    assert any("Готово" in x for x in said)
