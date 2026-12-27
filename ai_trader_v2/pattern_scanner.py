@@ -48,6 +48,7 @@ FEE_PCT = 0.10          # both sides together, as in the fitting
 MAX_DAY_SHADOW = 20.0   # % of price, day doji
 STALE_MS = 20 * 60_000  # the bot was down: an older candle is not a fresh signal
 OPEN_DAYS = 35          # a paper trade still open after this long is dropped
+KV_ONLY_DIV = "pat_scan_only_div"
 KV_ON, KV_SLOT, KV_OPEN, KV_DONE, KV_REPORT, KV_ERROR = (
     "pat_scan_on", "pat_scan_slot", "pat_scan_open", "pat_scan_done", "pat_scan_report", "pat_scan_error")
 
@@ -59,6 +60,7 @@ class PatternConfig:
     delay_sec: int = 5
     requests_per_sec: float = 25.0  # shared with the other scanners
     workers: int = 6
+    only_div: bool = False  # only signals with a divergence tick (coin or BTC); the button in the group overrides it
     max_cards: int = 12
     engulfing: bool = False
     daily: bool = True      # doji and hammer on day candles too
@@ -388,6 +390,12 @@ class PatternScanner:
     def set_on(self, on: bool) -> None:
         self.journal.set_kv(KV_ON, "1" if on else "0")
 
+    def only_div(self) -> bool:
+        return RS.only_div(self.journal, KV_ONLY_DIV, self.cfg.only_div)
+
+    def set_only_div(self, on: bool) -> None:
+        self.journal.set_kv(KV_ONLY_DIV, "1" if on else "0")
+
     def _json(self, key: str, empty: Any) -> Any:
         try:
             return json.loads(self.journal.get_kv(key, "") or "null") or empty
@@ -440,6 +448,7 @@ class PatternScanner:
         api = self.api or RS.BybitPublic(self.cfg.requests_per_sec)
         res = scan(api, slot, self.cfg)
         still = self._update_open(api, slot)
+        nodiv = self._drop_without_div(res)
         paused = bool(self.news_pause and self.news_pause(datetime.fromtimestamp(slot / 1000, tz=timezone.utc)))
         fresh: List[PatSignal] = [] if paused else res["signals"]
         for x in fresh:
@@ -451,7 +460,7 @@ class PatternScanner:
         for text in messages(fresh, self.cfg):
             self.send_fn(text)
         self.journal.set_kv(KV_REPORT, json.dumps({"slot": slot, "done": int(time.time() * 1000), "checked": res["checked"], "errors": res["errors"],
-                                                   "signals": len(fresh), "paused": len(res["signals"]) if paused else 0}))
+                                                   "signals": len(fresh), "nodiv": nodiv, "paused": len(res["signals"]) if paused else 0}))
         self.journal.set_kv(KV_ERROR, "")
         logger.info("Pattern scan done: %d coins, %d signals", res["checked"], len(fresh))
         return fresh
@@ -487,6 +496,7 @@ class PatternScanner:
         """Scan `slot` on demand and always reply to the group (cards, news-pause note, or 0-signals summary)."""
         api = self.api or RS.BybitPublic(self.cfg.requests_per_sec)
         res = scan(api, slot, self.cfg)
+        nodiv = self._drop_without_div(res)
         paused = bool(self.news_pause and self.news_pause(datetime.fromtimestamp(slot / 1000, tz=timezone.utc)))
         fresh: List[PatSignal] = [] if paused else res["signals"]
         t = datetime.fromtimestamp(slot / 1000, tz=RS.WARSAW).strftime("%d.%m %H:%M")
@@ -499,12 +509,21 @@ class PatternScanner:
                          f"⏸ Пауза на новости CPI/NFP/FOMC (пропущено сигналов: {len(res['signals'])}).")
         else:
             self.send_fn(f"🔎 <b>Проверка свечи {t}</b>\nМонет: {res['checked']} · BTC 4ч {btc_dir}\n"
-                         "Сигналов по правилам на этой свече нет.")
+                         "Сигналов по правилам на этой свече нет." + (f"\nБез дивергенции, не показаны: {RS._names(nodiv)}" if nodiv else ""))
         self.journal.set_kv(KV_REPORT, json.dumps({"slot": slot, "done": int(time.time() * 1000), "checked": res["checked"], "errors": res["errors"],
-                                                   "signals": len(fresh), "paused": len(res["signals"]) if paused else 0}))
+                                                   "signals": len(fresh), "nodiv": nodiv, "paused": len(res["signals"]) if paused else 0}))
         self.journal.set_kv(KV_ERROR, "")
         logger.info("Manual pattern scan done: %d coins, %d signals", res["checked"], len(fresh))
         return fresh
+
+    def _drop_without_div(self, res: Dict[str, Any]) -> List[str]:
+        """Leaves only the signals with a divergence tick when the switch is on; returns the dropped coins."""
+        if not self.only_div():
+            return []
+        keep = [x for x in res["signals"] if x.div or (x.btc_div or {}).get(x.side)]
+        dropped = [x.symbol for x in res["signals"] if x not in keep]
+        res["signals"] = keep
+        return dropped
 
     def _update_open(self, api: Any, slot: int) -> List[Dict[str, Any]]:
         still, done = [], self._json(KV_DONE, [])
@@ -537,6 +556,8 @@ class PatternScanner:
             out.append(f"свеча {t}, готово через {max(0, (r['done'] - r['slot']) // 1000)} с: монет {r['checked']}, сигналов {r['signals']}")
             if r["paused"]:
                 out.append(f"• пауза на новости, не отправлено: {r['paused']}")
+            if r.get("nodiv"):
+                out.append(f"• нет дивергенции, не отправлены: {RS._names(r['nodiv'])}")
             if r["errors"]:
                 out.append(f"⚠️ не загрузились: {RS._names(r['errors'])}")
         elif not err:

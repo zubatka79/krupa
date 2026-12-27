@@ -39,6 +39,7 @@ GREEN, WHITE, RED = "green", "white", "red"
 COLOR_TEXT = {GREEN: "🟢 <b>ЛУЧШЕ ОБЫЧНОГО</b>", WHITE: "⚪ <b>ОБЫЧНЫЙ</b>", RED: "🔴 <b>ЛУЧШЕ ПРОПУСТИТЬ</b>"}
 FEE_PCT = 0.2      # both sides together
 WORSE = 0.0005     # the paper entry is 0.05% worse than the close
+KV_ONLY_DIV = "rule_scan_only_div"
 KV_ON, KV_SLOT, KV_OPEN, KV_DONE, KV_DAY, KV_REPORT, KV_ERROR = (
     "rule_scan_on", "rule_scan_slot", "rule_scan_open", "rule_scan_done", "rule_scan_day", "rule_scan_report", "rule_scan_error")
 
@@ -54,6 +55,7 @@ class RuleConfig:
     workers: int = 6
     btc_hour: bool = True           # only signals in the direction BTC moved during the last hour
     day_limit: int = 5              # only a remark in the message, every signal is sent
+    only_div: bool = False  # only signals with a divergence tick (coin or BTC); the button in the group overrides it
     max_cards: int = 10
     skip_coins: Tuple[str, ...] = ("ZROUSDT", "CATIUSDT", "JELLYJELLYUSDT", "KASUSDT")
     skip_rules: Tuple[str, ...] = ()  # rules switched off by name, for example "П1"
@@ -432,6 +434,12 @@ class RuleScanner:
     def set_on(self, on: bool) -> None:
         self.journal.set_kv(KV_ON, "1" if on else "0")
 
+    def only_div(self) -> bool:
+        return RS.only_div(self.journal, KV_ONLY_DIV, self.cfg.only_div)
+
+    def set_only_div(self, on: bool) -> None:
+        self.journal.set_kv(KV_ONLY_DIV, "1" if on else "0")
+
     def _json(self, key: str, empty: Any) -> Any:
         try:
             return json.loads(self.journal.get_kv(key, "") or "null") or empty
@@ -484,6 +492,7 @@ class RuleScanner:
         api = self.api or RS.BybitPublic(self.cfg.requests_per_sec)
         res = scan(api, slot, self.cfg)
         still = self._update_open(api, slot, res["k15"])
+        nodiv = self._drop_without_div(res)
         paused = bool(self.news_pause and self.news_pause(datetime.fromtimestamp(slot / 1000, tz=timezone.utc)))
         busy = {t["s"] for t in still}
         fresh: List[RuleSignal] = []
@@ -506,10 +515,19 @@ class RuleScanner:
         for text in messages(numbered, self.cfg, res["btc_div"]):
             self.send_fn(text)
         self.journal.set_kv(KV_REPORT, json.dumps({"slot": slot, "done": int(time.time() * 1000), "checked": res["checked"], "errors": res["errors"],
-                                                   "signals": len(fresh), "paused": len(res["signals"]) if paused else 0}))
+                                                   "signals": len(fresh), "nodiv": nodiv, "paused": len(res["signals"]) if paused else 0}))
         self.journal.set_kv(KV_ERROR, "")
         logger.info("Rule scan done: %d coins, %d signals", res["checked"], len(fresh))
         return fresh
+
+    def _drop_without_div(self, res: Dict[str, Any]) -> List[str]:
+        """Leaves only the signals with a divergence tick when the switch is on; returns the dropped coins."""
+        if not self.only_div():
+            return []
+        keep = [x for x in res["signals"] if x.div or (res["btc_div"] or {}).get(x.side)]
+        dropped = [x.symbol for x in res["signals"] if x not in keep]
+        res["signals"] = keep
+        return dropped
 
     def _update_open(self, api: Any, slot: int, k15: Dict[str, Optional[np.ndarray]]) -> List[Dict[str, Any]]:
         still, done = [], self._json(KV_DONE, [])
@@ -542,6 +560,8 @@ class RuleScanner:
             out.append(f"свеча {t}, готово через {max(0, (r['done'] - r['slot']) // 1000)} с: монет {r['checked']}, сигналов {r['signals']}")
             if r["paused"]:
                 out.append(f"• пауза на новости, не отправлено: {r['paused']}")
+            if r.get("nodiv"):
+                out.append(f"• нет дивергенции, не отправлены: {RS._names(r['nodiv'])}")
             if r["errors"]:
                 out.append(f"⚠️ не загрузились: {RS._names(r['errors'])}")
         elif not err:
