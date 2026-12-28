@@ -47,7 +47,7 @@ def this_key():
 
 def test_packs_file_is_complete_and_sorted():
     packs = KB.load_packs()
-    assert len(packs) == 109 and sum(len(a) + len(b) for a, b in packs.values()) == 1093
+    assert len(packs) == 108 and sum(len(a) + len(b) for a, b in packs.values()) == 1087
     for long_keys, short_keys in packs.values():
         assert np.all(np.diff(long_keys) > 0) and np.all(np.diff(short_keys) > 0)
 
@@ -114,7 +114,7 @@ def test_group_is_linked_by_the_owner_only():
 
 def test_second_bot_has_its_own_keys_group_and_paper_book():
     packs = KB.load_packs(KB.PACKS_ALL_FILE)
-    assert len(packs) > 109 and sum(len(a) + len(b) for a, b in packs.values()) > 100_000
+    assert len(packs) > 108 and sum(len(a) + len(b) for a, b in packs.values()) > 100_000
     ui = TG.VikaTelegramUI.__new__(TG.VikaTelegramUI)
     ui.journal, ui.chat_id, ui.allowed_users, ui.enabled = Journal(), "1", {"1"}, False
     ui.key_bot = KB.KeyBot(KB.KeyConfig(enabled=True), ui.journal, lambda t: None, packs={})
@@ -155,7 +155,7 @@ def test_extra_bits_of_the_5m_keys():
 
 
 def test_5m_packs_are_complete_and_sorted():
-    for variant, coins, keys in ((KB.FIVE, 92, 2213), (KB.FIVE_ALL, 98, 595557)):
+    for variant, coins, keys in ((KB.FIVE, 91, 2212), (KB.FIVE_ALL, 97, 592205)):
         packs = KB.load_packs(variant.packs_file)
         assert len(packs) == coins and sum(len(a) + len(b) for a, b in packs.values()) == keys
         assert all(np.all(np.diff(x) > 0) for pair in packs.values() for x in pair)
