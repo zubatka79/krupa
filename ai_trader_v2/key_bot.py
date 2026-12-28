@@ -350,6 +350,21 @@ def bull_divergence(low: np.ndarray, rsi: np.ndarray) -> bool:
     return False
 
 
+def bear_divergence(high: np.ndarray, rsi: np.ndarray) -> bool:
+    """The mirror of bull_divergence: a top higher than the one before while the RSI is lower."""
+    return bull_divergence(-high, 100 - rsi)
+
+
+def divergences(k: np.ndarray, name: str) -> List[str]:
+    """What to say about the last closed candle of Bitcoin, with the direction (owner, 2026-12-28)."""
+    rsi, out = _rsi(k[:, 4]), []
+    if bull_divergence(k[:, 3], rsi):
+        out.append(f"🟢 <b>Дивергенция в ЛОНГ (вверх)</b>, {name}: цена ниже прошлого дна, а RSI выше")
+    if bear_divergence(k[:, 2], rsi):
+        out.append(f"🔴 <b>Дивергенция в ШОРТ (вниз)</b>, {name}: цена выше прошлой вершины, а RSI ниже")
+    return out
+
+
 def btc_words(rsi: float, variant: Variant = STRONG, blocked: Any = (False, False)) -> str:
     longs, shorts = btc_allows(rsi, variant.rsi_long, variant.rsi_short)
     head = f"RSI биткоина за {variant.rsi_tf} минут {rsi:.0f}: "
@@ -525,7 +540,7 @@ class KeyBot:
         stop = guard_blocks(k15[:, 4]) if v.guard else (False, False)
         may_long, may_short = btc_allows(btc["rsi"], v.rsi_long, v.rsi_short)
         allow = (may_long and not stop[0], may_short and not stop[1])
-        self._watch_btc(k15, btc["rsi"], allow, stop)
+        self._watch_btc(k15, btc["rsi"], allow, stop, api, slot)
         limit = self.variant.open_limit
         if limit:
             total = self.open_sum(api, slot)
@@ -588,9 +603,9 @@ class KeyBot:
         return found
 
     def _watch_btc(self, k15: np.ndarray, corridor: Optional[float] = None, allow: Optional[Tuple[bool, bool]] = None,
-                   stop: Tuple[bool, bool] = (False, False)) -> None:
-        """Messages about Bitcoin (owner, 2026-12-28): which side is taken now (the RSI of the corridor), and signs on the 15m candle that
-        a fall is running out. Only words: nothing is stopped or closed by them."""
+                   stop: Tuple[bool, bool] = (False, False), api: Any = None, slot: int = 0) -> None:
+        """Messages about Bitcoin (owner, 2026-12-28): which side is taken now (the RSI of the corridor), signs on the 15m candle that a
+        fall is running out, and divergences on 15m, 1h and 4h. Only words: nothing is stopped or closed by them."""
         try:
             key = self.variant.on + "_btc"
             seen = json.loads(self.journal.get_kv(key, "") or "{}")
@@ -609,9 +624,21 @@ class KeyBot:
                 out[-1] += ". Биткоин был " + ("на дне (RSI 9 ниже 20)" if stop[1] else "на потолке (RSI 9 выше 80)")
             if rsi[-2] < 30 <= rsi[-1]:
                 out.append("⚠️ <b>Падение может выдыхаться</b>: RSI вернулся выше 30")
-            if bull_divergence(k15[:, 3], rsi):
-                out.append("⚠️ <b>Бычья дивергенция</b>: цена ниже прошлого дна, а RSI выше. Падение может выдыхаться")
-            self.journal.set_kv(key, json.dumps({"t": t, "side": side}))
+            out += divergences(k15, "15 минут")
+            higher = {}  # the last 1h / 4h candle already looked at: each is told once
+            for minutes, name in ((60, "1 час"), (240, "4 часа")):
+                last = higher[str(minutes)] = seen.get(str(minutes), 0)
+                if api is None:
+                    continue
+                try:
+                    k = self.candles.get(api, BTC, minutes, slot, HIGH_LIMIT)
+                    k = k[k[:, 0] + minutes * 60_000 <= slot]
+                    if len(k) and k[-1, 0] > last:
+                        out += divergences(k, name)
+                        higher[str(minutes)] = float(k[-1, 0])
+                except Exception as exc:
+                    logger.info("Key bot, BTC %s divergence: %s", name, exc)
+            self.journal.set_kv(key, json.dumps({"t": t, "side": side, **higher}))
             if out:
                 by = "" if corridor is None or self.variant.rsi_tf == 15 else f". RSI {self.variant.rsi_tf} минут {corridor:.0f}, по нему лонги и шорты"
                 self.send_fn("\n".join(out) + f"\nБиткоин 15 минут: {k15[-1, 4]:.0f}, RSI {rsi[-1]:.0f}{by}")
