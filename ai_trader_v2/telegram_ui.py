@@ -481,7 +481,8 @@ class VikaTelegramUI:
                     prices = (scanners[0].api or RS.BybitPublic(5)).prices() if open_ else {}
                 except Exception as exc:
                     logger.info("Paper trades, prices: %s", exc)
-                texts = PB.trades_text(open_, done, prices)
+                every = getattr(getattr(scanners[0], "variant", None), "tf", 15)  # the key bots on 5m look every 5 minutes
+                texts = PB.trades_text(open_, done, prices, every)
                 if len(scanners) == 1 and hasattr(scanners[0], "money"):
                     texts[-1] += "\n\n" + scanners[0].money(prices)
                 for text in texts:
