@@ -78,6 +78,23 @@ class PaperBook:
                     have.append(t)
             self.journal.set_kv(self.kv_open, json.dumps(have))
 
+    def close_all(self, prices: Dict[str, float], now_ms: int) -> Tuple[int, int]:
+        """Closed by hand at the current price: (closed, left open because there is no price)."""
+        with self._lock:
+            still, done, closed = [], self.done(), 0
+            for t in self.open():
+                p = prices.get(t["s"])
+                if not p:
+                    still.append(t)
+                    continue
+                move = round(t["side"] * (p / t["entry"] - 1) * 100, 3)
+                done.append({**{a: b for a, b in t.items() if a != "next"}, "win": int(move > 0), "tp": max(move, 0.0),
+                             "sl": max(-move, 0.0), "end": now_ms, "manual": True})
+                closed += 1
+            self.journal.set_kv(self.kv_done, json.dumps(done[-KEEP_DONE:]))
+            self.journal.set_kv(self.kv_open, json.dumps(still))
+        return closed, len(still)
+
     def advance(self, api: Any, slot: int) -> None:
         """Look at the candles closed since the last time. A coin that did not load waits for the next time."""
         with self._busy:
@@ -152,9 +169,12 @@ def trades_text(open_: List[Dict[str, Any]], done: List[Dict[str, Any]], prices:
         p = prices.get(t["s"])
         now = "" if not p else f" · сейчас {t['side'] * (p / t['entry'] - 1) * 100:+.1f}%"
         a.append(f"⏳ {_row(t)} · с {_when(t['t'])}{now}")
-    wins = sum(r["win"] for r in done)
-    b = [f"🏁 <b>ЗАКРЫЛИСЬ: {len(done)}</b>" + (f"\nПо тейку: {wins}, по стопу: {len(done) - wins}" if done else "")]
+    hand = sum(1 for r in done if r.get("manual"))
+    wins = sum(r["win"] for r in done if not r.get("manual"))
+    b = [f"🏁 <b>ЗАКРЫЛИСЬ: {len(done)}</b>" + (f"\nПо тейку: {wins}, по стопу: {len(done) - hand - wins}" if done else "")
+         + (f", вручную: {hand}" if hand else "")]
     for r in sorted(done, key=lambda r: -r["end"])[:SHOW]:
-        b.append(f"{'✅' if r['win'] else '❌'} {_row(r)} · {_when(r['end'])} · " + (f"+{r['tp']:.1f}%" if r["win"] else f"−{r['sl']:.1f}%"))
+        b.append(f"{'✅' if r['win'] else '❌'} {_row(r)} · {_when(r['end'])} · " + (f"+{r['tp']:.1f}%" if r["win"] else f"−{r['sl']:.1f}%")
+                 + (" · вручную" if r.get("manual") else ""))
     a += rest(open_) + ["", "Сделки на бумаге, на бирже ничего не открыто. Проверка каждые 15 минут."]
     return ["\n".join(a), "\n".join(b + rest(done))]

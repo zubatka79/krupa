@@ -78,7 +78,8 @@ KEYS3_CMD = "/klyuchi3"
 KV_KEYS3_CHAT = "keys3_chat_id"
 KEY_GROUPS = ((KEYS_CMD, KV_KEYS_CHAT, "key_bot"), (KEYS3_CMD, KV_KEYS3_CHAT, "key_bot_all"),
               ("/klyuchi5", "keys5_chat_id", "key_bot_5"), ("/klyuchi53", "keys53_chat_id", "key_bot_5_all"))
-KEYS_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки", "callback_data": "key_panel"}, {"text": "📋 Сделки", "callback_data": "key_trades"}, {"text": "📊 Итоги", "callback_data": "key_stats"}]]}
+KEYS_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки", "callback_data": "key_panel"}, {"text": "📋 Сделки", "callback_data": "key_trades"}, {"text": "📊 Итоги", "callback_data": "key_stats"}],
+                                                   [{"text": "⏹ Остановить бота", "callback_data": "key_stop"}, {"text": "❌ Закрыть все", "callback_data": "key_close"}]]}
 KV_PATTERNS_CHAT = "patterns_chat_id"
 PATTERNS_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки", "callback_data": "pat_panel"}, {"text": "📋 Сделки", "callback_data": "pat_trades"}, {"text": "📊 Итоги", "callback_data": "pat_stats"}]]}
 
@@ -480,7 +481,10 @@ class VikaTelegramUI:
                     prices = (scanners[0].api or RS.BybitPublic(5)).prices() if open_ else {}
                 except Exception as exc:
                     logger.info("Paper trades, prices: %s", exc)
-                for text in PB.trades_text(open_, done, prices):
+                texts = PB.trades_text(open_, done, prices)
+                if len(scanners) == 1 and hasattr(scanners[0], "money"):
+                    texts[-1] += "\n\n" + scanners[0].money(prices)
+                for text in texts:
                     self.send_message(text, chat_id=cid)
             except Exception as exc:
                 logger.warning("Paper trades list: %s", exc)
@@ -613,7 +617,8 @@ class VikaTelegramUI:
 
     def _keys_kb(self, bot: Any = None) -> Dict[str, Any]:
         on = (bot or self.key_bot).is_on()
-        return {"inline_keyboard": [[{"text": f"🎯 Сигналы: {'ВКЛ' if on else 'ВЫКЛ'}", "callback_data": "key_toggle"}],
+        return {"inline_keyboard": [[{"text": "⏹ Остановить бота" if on else "▶️ Запустить бота", "callback_data": "key_toggle"}],
+                                    [{"text": "❌ Закрыть все сделки", "callback_data": "key_close"}],
                                     [{"text": "📋 Сделки", "callback_data": "key_trades"}, {"text": "📊 Итоги", "callback_data": "key_stats"}],
                                     [{"text": "🛠 Проверка", "callback_data": "key_check"}]]}
 
@@ -689,6 +694,27 @@ class VikaTelegramUI:
                 bot.set_on(not bot.is_on())
                 self._answer_callback(cq["id"], f"Сигналы: {'ВКЛ' if bot.is_on() else 'ВЫКЛ'}")
                 self.edit_message_text(cid, int(cq_msg.get("message_id") or 0), self.format_keys_panel(bot), reply_markup=self._keys_kb(bot))
+            elif cdata == "key_stop":
+                bot.set_on(False)
+                self._answer_callback(cq["id"], "Бот остановлен")
+                self.send_message("⏹ Бот остановлен: новых сделок не будет. Открытые сопровождаются до тейка или стопа.\n\n"
+                                  + self.format_keys_panel(bot), reply_markup=self._keys_kb(bot), chat_id=cid)
+            elif cdata == "key_close":
+                self._answer_callback(cq["id"])
+                n = len(bot.book.open())
+                self.send_message(f"Закрыть все открытые сделки ({n}) по текущей цене?", chat_id=cid, reply_markup={"inline_keyboard": [[
+                    {"text": "✅ Да, закрыть все", "callback_data": "key_close_yes"}, {"text": "Отмена", "callback_data": "key_close_no"}]]})
+            elif cdata in ("key_close_yes", "key_close_no"):
+                self._answer_callback(cq["id"])
+                if cdata == "key_close_yes":
+                    try:
+                        text = bot.close_all()
+                    except Exception as exc:
+                        logger.warning("Paper close all: %s", exc)
+                        text = "⚠️ Не получилось получить цены, ничего не закрыто. Нажмите ещё раз."
+                else:
+                    text = "Ничего не закрыто."
+                self.edit_message_text(cid, int(cq_msg.get("message_id") or 0), text, reply_markup={"inline_keyboard": []})
             elif cdata == "key_trades":
                 self._answer_callback(cq["id"], "📋 Собираю сделки")
                 VikaTelegramUI._send_trades(self, [bot], cid)
