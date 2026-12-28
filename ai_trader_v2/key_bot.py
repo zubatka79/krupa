@@ -10,12 +10,12 @@ are kept (owner, 2026-12-27): at least 8 cases on 5 different days or more, and 
 before the stop of 1.5%. 1142 keys on 128 coins. So the history says nothing about the
 future; this paper run is the check. A second bot (/klyuchi3, key_packs_all.npz) runs every key with 3 cases or more.
 
-Both bots take a side only with Bitcoin (owner, 2026-12-28): RSI(14) of Bitcoin on the closed 30m candle above 55 - longs
-only, below 45 - shorts only, in between - no new trades. Open paper trades are not touched.
+All four bots take a side only with Bitcoin (owner, 2026-12-28 evening): RSI(14) of Bitcoin on the closed 15m candle above
+60 - longs only, below 40 - shorts only, in between - no new trades; no shorts within 2 hours of RSI(9) under 20, no longs
+within 2 hours of it over 80. Open paper trades are not touched.
 
 Two more bots on 5m candles (owner, 2026-12-28): /klyuchi5 (key_packs_5m.npz, keys from 8 cases on 5 days) and /klyuchi53
-(key_packs_5m_all.npz, from 3 cases), take 1% and stop 1%, a corridor of Bitcoin's 30m RSI (/klyuchi53 since the evening of 2026-12-28: 15m RSI,
-longs above 60, shorts below 40, and no shorts within 2 hours of RSI(9) under 20, no longs within 2 hours of it over 80; one trade 10 $, leverage 20). Their key has 6 more
+(key_packs_5m_all.npz, from 3 cases), take 1% and stop 1% (/klyuchi53: one trade 10 $, leverage 20). Their key has 6 more
 bits: funding, share of long accounts, open interest over 4 hours. Picked on the whole history from 2022, looking at the
 outcomes. No access to the executor: nothing is ever opened on the exchange.
 """
@@ -74,11 +74,11 @@ class Variant:
     open_limit: float = 0.0     # no new trades while the open ones are down this much in total, % (0 = no limit)
     freeze_ms: int = 0          # a coin that hit its stop is not taken again for this long
     stake: float = 10.0         # $ of one paper trade, before leverage
-    rsi_tf: int = 30            # the Bitcoin candle of the corridor, minutes
-    rsi_long: float = 55.0      # longs only above it
-    rsi_short: float = 45.0     # shorts only below it
+    rsi_tf: int = 15            # the Bitcoin candle of the corridor, minutes
+    rsi_long: float = 60.0      # longs only above it
+    rsi_short: float = 40.0     # shorts only below it
     leverage: int = 10
-    guard: bool = False         # no shorts after a bottom and no longs after a top of Bitcoin (guard_blocks)
+    guard: bool = True         # no shorts after a bottom and no longs after a top of Bitcoin (guard_blocks)
 
 
 STRONG = Variant(PACKS_FILE, "key_bot_on", "key_bot_slot", "key_bot_open_strong_v2", "key_bot_done_strong_v2",
@@ -104,7 +104,6 @@ FIVE = Variant(PACKS_FILE.with_name("key_packs_5m.npz"), "key5_on", "key5_slot",
                "key5_report", "key5_error", "Пять минут, сильные ключи (от 8 случаев)", "⚡", 5, 4 * 60_000, OPEN_LIMIT_5M, FREEZE_5M)
 FIVE_ALL = Variant(PACKS_FILE.with_name("key_packs_5m_all.npz"), "key53_on", "key53_slot", "key53_open_v4", "key53_done_v4",  # started anew (owner, 2026-12-28 18:39); the old records stay in the journal
                    "key53_report", "key53_error", "Пять минут, все ключи (от 3 случаев)", "💥", 5, 4 * 60_000, OPEN_LIMIT_5M, FREEZE_5M,
-                   rsi_tf=15, rsi_long=60.0, rsi_short=40.0, guard=True,
                    leverage=20)  # owner, 2026-12-28 evening, this bot only
 
 

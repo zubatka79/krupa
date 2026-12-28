@@ -344,7 +344,7 @@ def test_full_trade_list_has_every_closed_trade_in_parts_that_fit():
     assert "и ещё 260" in KB.PB.trades_text([], done, {}, 5)[1]
 
 
-def test_corridor_is_on_the_30m_candle():
+def test_every_bot_takes_the_corridor_from_15m_bitcoin():
     asked = []
 
     class Seen(Api5):
@@ -352,41 +352,25 @@ def test_corridor_is_on_the_30m_candle():
             asked.append((symbol, minutes))
             return super().klines(symbol, minutes, end_ms, limit)
 
-    for variant in (KB.STRONG, KB.FIVE):
+    for variant in (KB.STRONG, KB.ALL, KB.FIVE, KB.FIVE_ALL):
         asked.clear()
         journal, api = Journal(), Seen()
         bot = KB.KeyBot(KB.KeyConfig(enabled=True, workers=1), journal, lambda text: None, api=api, packs={}, variant=variant)
         bot.run(SLOT)
-        k30 = api.klines("BTCUSDT", 30, SLOT, 3100)
-        assert ("BTCUSDT", 30) in asked
-        assert json.loads(journal.kv[variant.report])["rsi"] == float(KB._rsi(k30[:, 4])[-1])
+        k15 = api.klines("BTCUSDT", 15, SLOT, 3100)
+        assert ("BTCUSDT", 15) in asked and ("BTCUSDT", 30) not in asked
+        assert json.loads(journal.kv[variant.report])["rsi"] == float(KB._rsi(k15[:, 4])[-1])
 
 
-def test_five_weak_has_its_own_corridor_and_guard():
-    assert (KB.FIVE_ALL.rsi_tf, KB.FIVE_ALL.rsi_long, KB.FIVE_ALL.rsi_short, KB.FIVE_ALL.guard) == (15, 60.0, 40.0, True)
-    for v in (KB.STRONG, KB.ALL, KB.FIVE):
-        assert (v.rsi_tf, v.rsi_long, v.rsi_short, v.guard) == (30, 55.0, 45.0, False)
+def test_all_four_bots_have_the_same_corridor_and_guard():
+    for v in (KB.STRONG, KB.ALL, KB.FIVE, KB.FIVE_ALL):
+        assert (v.rsi_tf, v.rsi_long, v.rsi_short, v.guard) == (15, 60.0, 40.0, True)
     assert KB.btc_allows(58, 60, 40) == (False, False) and KB.btc_allows(39, 60, 40) == (False, True)
     fall = np.linspace(1000, 900, 100)
     assert KB.guard_blocks(fall) == (False, True) and KB.guard_blocks(fall[::-1]) == (True, False)
     assert KB.guard_blocks(np.r_[fall, 900 + np.tile([1.0, 0.0], 20)]) == (False, False)  # the bottom is long gone
     assert "шорты остановлены" in KB.btc_words(30, KB.FIVE_ALL, (False, True))
     assert "за 15 минут" in KB.btc_words(30, KB.FIVE_ALL)
-
-
-def test_five_weak_does_not_ask_for_30m_bitcoin():
-    asked = []
-
-    class Seen(Api5):
-        def klines(self, symbol, minutes, end_ms, limit=200):
-            asked.append((symbol, minutes))
-            return super().klines(symbol, minutes, end_ms, limit)
-
-    journal = Journal()
-    bot = KB.KeyBot(KB.KeyConfig(enabled=True, workers=1), journal, lambda text: None, api=Seen(), packs={}, variant=KB.FIVE_ALL)
-    bot.run(SLOT)
-    assert ("BTCUSDT", 15) in asked and ("BTCUSDT", 30) not in asked
-    assert len(json.loads(journal.kv[KB.FIVE_ALL.report])["stop"]) == 2
 
 
 def test_five_weak_trades_10_dollars_with_leverage_20():
