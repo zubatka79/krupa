@@ -23,6 +23,7 @@ KEEP_DAYS = 90     # a trade that touched nothing for this long (or a delisted c
 KEEP_DONE = 2000
 SINCE_MS = 1_798_376_992_000  # 27.12.2026 14:09 Warsaw (PR #129): older signals came under other rules, not counted or listed
 SHOW = 40          # rows of open and of closed trades in one list
+PART = 3500        # characters of one message of the full list; Telegram takes 4096, the deposit goes under the last
 PAPER_DELAY_MS = 90_000  # after a 15m close the scans go first
 TF_NAME = {5: "5 минут", 15: "15 минут", 60: "1 час", 240: "4 часа", 1440: "день", 10080: "неделя", 43200: "месяц"}
 
@@ -161,8 +162,10 @@ def _row(t: Dict[str, Any]) -> str:
     return f"{'лонг' if t['side'] > 0 else 'шорт'} <b>{t['s'].removesuffix('USDT')}</b> · {TF_NAME.get(t['tf'], t['tf'])}"
 
 
-def trades_text(open_: List[Dict[str, Any]], done: List[Dict[str, Any]], prices: Dict[str, float], every: int = 15) -> List[str]:
-    """Two messages: the open trades and the closed ones, the newest first."""
+def trades_text(open_: List[Dict[str, Any]], done: List[Dict[str, Any]], prices: Dict[str, float], every: int = 15,
+                full: bool = False) -> List[str]:
+    """The open trades and the closed ones, the newest first. With full=True every closed trade is listed,
+    in as many messages as Telegram needs; otherwise the newest SHOW."""
     rest = lambda rows: [f"и ещё {len(rows) - SHOW}"] if len(rows) > SHOW else []
     a = [f"⏳ <b>ЕЩЁ ОТКРЫТЫ: {len(open_)}</b>"]
     for t in sorted(open_, key=lambda t: -t["t"])[:SHOW]:
@@ -173,8 +176,16 @@ def trades_text(open_: List[Dict[str, Any]], done: List[Dict[str, Any]], prices:
     wins = sum(r["win"] for r in done if not r.get("manual"))
     b = [f"🏁 <b>ЗАКРЫЛИСЬ: {len(done)}</b>" + (f"\nПо тейку: {wins}, по стопу: {len(done) - hand - wins}" if done else "")
          + (f", вручную: {hand}" if hand else "")]
-    for r in sorted(done, key=lambda r: -r["end"])[:SHOW]:
+    for r in sorted(done, key=lambda r: -r["end"])[:None if full else SHOW]:
         b.append(f"{'✅' if r['win'] else '❌'} {_row(r)} · {_when(r['end'])} · " + (f"+{r['tp']:.1f}%" if r["win"] else f"−{r['sl']:.1f}%")
                  + (" · вручную" if r.get("manual") else ""))
     a += rest(open_) + ["", f"Сделки на бумаге, на бирже ничего не открыто. Проверка каждые {every} минут."]
-    return ["\n".join(a), "\n".join(b + rest(done))]
+    if not full:
+        return ["\n".join(a), "\n".join(b + rest(done))]
+    parts = [b[0]]
+    for line in b[1:]:
+        if len(parts[-1]) + len(line) + 1 > PART:
+            parts.append(line)
+        else:
+            parts[-1] += "\n" + line
+    return ["\n".join(a)] + parts

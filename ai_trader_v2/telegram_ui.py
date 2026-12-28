@@ -482,10 +482,13 @@ class VikaTelegramUI:
                 except Exception as exc:
                     logger.info("Paper trades, prices: %s", exc)
                 every = getattr(getattr(scanners[0], "variant", None), "tf", 15)  # the key bots on 5m look every 5 minutes
-                texts = PB.trades_text(open_, done, prices, every)
+                full = len(scanners) == 1 and hasattr(scanners[0], "variant")  # the key bots list every closed trade
+                texts = PB.trades_text(open_, done, prices, every, full)
                 if len(scanners) == 1 and hasattr(scanners[0], "money"):
                     texts[-1] += "\n\n" + scanners[0].money(prices)
-                for text in texts:
+                for i, text in enumerate(texts):
+                    if i and len(texts) > 10:
+                        time.sleep(3)  # Telegram takes about 20 messages a minute in a group
                     self.send_message(text, chat_id=cid)
             except Exception as exc:
                 logger.warning("Paper trades list: %s", exc)
