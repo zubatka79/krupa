@@ -319,3 +319,13 @@ def test_bull_divergence_lower_bottom_higher_rsi():
     k = _btc15(closes)
     assert KB.bull_divergence(k[:, 3], KB._rsi(k[:, 4]))
     assert not KB.bull_divergence(k[:-1, 3], KB._rsi(k[:-1, 4]))
+
+
+def test_full_trade_list_has_every_closed_trade_in_parts_that_fit():
+    done = [{"s": f"C{i}USDT", "side": -1, "tf": 5, "t": 0, "end": 1_798_400_000_000 + i * 60_000, "win": 1, "tp": 1.0, "sl": 1.0}
+            for i in range(300)]
+    texts = KB.PB.trades_text([], done, {}, 5, True)
+    body = "\n".join(texts[1:])
+    assert len(texts) > 2 and all(len(x) <= KB.PB.PART for x in texts[1:]) and "и ещё" not in body
+    assert body.count("✅") == 300
+    assert "и ещё 260" in KB.PB.trades_text([], done, {}, 5)[1]
