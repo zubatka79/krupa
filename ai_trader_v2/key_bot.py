@@ -480,6 +480,7 @@ class KeyBot:
         limit = self.variant.open_limit
         if limit:
             total = self.open_sum(api, slot)
+            self._tell_limit(total, total <= -limit)
             if total <= -limit:
                 self.journal.set_kv(self.variant.report, json.dumps({"slot": slot, "paused": False, "checked": 0, "signals": 0, "errors": 0,
                                                                      "sec": int(time.time() - started), "rsi": btc["rsi"], "held": total}))
@@ -539,6 +540,16 @@ class KeyBot:
         logger.info("Key bot: %d coins, %d signals", len(checked), len(found))
         return found
 
+    def _tell_limit(self, total: float, held: bool) -> None:
+        """One message when the open-loss limit switches on and one when it lets go (owner, 2026-12-28)."""
+        key = self.variant.on + "_held"
+        if held == (self.journal.get_kv(key, "") == "1"):
+            return
+        self.journal.set_kv(key, "1" if held else "0")
+        limit = self.variant.open_limit
+        head = "⏸ <b>Новые сделки временно не берутся</b>" if held else "▶️ <b>Новые сделки снова берутся</b>"
+        self.send_fn(f"{head}\nПо открытым сейчас: {total:+.2f}% (порог −{limit:g}%)")
+
     def open_sum(self, api: Any, slot: int) -> float:
         """Price moves of the open trades since their entries, added up, %. A coin that did not load is left out."""
         step, total = self.variant.tf * 60_000, 0.0
@@ -576,6 +587,8 @@ class KeyBot:
             now = sum(t["side"] * (prices[t["s"]] / t["entry"] - 1) * 100 for t in open_ if prices.get(t["s"]))
             limit = self.variant.open_limit
             out.append(f"По открытым сейчас: {now:+.2f}%" + (f" (новые не берутся с −{limit:g}%)" if limit else ""))
+            if limit and now <= -limit:
+                out.append("⏸ <b>Новые сделки сейчас не берутся</b>")
         return "\n".join(out)
 
     def paper(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:

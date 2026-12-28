@@ -161,7 +161,7 @@ def _row(t: Dict[str, Any]) -> str:
     return f"{'лонг' if t['side'] > 0 else 'шорт'} <b>{t['s'].removesuffix('USDT')}</b> · {TF_NAME.get(t['tf'], t['tf'])}"
 
 
-def trades_text(open_: List[Dict[str, Any]], done: List[Dict[str, Any]], prices: Dict[str, float]) -> List[str]:
+def trades_text(open_: List[Dict[str, Any]], done: List[Dict[str, Any]], prices: Dict[str, float], every: int = 15) -> List[str]:
     """Two messages: the open trades and the closed ones, the newest first."""
     rest = lambda rows: [f"и ещё {len(rows) - SHOW}"] if len(rows) > SHOW else []
     a = [f"⏳ <b>ЕЩЁ ОТКРЫТЫ: {len(open_)}</b>"]
@@ -176,5 +176,5 @@ def trades_text(open_: List[Dict[str, Any]], done: List[Dict[str, Any]], prices:
     for r in sorted(done, key=lambda r: -r["end"])[:SHOW]:
         b.append(f"{'✅' if r['win'] else '❌'} {_row(r)} · {_when(r['end'])} · " + (f"+{r['tp']:.1f}%" if r["win"] else f"−{r['sl']:.1f}%")
                  + (" · вручную" if r.get("manual") else ""))
-    a += rest(open_) + ["", "Сделки на бумаге, на бирже ничего не открыто. Проверка каждые 15 минут."]
+    a += rest(open_) + ["", f"Сделки на бумаге, на бирже ничего не открыто. Проверка каждые {every} минут."]
     return ["\n".join(a), "\n".join(b + rest(done))]

@@ -279,3 +279,16 @@ def test_open_result_is_shown_in_percent():
     bot = KB.KeyBot(KB.KeyConfig(enabled=True), Journal(), lambda t: None, packs={}, variant=KB.FIVE)
     bot.book.add([KB.PB.trade(f"{c}USDT", 1, 5, "k", KB.PB.SINCE_MS + M5, 100.0, 102.0, 98.0) for c in "AB"])
     assert "По открытым сейчас: -1.50% (новые не берутся с −3%)" in bot.money({"AUSDT": 99.5, "BUSDT": 99.0})
+
+
+def test_limit_message_once_on_and_once_off():
+    sent = []
+    bot = KB.KeyBot(KB.KeyConfig(enabled=True), Journal(), sent.append, packs={}, variant=KB.FIVE)
+    for total, held in ((-1.0, False), (-3.2, True), (-4.0, True), (-1.0, False), (-0.5, False)):
+        bot._tell_limit(total, held)
+    assert len(sent) == 2 and "не берутся" in sent[0] and "-3.20%" in sent[0] and "снова берутся" in sent[1]
+
+
+def test_5m_trade_list_says_it_looks_every_5_minutes():
+    assert "каждые 5 минут" in KB.PB.trades_text([], [], {}, KB.FIVE.tf)[0]
+    assert "каждые 15 минут" in KB.PB.trades_text([], [], {})[0]
