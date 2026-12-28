@@ -698,8 +698,37 @@ class KeyBot:
         keep = lambda rows: [t for t in rows if t["s"] not in REMOVED]
         return keep(self.book.open()), keep(self.book.done())
 
+    def state_line(self) -> str:
+        """Working or paused and why, in one line: the first thing the owner sees (owner, 2026-12-28)."""
+        if not self.is_on():
+            return "⚪ <b>БОТ ВЫКЛЮЧЕН</b>"
+        if self.held():
+            return "⏸ <b>ПАУЗА</b>: включена защита, нажмите красную кнопку, чтобы снять"
+        if self.news_pause and self.news_pause(datetime.now(timezone.utc)):
+            return "⏸ <b>ПАУЗА</b>: важные новости"
+        if self.journal.get_kv(self.variant.error, ""):
+            return "⚠️ <b>НЕ РАБОТАЕТ</b>: ошибка на последней проверке"
+        try:
+            r = json.loads(self.journal.get_kv(self.variant.report, "") or "{}")
+        except ValueError:
+            r = {}
+        if "rsi" not in r:
+            return "⏳ <b>ЖДЁТ</b> закрытия следующей свечи"
+        v, stop = self.variant, r.get("stop") or (False, False)
+        longs, shorts = btc_allows(r["rsi"], v.rsi_long, v.rsi_short)
+        now = f"RSI биткоина {r['rsi']:.0f}"
+        if not (longs or shorts):
+            return f"⏸ <b>ПАУЗА</b>: {now}, ждёт выше {v.rsi_long:g} (лонги) или ниже {v.rsi_short:g} (шорты)"
+        if longs and stop[0]:
+            return "⏸ <b>ПАУЗА</b>: биткоин был на потолке, лонги остановлены"
+        if shorts and stop[1]:
+            return "⏸ <b>ПАУЗА</b>: биткоин был на дне, шорты остановлены"
+        if len(self.paper()[0]) >= self.most_open():
+            return "⏸ <b>ПАУЗА</b>: все деньги в открытых сделках"
+        return f"▶️ <b>РАБОТАЕТ</b>: берёт только {'лонги' if longs else 'шорты'} ({now})"
+
     def status(self) -> str:
-        out = ["<b>БУМАЖНЫЙ БОТ НА КЛЮЧАХ</b>" + ("" if self.is_on() else ": выключен")]
+        out = [self.state_line(), "", "<b>БУМАЖНЫЙ БОТ НА КЛЮЧАХ</b>" + ("" if self.is_on() else ": выключен")]
         err = self.journal.get_kv(self.variant.error, "") or ""
         if err:
             out.append("⚠️ " + html.escape(err))

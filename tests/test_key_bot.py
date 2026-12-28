@@ -397,3 +397,18 @@ def test_five_weak_trades_10_dollars_with_leverage_20():
            "name": "k", "entry": 100.0}
     journal.set_kv(KB.FIVE_ALL.done, json.dumps([won]))
     assert abs(bot.deposit() - (400 + 200 * (1 - 0.186) / 100)) < 1e-9
+
+
+def test_state_line_says_working_or_paused():
+    journal = Journal()
+    bot = KB.KeyBot(KB.KeyConfig(enabled=True), journal, lambda t: None, packs={}, variant=KB.FIVE_ALL)
+    assert "ЖДЁТ" in bot.state_line()
+    say = lambda rsi, stop=(False, False): journal.set_kv(KB.FIVE_ALL.report, json.dumps({"rsi": rsi, "stop": stop}))
+    say(55)
+    assert "ПАУЗА" in bot.state_line() and "выше 60" in bot.state_line()
+    say(65)
+    assert "РАБОТАЕТ" in bot.state_line() and "лонги" in bot.state_line()
+    say(35, (False, True))
+    assert "ПАУЗА" in bot.state_line() and "на дне" in bot.state_line()
+    bot.set_on(False)
+    assert "ВЫКЛЮЧЕН" in bot.state_line()
