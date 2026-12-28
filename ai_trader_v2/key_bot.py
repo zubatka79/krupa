@@ -50,9 +50,9 @@ NAME = "ключи"
 PACKS_ALL_FILE = Path(__file__).with_name("key_packs_all.npz")
 
 
-# taken out by the owner on 28.12.2026: jumpy coins and NEAR
+# taken out by the owner on 28.12.2026: jumpy coins, NEAR and the thin H
 REMOVED = frozenset(c + "USDT" for c in ("EVAA BTW AKE INIT JCT BLESS FIGHT SKYAI1 IDOL POWER O EDEN RIVER UAI ICNT PIEVERSE MMT "
-                                        "ESPORTS Q STRK CAP CASHCAT JELLYJELLY AT NEAR").split())
+                                        "ESPORTS Q STRK CAP CASHCAT JELLYJELLY AT NEAR H").split())
 
 
 @dataclass(frozen=True)
