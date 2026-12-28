@@ -67,7 +67,7 @@ def test_signal_is_sent_once_and_followed_on_paper(monkeypatch):
     pack[0 if side > 0 else 1] = np.array([codes[0 if side > 0 else 1]], np.int64)
     real = KB.btc_allows
     rsi = [50.0]
-    monkeypatch.setattr(KB, "btc_allows", lambda _: real(rsi[0]))
+    monkeypatch.setattr(KB, "btc_allows", lambda *_: real(rsi[0]))
     sent = []
     bot = KB.KeyBot(KB.KeyConfig(enabled=True, workers=1), Journal(), sent.append, api=Api(), packs={"AUSDT": tuple(pack)})
     assert bot.run(SLOT) == [] and "новых сделок нет" in bot.status()  # inside the corridor
@@ -170,7 +170,7 @@ def test_5m_bot_sends_a_known_key_and_follows_it_on_5m_candles(monkeypatch):
     s = 0 if fired[0] else 1
     pack = [np.array([], np.int64), np.array([], np.int64)]
     pack[s] = np.array([codes[s] | KB.load_extras(api, "AUSDT", SLOT)], np.int64)
-    monkeypatch.setattr(KB, "btc_allows", lambda _: (s == 0, s == 1))
+    monkeypatch.setattr(KB, "btc_allows", lambda *_: (s == 0, s == 1))
     sent = []
     bot = KB.KeyBot(KB.KeyConfig(enabled=True, take_pct=1.0, stop_pct=1.0, workers=1), Journal(), sent.append, api=api,
                     packs={"AUSDT": tuple(pack)}, variant=KB.FIVE)
@@ -360,3 +360,30 @@ def test_corridor_is_on_the_30m_candle():
         k30 = api.klines("BTCUSDT", 30, SLOT, 3100)
         assert ("BTCUSDT", 30) in asked
         assert json.loads(journal.kv[variant.report])["rsi"] == float(KB._rsi(k30[:, 4])[-1])
+
+
+def test_five_weak_has_its_own_corridor_and_guard():
+    assert (KB.FIVE_ALL.rsi_tf, KB.FIVE_ALL.rsi_long, KB.FIVE_ALL.rsi_short, KB.FIVE_ALL.guard) == (15, 60.0, 40.0, True)
+    for v in (KB.STRONG, KB.ALL, KB.FIVE):
+        assert (v.rsi_tf, v.rsi_long, v.rsi_short, v.guard) == (30, 55.0, 45.0, False)
+    assert KB.btc_allows(58, 60, 40) == (False, False) and KB.btc_allows(39, 60, 40) == (False, True)
+    fall = np.linspace(1000, 900, 100)
+    assert KB.guard_blocks(fall) == (False, True) and KB.guard_blocks(fall[::-1]) == (True, False)
+    assert KB.guard_blocks(np.r_[fall, 900 + np.tile([1.0, 0.0], 20)]) == (False, False)  # the bottom is long gone
+    assert "шорты остановлены" in KB.btc_words(30, KB.FIVE_ALL, (False, True))
+    assert "за 15 минут" in KB.btc_words(30, KB.FIVE_ALL)
+
+
+def test_five_weak_does_not_ask_for_30m_bitcoin():
+    asked = []
+
+    class Seen(Api5):
+        def klines(self, symbol, minutes, end_ms, limit=200):
+            asked.append((symbol, minutes))
+            return super().klines(symbol, minutes, end_ms, limit)
+
+    journal = Journal()
+    bot = KB.KeyBot(KB.KeyConfig(enabled=True, workers=1), journal, lambda text: None, api=Seen(), packs={}, variant=KB.FIVE_ALL)
+    bot.run(SLOT)
+    assert ("BTCUSDT", 15) in asked and ("BTCUSDT", 30) not in asked
+    assert len(json.loads(journal.kv[KB.FIVE_ALL.report])["stop"]) == 2
