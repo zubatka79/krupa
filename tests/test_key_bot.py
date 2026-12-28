@@ -269,3 +269,7 @@ def test_deposit_close_all_and_stop_buttons():
     assert "вручную: 2" in KB.PB.trades_text(bot.book.open(), bot.book.done(), {})[1]
     press("key_stop")
     assert not bot.is_on()
+
+
+def test_stake_is_10_dollars_on_5m_and_15_on_15m():
+    assert [v.stake for v in (KB.FIVE, KB.FIVE_ALL, KB.STRONG, KB.ALL)] == [10, 10, 15, 15]
