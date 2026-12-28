@@ -79,7 +79,8 @@ KV_KEYS3_CHAT = "keys3_chat_id"
 KEY_GROUPS = ((KEYS_CMD, KV_KEYS_CHAT, "key_bot"), (KEYS3_CMD, KV_KEYS3_CHAT, "key_bot_all"),
               ("/klyuchi5", "keys5_chat_id", "key_bot_5"), ("/klyuchi53", "keys53_chat_id", "key_bot_5_all"))
 KEYS_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки", "callback_data": "key_panel"}, {"text": "📋 Сделки", "callback_data": "key_trades"}, {"text": "📊 Итоги", "callback_data": "key_stats"}],
-                                                   [{"text": "⏹ Остановить бота", "callback_data": "key_stop"}, {"text": "❌ Закрыть все", "callback_data": "key_close"}]]}
+                                                   [{"text": "⏹ Остановить бота", "callback_data": "key_stop"}, {"text": "❌ Закрыть все", "callback_data": "key_close"}],
+                                                   [{"text": "🛡 Снять защиту", "callback_data": "key_release"}]]}
 KV_PATTERNS_CHAT = "patterns_chat_id"
 PATTERNS_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки", "callback_data": "pat_panel"}, {"text": "📋 Сделки", "callback_data": "pat_trades"}, {"text": "📊 Итоги", "callback_data": "pat_stats"}]]}
 
@@ -623,6 +624,7 @@ class VikaTelegramUI:
         on = (bot or self.key_bot).is_on()
         return {"inline_keyboard": [[{"text": "⏹ Остановить бота" if on else "▶️ Запустить бота", "callback_data": "key_toggle"}],
                                     [{"text": "❌ Закрыть все сделки", "callback_data": "key_close"}],
+                                    [{"text": "🛡 Снять защиту", "callback_data": "key_release"}],
                                     [{"text": "📋 Сделки", "callback_data": "key_trades"}, {"text": "📊 Итоги", "callback_data": "key_stats"}],
                                     [{"text": "🛠 Проверка", "callback_data": "key_check"}]]}
 
@@ -703,6 +705,14 @@ class VikaTelegramUI:
                 self._answer_callback(cq["id"], "Бот остановлен")
                 self.send_message("⏹ Бот остановлен: новых сделок не будет. Открытые сопровождаются до тейка или стопа.\n\n"
                                   + self.format_keys_panel(bot), reply_markup=self._keys_kb(bot), chat_id=cid)
+            elif cdata == "key_release":
+                self._answer_callback(cq["id"])
+                try:
+                    text = bot.release()
+                except Exception as exc:
+                    logger.warning("Paper release: %s", exc)
+                    text = "⚠️ Не получилось получить цены, защита не снята. Нажмите ещё раз."
+                self.send_message(text, chat_id=cid)
             elif cdata == "key_close":
                 self._answer_callback(cq["id"])
                 n = len(bot.book.open())
