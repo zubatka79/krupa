@@ -216,7 +216,7 @@ def test_5m_bot_takes_nothing_new_while_the_open_trades_are_down_3_percent():
     small = bot(KB.FIVE_ALL, price / 0.99)  # -1% each
     small.run(SLOT)
     assert "новые не берутся" not in small.status()
-    assert KB.STRONG.open_limit == KB.ALL.open_limit == 5 and KB.FIVE.open_limit == KB.FIVE_ALL.open_limit == 3
+    assert KB.STRONG.open_limit == 5 and KB.ALL.open_limit == KB.FIVE.open_limit == KB.FIVE_ALL.open_limit == 3
 
 
 def test_5m_bot_leaves_a_coin_alone_for_2_hours_after_its_stop():
