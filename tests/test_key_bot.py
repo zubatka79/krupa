@@ -153,7 +153,7 @@ def test_extra_bits_of_the_5m_keys():
 
 
 def test_5m_packs_are_complete_and_sorted():
-    for variant, coins, keys in ((KB.FIVE, 87, 2074), (KB.FIVE_ALL, 99, 598406)):
+    for variant, coins, keys in ((KB.FIVE, 93, 2219), (KB.FIVE_ALL, 99, 598406)):
         packs = KB.load_packs(variant.packs_file)
         assert len(packs) == coins and sum(len(a) + len(b) for a, b in packs.values()) == keys
         assert all(np.all(np.diff(x) > 0) for pair in packs.values() for x in pair)
