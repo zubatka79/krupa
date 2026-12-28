@@ -322,6 +322,19 @@ def btc_allows(rsi: float) -> Tuple[bool, bool]:
     return rsi > RSI_LONG, rsi < RSI_SHORT
 
 
+def bull_divergence(low: np.ndarray, rsi: np.ndarray) -> bool:
+    """A bottom of Bitcoin just confirmed (two candles after it) that is lower than the one before, while the RSI is higher."""
+    def bottom(i: int) -> bool:
+        return low[i] == low[i - 5:i + 3].min()
+    i = len(low) - 3
+    if i < 70 or not bottom(i) or rsi[i] >= RSI_SHORT:
+        return False
+    for j in range(i - 5, i - 61, -1):  # the bottom before this one
+        if bottom(j):
+            return bool(low[i] < low[j] and rsi[i] > rsi[j])
+    return False
+
+
 def btc_words(rsi: float) -> str:
     longs, shorts = btc_allows(rsi)
     return f"RSI биткоина {rsi:.0f}: " + ("только лонги" if longs else "только шорты" if shorts else "новых сделок нет")
@@ -477,6 +490,7 @@ class KeyBot:
             if not len(k15) or k15[-1, 0] != end15 - M15_MS:
                 raise RuntimeError("нет закрытой свечи BTC 15 минут")
             btc["rsi"] = float(_rsi(k15[:, 4])[-1])
+        self._watch_btc(k15 if tf != 15 else base)
         limit = self.variant.open_limit
         if limit:
             total = self.open_sum(api, slot)
@@ -549,6 +563,33 @@ class KeyBot:
         limit = self.variant.open_limit
         head = "⏸ <b>Новые сделки временно не берутся</b>" if held else "▶️ <b>Новые сделки снова берутся</b>"
         self.send_fn(f"{head}\nПо открытым сейчас: {total:+.2f}% (порог −{limit:g}%)")
+
+    def _watch_btc(self, k15: np.ndarray) -> None:
+        """Messages about Bitcoin's 15m candle (owner, 2026-12-28): which side is taken now, and signs that a fall is
+        running out. Only words: nothing is stopped or closed by them."""
+        try:
+            key = self.variant.on + "_btc"
+            seen = json.loads(self.journal.get_kv(key, "") or "{}")
+            t = float(k15[-1, 0])
+            if seen.get("t", 0) >= t:
+                return
+            rsi = _rsi(k15[:, 4])
+            longs, shorts = btc_allows(float(rsi[-1]))
+            side = 1 if longs else -1 if shorts else 0
+            out = []
+            if side != seen.get("side"):
+                out.append({1: "🟢 <b>Включены лонги</b>, шорты отключены",
+                            -1: "🔴 <b>Включены шорты</b>, лонги отключены",
+                            0: "⏸ <b>Шорты и лонги отключены</b>, бот ждёт"}[side])
+            if rsi[-2] < 30 <= rsi[-1]:
+                out.append("⚠️ <b>Падение может выдыхаться</b>: RSI вернулся выше 30")
+            if bull_divergence(k15[:, 3], rsi):
+                out.append("⚠️ <b>Бычья дивергенция</b>: цена ниже прошлого дна, а RSI выше. Падение может выдыхаться")
+            self.journal.set_kv(key, json.dumps({"t": t, "side": side}))
+            if out:
+                self.send_fn("\n".join(out) + f"\nБиткоин 15 минут: {k15[-1, 4]:.0f}, RSI {rsi[-1]:.0f}")
+        except Exception as exc:
+            logger.warning("Key bot, BTC messages (no trading impact): %s", exc)
 
     def open_sum(self, api: Any, slot: int) -> float:
         """Price moves of the open trades since their entries, added up, %. A coin that did not load is left out."""

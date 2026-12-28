@@ -77,6 +77,7 @@ def test_signal_is_sent_once_and_followed_on_paper(monkeypatch):
     found = bot.run(SLOT)
     assert [x["s"] for x in found] == ["AUSDT"] and found[0]["side"] == side
     assert found[0]["entry"] == price and found[0]["tp"] == 1.5 and found[0]["sl"] == 1.5
+    sent = [x for x in sent if "Биткоин 15 минут" not in x]  # the BTC messages have their own test
     assert len(sent) == 1 and "сигналов 1" in sent[0]
     assert bot.run(SLOT) == []  # the coin already has an open trade
     assert "открытых 1" in bot.stats()
@@ -292,3 +293,29 @@ def test_limit_message_once_on_and_once_off():
 def test_5m_trade_list_says_it_looks_every_5_minutes():
     assert "каждые 5 минут" in KB.PB.trades_text([], [], {}, KB.FIVE.tf)[0]
     assert "каждые 15 минут" in KB.PB.trades_text([], [], {})[0]
+
+
+def _btc15(closes):
+    c = np.array(closes, float)
+    return np.column_stack([np.arange(len(c)) * M15, c, c + 1, c - 1, c, np.ones(len(c))])
+
+
+def test_btc_messages_on_side_change_and_once_per_candle():
+    sent = []
+    bot = KB.KeyBot(KB.KeyConfig(enabled=True), Journal(), sent.append, packs={})
+    down = list(np.linspace(1000, 800, 100))
+    bot._watch_btc(_btc15(down))
+    bot._watch_btc(_btc15(down))
+    assert len(sent) == 1 and "Включены шорты" in sent[0]
+    bot._watch_btc(_btc15(down + [820]))
+    assert len(sent) == 2 and "выше 30" in sent[1]
+    bot._watch_btc(_btc15(down + [820, 1100]))
+    assert "Включены лонги" in sent[2]
+
+
+def test_bull_divergence_lower_bottom_higher_rsi():
+    closes = list(np.linspace(1000, 990, 80)) + list(np.linspace(988, 880, 12)) + list(np.linspace(886, 920, 12)) \
+        + list(np.linspace(915, 875, 16)) + [885, 895]
+    k = _btc15(closes)
+    assert KB.bull_divergence(k[:, 3], KB._rsi(k[:, 4]))
+    assert not KB.bull_divergence(k[:-1, 3], KB._rsi(k[:-1, 4]))
