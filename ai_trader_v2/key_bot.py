@@ -50,6 +50,11 @@ NAME = "ключи"
 PACKS_ALL_FILE = Path(__file__).with_name("key_packs_all.npz")
 
 
+# taken out by the owner on 28.12.2026: jumpy coins and NEAR
+REMOVED = frozenset(c + "USDT" for c in ("EVAA BTW AKE INIT JCT BLESS FIGHT SKYAI1 IDOL POWER O EDEN RIVER UAI ICNT PIEVERSE MMT "
+                                        "ESPORTS Q STRK CAP CASHCAT JELLYJELLY AT NEAR").split())
+
+
 @dataclass(frozen=True)
 class Variant:
     """One paper bot: its keys, its names in the journal and its words. Each has its own Telegram group."""
@@ -511,7 +516,9 @@ class KeyBot:
 
     # ---- texts for the buttons
     def paper(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-        return self.book.open(), self.book.done()
+        """Removed coins are left out of the lists and totals; their open trades are still followed."""
+        keep = lambda rows: [t for t in rows if t["s"] not in REMOVED]
+        return keep(self.book.open()), keep(self.book.done())
 
     def status(self) -> str:
         out = ["<b>БУМАЖНЫЙ БОТ НА КЛЮЧАХ</b>" + ("" if self.is_on() else ": выключен")]
