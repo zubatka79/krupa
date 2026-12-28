@@ -71,23 +71,24 @@ class Variant:
     stale_ms: int = 8 * 60_000  # the bot was down: an older candle is not a fresh signal
     open_limit: float = 0.0     # no new trades while the open ones are down this much in total, % (0 = no limit)
     freeze_ms: int = 0          # a coin that hit its stop is not taken again for this long
+    stake: float = 10.0         # $ of one paper trade, before leverage
 
 
 STRONG = Variant(PACKS_FILE, "key_bot_on", "key_bot_slot", "key_bot_open_strong_v2", "key_bot_done_strong_v2",
                  "key_bot_report", "key_bot_error", "Только сильные ключи (от 8 случаев)", "🔑",
-                 open_limit=5.0, freeze_ms=2 * 3_600_000)
+                 open_limit=5.0, freeze_ms=2 * 3_600_000, stake=15.0)
 # every key with 3 cases or more (owner, 2026-12-27: "I want to watch that one too"). It takes over the paper trades of the
 # first hours of /klyuchi, which were opened on these keys.
 # Both paper books were started anew on 2026-12-28 (owner: "clear all the statistics"): the _v2 names; the old records stay in the journal.
 ALL = Variant(PACKS_ALL_FILE, "key3_on", "key3_slot", "key_bot_open_v2", "key_bot_done_v2",
               "key3_report", "key3_error", "Все ключи (от 3 случаев)", "🗝",
-              open_limit=5.0, freeze_ms=2 * 3_600_000)
+              open_limit=5.0, freeze_ms=2 * 3_600_000, stake=15.0)
 RSI_LONG, RSI_SHORT = 55.0, 45.0  # the corridor of Bitcoin's 15m RSI
 # owner, 2026-12-28: the "now" percents of all open trades added up; at -3 and lower a 5m bot takes nothing new (15m: -5)
 OPEN_LIMIT_5M = 3.0
-# the paper deposit (owner, 2026-12-28): 400 $, one trade is 10 $ with leverage 10, profit stays in the deposit
-DEPOSIT, STAKE, LEVERAGE = 400.0, 10.0, 10
-MAX_OPEN = int(DEPOSIT / STAKE)
+# the paper deposit (owner, 2026-12-28): 400 $, leverage 10, profit stays in the deposit;
+# one trade is 10 $ on 5m and 15 $ on 15m (Variant.stake)
+DEPOSIT, LEVERAGE = 400.0, 10
 # his Bybit costs, % of the position: market entry 0.1 and execution 0.05 worse, then a limit take 0.036 or a market exit 0.1
 COST_TAKE, COST_OTHER = 0.186, 0.25
 FREEZE_5M = 2 * 3_600_000  # owner, 2026-12-28: after a stop the coin waits 2 hours
@@ -528,7 +529,7 @@ class KeyBot:
         todo = [(s, p) for s, p in self.packs().items() if s not in busy]
         with ThreadPoolExecutor(max_workers=max(self.cfg.workers, 1), thread_name_prefix="key-load") as pool:
             found = [x for x in pool.map(one, todo) if x]
-        found = found[:max(MAX_OPEN - len(self.paper()[0]), 0)]  # 10 $ each: the deposit holds forty
+        found = found[:max(int(DEPOSIT / self.variant.stake) - len(self.paper()[0]), 0)]  # what the deposit holds
         self.book.add(found)
         for text in messages(found, slot, self.variant.mark, tf):
             self.send_fn(text)
@@ -565,12 +566,12 @@ class KeyBot:
         """The paper deposit under the lists and totals."""
         open_, done = self.paper()
         done = sorted(PB.current(done), key=lambda r: r["end"])
-        size = STAKE * LEVERAGE  # the position of one trade, $
+        size = self.variant.stake * LEVERAGE  # the position of one trade, $
         dep = DEPOSIT + sum(size * (r["tp"] - (COST_OTHER if r.get("manual") else COST_TAKE) if r["win"] else -r["sl"] - COST_OTHER) / 100
                             for r in done)
         out = [f"💰 <b>Депозит: ${dep:.2f}</b> (старт ${DEPOSIT:.0f}, {dep - DEPOSIT:+.2f}$)",
-               f"Сделка: ${STAKE:.0f}, плечо {LEVERAGE}",
-               f"Открыто: {len(open_)}, максимум {MAX_OPEN}"]
+               f"Сделка: ${self.variant.stake:.0f}, плечо {LEVERAGE}",
+               f"Открыто: {len(open_)}, максимум {int(DEPOSIT / self.variant.stake)}"]
         if open_ and prices:
             now = sum(size * t["side"] * (prices[t["s"]] / t["entry"] - 1)
                       for t in open_ if prices.get(t["s"]))
