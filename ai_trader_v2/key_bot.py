@@ -14,7 +14,8 @@ Both bots take a side only with Bitcoin (owner, 2026-12-28): RSI(14) of Bitcoin 
 only, below 45 - shorts only, in between - no new trades. Open paper trades are not touched.
 
 Two more bots on 5m candles (owner, 2026-12-28): /klyuchi5 (key_packs_5m.npz, keys from 8 cases on 5 days) and /klyuchi53
-(key_packs_5m_all.npz, from 3 cases), take 1% and stop 1%, the same corridor of Bitcoin's 30m RSI. Their key has 6 more
+(key_packs_5m_all.npz, from 3 cases), take 1% and stop 1%, a corridor of Bitcoin's 30m RSI (/klyuchi53 since the evening of 2026-12-28: 15m RSI,
+longs above 60, shorts below 40, and no shorts within 2 hours of RSI(9) under 20, no longs within 2 hours of it over 80). Their key has 6 more
 bits: funding, share of long accounts, open interest over 4 hours. Picked on the whole history from 2022, looking at the
 outcomes. No access to the executor: nothing is ever opened on the exchange.
 """
@@ -73,6 +74,10 @@ class Variant:
     open_limit: float = 0.0     # no new trades while the open ones are down this much in total, % (0 = no limit)
     freeze_ms: int = 0          # a coin that hit its stop is not taken again for this long
     stake: float = 10.0         # $ of one paper trade, before leverage
+    rsi_tf: int = 30            # the Bitcoin candle of the corridor, minutes
+    rsi_long: float = 55.0      # longs only above it
+    rsi_short: float = 45.0     # shorts only below it
+    guard: bool = False         # no shorts after a bottom and no longs after a top of Bitcoin (guard_blocks)
 
 
 STRONG = Variant(PACKS_FILE, "key_bot_on", "key_bot_slot", "key_bot_open_strong_v2", "key_bot_done_strong_v2",
@@ -84,7 +89,8 @@ STRONG = Variant(PACKS_FILE, "key_bot_on", "key_bot_slot", "key_bot_open_strong_
 ALL = Variant(PACKS_ALL_FILE, "key3_on", "key3_slot", "key_bot_open_v2", "key_bot_done_v2",
               "key3_report", "key3_error", "Все ключи (от 3 случаев)", "🗝",
               open_limit=1.5, freeze_ms=2 * 3_600_000, stake=15.0)
-RSI_LONG, RSI_SHORT = 55.0, 45.0  # the corridor of Bitcoin's 30m RSI (15m until the owner moved it, 2026-12-28)
+RSI_LONG, RSI_SHORT = 55.0, 45.0  # the usual corridor of Bitcoin's RSI; a Variant may have its own
+GUARD_PERIOD, GUARD_BARS, GUARD_LOW, GUARD_HIGH = 9, 8, 20.0, 80.0  # RSI(9) of the closed 15m candles, the last 2 hours
 # owner, 2026-12-28: the "now" percents of all open trades added up; at -1.5 and lower every paper bot takes nothing new
 OPEN_LIMIT_5M = 1.5
 # the paper deposit (owner, 2026-12-28): 400 $, leverage 10, profit stays in the deposit;
@@ -96,7 +102,8 @@ FREEZE_5M = 2 * 3_600_000  # owner, 2026-12-28: after a stop the coin waits 2 ho
 FIVE = Variant(PACKS_FILE.with_name("key_packs_5m.npz"), "key5_on", "key5_slot", "key5_open", "key5_done",
                "key5_report", "key5_error", "Пять минут, сильные ключи (от 8 случаев)", "⚡", 5, 4 * 60_000, OPEN_LIMIT_5M, FREEZE_5M)
 FIVE_ALL = Variant(PACKS_FILE.with_name("key_packs_5m_all.npz"), "key53_on", "key53_slot", "key53_open", "key53_done",
-                   "key53_report", "key53_error", "Пять минут, все ключи (от 3 случаев)", "💥", 5, 4 * 60_000, OPEN_LIMIT_5M, FREEZE_5M)
+                   "key53_report", "key53_error", "Пять минут, все ключи (от 3 случаев)", "💥", 5, 4 * 60_000, OPEN_LIMIT_5M, FREEZE_5M,
+                   rsi_tf=15, rsi_long=60.0, rsi_short=40.0, guard=True)  # owner, 2026-12-28 evening, this bot only
 
 
 @dataclass(frozen=True)
@@ -318,9 +325,15 @@ def situation(k: np.ndarray, h1: np.ndarray, h4: np.ndarray, d1: np.ndarray, btc
     return codes, (any(fired[0]), any(fired[1]))
 
 
-def btc_allows(rsi: float) -> Tuple[bool, bool]:
+def btc_allows(rsi: float, long: float = RSI_LONG, short: float = RSI_SHORT) -> Tuple[bool, bool]:
     """(longs allowed, shorts allowed) by Bitcoin's RSI."""
-    return rsi > RSI_LONG, rsi < RSI_SHORT
+    return rsi > long, rsi < short
+
+
+def guard_blocks(close15: np.ndarray) -> Tuple[bool, bool]:
+    """(no longs, no shorts): Bitcoin's short RSI has been at a top / at a bottom within the last closed 15m candles."""
+    r = _rsi(close15, GUARD_PERIOD)[-GUARD_BARS:]
+    return bool(r.max() > GUARD_HIGH), bool(r.min() < GUARD_LOW)
 
 
 def bull_divergence(low: np.ndarray, rsi: np.ndarray) -> bool:
@@ -336,9 +349,14 @@ def bull_divergence(low: np.ndarray, rsi: np.ndarray) -> bool:
     return False
 
 
-def btc_words(rsi: float) -> str:
-    longs, shorts = btc_allows(rsi)
-    return f"RSI биткоина за 30 минут {rsi:.0f}: " + ("только лонги" if longs else "только шорты" if shorts else "новых сделок нет")
+def btc_words(rsi: float, variant: Variant = STRONG, blocked: Any = (False, False)) -> str:
+    longs, shorts = btc_allows(rsi, variant.rsi_long, variant.rsi_short)
+    head = f"RSI биткоина за {variant.rsi_tf} минут {rsi:.0f}: "
+    if longs and blocked[0]:
+        return head + "лонги остановлены, биткоин был на потолке (RSI 9 выше 80)"
+    if shorts and blocked[1]:
+        return head + "шорты остановлены, биткоин был на дне (RSI 9 ниже 20)"
+    return head + ("только лонги" if longs else "только шорты" if shorts else "новых сделок нет")
 
 
 def extra_bits(funding: float, long_share: float, oi_change: float) -> int:
@@ -490,26 +508,35 @@ class KeyBot:
             k15 = k15[k15[:, 0] + M15_MS <= end15]
             if not len(k15) or k15[-1, 0] != end15 - M15_MS:
                 raise RuntimeError("нет закрытой свечи BTC 15 минут")
-        end30 = slot // M30_MS * M30_MS
-        k30 = self.candles.get(api, BTC, 30, end30, WINDOW)
-        k30 = k30[k30[:, 0] + M30_MS <= end30]
-        if not len(k30) or k30[-1, 0] != end30 - M30_MS:
-            raise RuntimeError("нет закрытой свечи BTC 30 минут")
-        btc["rsi"] = float(_rsi(k30[:, 4])[-1])  # the corridor is always on the 30m candle
-        self._watch_btc(k15 if tf != 15 else base, btc["rsi"])
+        if tf == 15:
+            k15 = base
+        v = self.variant
+        if v.rsi_tf == 15:
+            corridor = k15
+        else:
+            step_c = v.rsi_tf * 60_000
+            end = slot // step_c * step_c
+            corridor = self.candles.get(api, BTC, v.rsi_tf, end, WINDOW)
+            corridor = corridor[corridor[:, 0] + step_c <= end]
+            if not len(corridor) or corridor[-1, 0] != end - step_c:
+                raise RuntimeError(f"нет закрытой свечи BTC {v.rsi_tf} минут")
+        btc["rsi"] = float(_rsi(corridor[:, 4])[-1])
+        stop = guard_blocks(k15[:, 4]) if v.guard else (False, False)
+        may_long, may_short = btc_allows(btc["rsi"], v.rsi_long, v.rsi_short)
+        allow = (may_long and not stop[0], may_short and not stop[1])
+        self._watch_btc(k15, btc["rsi"], allow, stop)
         limit = self.variant.open_limit
         if limit:
             total = self.open_sum(api, slot)
             if self._hold(total):  # stays until the owner lifts it himself
                 self.journal.set_kv(self.variant.report, json.dumps({"slot": slot, "paused": False, "checked": 0, "signals": 0, "errors": 0,
-                                                                     "sec": int(time.time() - started), "rsi": btc["rsi"], "held": total}))
+                                                                     "sec": int(time.time() - started), "rsi": btc["rsi"], "stop": stop, "held": total}))
                 self.journal.set_kv(self.variant.error, "")
                 return []
         busy = {t["s"] for t in self.book.open()}
         if self.variant.freeze_ms:
             busy |= {t["s"] for t in self.book.done()
                      if not t["win"] and not t.get("manual") and slot - t["end"] < self.variant.freeze_ms}
-        allow = btc_allows(btc["rsi"])
         errors: List[str] = []
         checked: List[str] = []
 
@@ -554,13 +581,14 @@ class KeyBot:
         for text in messages(found, slot, self.variant.mark, tf):
             self.send_fn(text)
         self.journal.set_kv(self.variant.report, json.dumps({"slot": slot, "paused": False, "checked": len(checked), "signals": len(found),
-                                                   "errors": len(errors), "sec": int(time.time() - started), "rsi": btc["rsi"]}))
+                                                   "errors": len(errors), "sec": int(time.time() - started), "rsi": btc["rsi"], "stop": stop}))
         self.journal.set_kv(self.variant.error, "")
         logger.info("Key bot: %d coins, %d signals", len(checked), len(found))
         return found
 
-    def _watch_btc(self, k15: np.ndarray, rsi30: Optional[float] = None) -> None:
-        """Messages about Bitcoin (owner, 2026-12-28): which side is taken now (30m RSI), and signs on the 15m candle that
+    def _watch_btc(self, k15: np.ndarray, corridor: Optional[float] = None, allow: Optional[Tuple[bool, bool]] = None,
+                   stop: Tuple[bool, bool] = (False, False)) -> None:
+        """Messages about Bitcoin (owner, 2026-12-28): which side is taken now (the RSI of the corridor), and signs on the 15m candle that
         a fall is running out. Only words: nothing is stopped or closed by them."""
         try:
             key = self.variant.on + "_btc"
@@ -569,21 +597,23 @@ class KeyBot:
             if seen.get("t", 0) >= t:
                 return
             rsi = _rsi(k15[:, 4])
-            longs, shorts = btc_allows(float(rsi[-1]) if rsi30 is None else rsi30)
+            longs, shorts = allow if allow is not None else btc_allows(float(rsi[-1]))
             side = 1 if longs else -1 if shorts else 0
             out = []
             if side != seen.get("side"):
                 out.append({1: "🟢 <b>Включены лонги</b>, шорты отключены",
                             -1: "🔴 <b>Включены шорты</b>, лонги отключены",
                             0: "⏸ <b>Шорты и лонги отключены</b>, бот ждёт"}[side])
+            if side != seen.get("side") and side == 0 and (stop[0] or stop[1]):
+                out[-1] += ". Биткоин был " + ("на дне (RSI 9 ниже 20)" if stop[1] else "на потолке (RSI 9 выше 80)")
             if rsi[-2] < 30 <= rsi[-1]:
                 out.append("⚠️ <b>Падение может выдыхаться</b>: RSI вернулся выше 30")
             if bull_divergence(k15[:, 3], rsi):
                 out.append("⚠️ <b>Бычья дивергенция</b>: цена ниже прошлого дна, а RSI выше. Падение может выдыхаться")
             self.journal.set_kv(key, json.dumps({"t": t, "side": side}))
             if out:
-                by30 = "" if rsi30 is None else f". RSI 30 минут {rsi30:.0f}, по нему лонги и шорты"
-                self.send_fn("\n".join(out) + f"\nБиткоин 15 минут: {k15[-1, 4]:.0f}, RSI {rsi[-1]:.0f}{by30}")
+                by = "" if corridor is None or self.variant.rsi_tf == 15 else f". RSI {self.variant.rsi_tf} минут {corridor:.0f}, по нему лонги и шорты"
+                self.send_fn("\n".join(out) + f"\nБиткоин 15 минут: {k15[-1, 4]:.0f}, RSI {rsi[-1]:.0f}{by}")
         except Exception as exc:
             logger.warning("Key bot, BTC messages (no trading impact): %s", exc)
 
@@ -675,7 +705,7 @@ class KeyBot:
                        if "held" in r else
                        f"свеча {t}: монет {r['checked']}, сигналов {r['signals']}, не загрузились {r['errors']}, за {r['sec']} с")
             if "rsi" in r:
-                out.append(btc_words(r["rsi"]))
+                out.append(btc_words(r["rsi"], self.variant, r.get("stop", (False, False))))
         elif not err:
             out.append("ещё не проверял")
         return "\n".join(out)
