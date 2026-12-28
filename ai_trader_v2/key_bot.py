@@ -569,7 +569,7 @@ class KeyBot:
         size = self.variant.stake * LEVERAGE  # the position of one trade, $
         dep = DEPOSIT + sum(size * (r["tp"] - (COST_OTHER if r.get("manual") else COST_TAKE) if r["win"] else -r["sl"] - COST_OTHER) / 100
                             for r in done)
-        out = [f"💰 <b>Депозит: ${dep:.2f}</b> (старт ${DEPOSIT:.0f}, {dep - DEPOSIT:+.2f}$)",
+        out = [f"💰 <b>Депозит: ${dep:.2f}</b> (старт ${DEPOSIT:.0f}, {(dep / DEPOSIT - 1) * 100:+.2f}%)",
                f"Сделка: ${self.variant.stake:.0f}, плечо {LEVERAGE}",
                f"Открыто: {len(open_)}, максимум {int(DEPOSIT / self.variant.stake)}"]
         if open_ and prices:  # in percent, as the owner reads it: the same sum that the limit looks at
@@ -614,9 +614,10 @@ class KeyBot:
             if rows:
                 wins = sum(r["win"] for r in rows)
                 out.append(f"{label}: сделок {len(rows)}, по тейку {wins}, по стопу {len(rows) - wins}, "
-                           f"тейков из 100: {wins * 100 / len(rows):.0f}, в среднем {PB.net(rows):+.2f}%")
+                           f"тейков из 100: {wins * 100 / len(rows):.0f}, в среднем "
+                           f"{sum(r['tp'] - COST_TAKE if r['win'] else -r['sl'] - COST_OTHER for r in rows) / len(rows):+.2f}%")
         out += [f"Открыто: {len(still)}", "", "Средний итог уже с комиссиями. Для нуля нужно "
-                f"{(self.cfg.stop_pct + PB.COST_PCT) / (self.cfg.take_pct + self.cfg.stop_pct) * 100:.0f} тейков из 100."]
+                f"{(self.cfg.stop_pct + COST_OTHER) / (self.cfg.take_pct - COST_TAKE + self.cfg.stop_pct + COST_OTHER) * 100:.0f} тейков из 100."]
         if len(done) >= PB.KEEP_DONE:
             out.append(f"Показаны последние {PB.KEEP_DONE} сделок.")
         if len(done) > len(auto):
