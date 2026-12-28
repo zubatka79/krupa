@@ -1,4 +1,5 @@
 """Paper bot on per-coin keys (information only)."""
+import json
 import threading
 
 import numpy as np
@@ -194,3 +195,77 @@ def test_removed_coins_are_not_in_lists_or_packs():
     assert bot.paper() == ([{"s": "ETHUSDT"}], [{"s": "XRPUSDT"}])
     for variant in (KB.FIVE, KB.FIVE_ALL):
         assert not KB.REMOVED & set(KB.load_packs(variant.packs_file))
+
+
+def test_5m_bot_takes_nothing_new_while_the_open_trades_are_down_3_percent():
+    api = Api5()
+    price = float(api.klines("AUSDT", 5, SLOT, 3)[-1, 4])
+
+    def bot(variant, entry):
+        journal = Journal()
+        b = KB.KeyBot(KB.KeyConfig(enabled=True, workers=1), journal, lambda text: None, api=api, packs={}, variant=variant)
+        trades = [KB.PB.trade(f"{c}USDT", 1, 5, "k", SLOT - M5, entry, entry * 2, entry / 2) for c in ("A", "B")]
+        b.book.add(trades)
+        b.book.advance = lambda *a: None
+        return b
+
+    down = bot(KB.FIVE, price / 0.984)     # two longs, -1.6% each
+    assert down.open_sum(api, SLOT) == -3.2
+    assert down.run(SLOT) == [] and "новые не берутся" in down.status()
+    small = bot(KB.FIVE_ALL, price / 0.99)  # -1% each
+    small.run(SLOT)
+    assert "новые не берутся" not in small.status()
+    assert KB.STRONG.open_limit == KB.ALL.open_limit == 5 and KB.FIVE.open_limit == KB.FIVE_ALL.open_limit == 3
+
+
+def test_5m_bot_leaves_a_coin_alone_for_2_hours_after_its_stop():
+    asked = []
+
+    class Seen(Api5):
+        def klines(self, symbol, minutes, end_ms, limit=200):
+            asked.append(symbol)
+            return super().klines(symbol, minutes, end_ms, limit)
+
+    pack = (np.array([], np.int64), np.array([], np.int64))
+    journal = Journal()
+    bot = KB.KeyBot(KB.KeyConfig(enabled=True, workers=1), journal, lambda text: None, api=Seen(),
+                    packs={"AUSDT": pack, "BUSDT": pack, "CUSDT": pack}, variant=KB.FIVE)
+    journal.set_kv(KB.FIVE.done, json.dumps([{"side": 1, "tf": 5, "t": 0, "name": "k", **r} for r in [{"s": "AUSDT", "win": 0, "end": SLOT - 3_600_000}, {"s": "BUSDT", "win": 0, "end": SLOT - 2 * 3_600_000},
+                                             {"s": "CUSDT", "win": 1, "end": SLOT - M5}]]))
+    bot.run(SLOT)
+    assert "AUSDT" not in asked and "BUSDT" in asked and "CUSDT" in asked
+    assert {v.freeze_ms for v in (KB.STRONG, KB.ALL, KB.FIVE, KB.FIVE_ALL)} == {2 * 3_600_000}
+
+
+def test_deposit_close_all_and_stop_buttons():
+    class Prices(Api5):
+        def prices(self):
+            return {"AUSDT": 101.0, "BUSDT": 99.0}
+
+    journal = Journal()
+    bot = KB.KeyBot(KB.KeyConfig(enabled=True), journal, lambda t: None, api=Prices(), packs={}, variant=KB.FIVE)
+    start = KB.PB.SINCE_MS + M5
+    row = {"side": 1, "tf": 5, "name": "k", "entry": 100.0}
+    journal.set_kv(KB.FIVE.done, json.dumps([{**row, "s": "AUSDT", "t": start, "end": start + M5, "win": 1, "tp": 1.0, "sl": 1.0}]))
+    assert "Депозит: $403.26" in bot.money()      # 400 $ position, +1% less 0.186%
+    bot.book.add([KB.PB.trade(f"{c}USDT", 1, 5, "k", start + 2 * M5, 100.0, 102.0, 98.0) for c in "ABC"])
+    ui = TG.VikaTelegramUI.__new__(TG.VikaTelegramUI)
+    ui.journal, ui.chat_id, ui.allowed_users, ui.enabled, ui.key_bot_5 = journal, "1", {"1"}, False, bot
+    journal.set_kv("keys5_chat_id", "-9")
+    sent = []
+    ui.send_message = lambda text, **kw: sent.append(text) or True
+    ui.edit_message_text = lambda cid, mid, text, **kw: sent.append(text) or True
+    ui._answer_callback = lambda *a: None
+    press = lambda data, uid=1: ui._handle_keys_chat({"callback_query": {"id": "1", "data": data, "from": {"id": uid},
+                                                                          "message": {"chat": {"id": -9}, "message_id": 5}}})
+    press("key_close_yes", uid=2)
+    assert len(bot.book.open()) == 3                 # not the owner
+    press("key_close")
+    assert len(bot.book.open()) == 3 and "(3)" in sent[-1]
+    press("key_close_yes")
+    assert [t["s"] for t in bot.book.open()] == ["CUSDT"] and "Закрыто вручную: 2" in sent[-1]
+    closed = bot.book.done()[1:]
+    assert [(r["win"], r["manual"]) for r in closed] == [(1, True), (0, True)]
+    assert "вручную: 2" in KB.PB.trades_text(bot.book.open(), bot.book.done(), {})[1]
+    press("key_stop")
+    assert not bot.is_on()

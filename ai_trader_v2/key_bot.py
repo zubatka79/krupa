@@ -20,6 +20,7 @@ outcomes. No access to the executor: nothing is ever opened on the exchange.
 """
 from __future__ import annotations
 
+import bisect
 import html
 import json
 import logging
@@ -69,20 +70,31 @@ class Variant:
     mark: str
     tf: int = 15
     stale_ms: int = 8 * 60_000  # the bot was down: an older candle is not a fresh signal
+    open_limit: float = 0.0     # no new trades while the open ones are down this much in total, % (0 = no limit)
+    freeze_ms: int = 0          # a coin that hit its stop is not taken again for this long
 
 
 STRONG = Variant(PACKS_FILE, "key_bot_on", "key_bot_slot", "key_bot_open_strong_v2", "key_bot_done_strong_v2",
-                 "key_bot_report", "key_bot_error", "Только сильные ключи (от 8 случаев)", "🔑")
+                 "key_bot_report", "key_bot_error", "Только сильные ключи (от 8 случаев)", "🔑",
+                 open_limit=5.0, freeze_ms=2 * 3_600_000)
 # every key with 3 cases or more (owner, 2026-12-27: "I want to watch that one too"). It takes over the paper trades of the
 # first hours of /klyuchi, which were opened on these keys.
 # Both paper books were started anew on 2026-12-28 (owner: "clear all the statistics"): the _v2 names; the old records stay in the journal.
 ALL = Variant(PACKS_ALL_FILE, "key3_on", "key3_slot", "key_bot_open_v2", "key_bot_done_v2",
-              "key3_report", "key3_error", "Все ключи (от 3 случаев)", "🗝")
+              "key3_report", "key3_error", "Все ключи (от 3 случаев)", "🗝",
+              open_limit=5.0, freeze_ms=2 * 3_600_000)
 RSI_LONG, RSI_SHORT = 55.0, 45.0  # the corridor of Bitcoin's 15m RSI
+# owner, 2026-12-28: the "now" percents of all open trades added up; at -3 and lower a 5m bot takes nothing new (15m: -5)
+OPEN_LIMIT_5M = 3.0
+# the paper deposit (owner, 2026-12-28): 400 $, one trade is 10% of it with leverage 10, profit stays in the deposit
+DEPOSIT, STAKE_SHARE, LEVERAGE, MAX_OPEN = 400.0, 0.10, 10, 10
+# his Bybit costs, % of the position: market entry 0.1 and execution 0.05 worse, then a limit take 0.036 or a market exit 0.1
+COST_TAKE, COST_OTHER = 0.186, 0.25
+FREEZE_5M = 2 * 3_600_000  # owner, 2026-12-28: after a stop the coin waits 2 hours
 FIVE = Variant(PACKS_FILE.with_name("key_packs_5m.npz"), "key5_on", "key5_slot", "key5_open", "key5_done",
-               "key5_report", "key5_error", "Пять минут, сильные ключи (от 8 случаев)", "⚡", 5, 4 * 60_000)
+               "key5_report", "key5_error", "Пять минут, сильные ключи (от 8 случаев)", "⚡", 5, 4 * 60_000, OPEN_LIMIT_5M, FREEZE_5M)
 FIVE_ALL = Variant(PACKS_FILE.with_name("key_packs_5m_all.npz"), "key53_on", "key53_slot", "key53_open", "key53_done",
-                   "key53_report", "key53_error", "Пять минут, все ключи (от 3 случаев)", "💥", 5, 4 * 60_000)
+                   "key53_report", "key53_error", "Пять минут, все ключи (от 3 случаев)", "💥", 5, 4 * 60_000, OPEN_LIMIT_5M, FREEZE_5M)
 
 
 @dataclass(frozen=True)
@@ -464,7 +476,18 @@ class KeyBot:
             if not len(k15) or k15[-1, 0] != end15 - M15_MS:
                 raise RuntimeError("нет закрытой свечи BTC 15 минут")
             btc["rsi"] = float(_rsi(k15[:, 4])[-1])
+        limit = self.variant.open_limit
+        if limit:
+            total = self.open_sum(api, slot)
+            if total <= -limit:
+                self.journal.set_kv(self.variant.report, json.dumps({"slot": slot, "paused": False, "checked": 0, "signals": 0, "errors": 0,
+                                                                     "sec": int(time.time() - started), "rsi": btc["rsi"], "held": total}))
+                self.journal.set_kv(self.variant.error, "")
+                return []
         busy = {t["s"] for t in self.book.open()}
+        if self.variant.freeze_ms:
+            busy |= {t["s"] for t in self.book.done()
+                     if not t["win"] and not t.get("manual") and slot - t["end"] < self.variant.freeze_ms}
         allow = btc_allows(btc["rsi"])
         errors: List[str] = []
         checked: List[str] = []
@@ -505,6 +528,7 @@ class KeyBot:
         todo = [(s, p) for s, p in self.packs().items() if s not in busy]
         with ThreadPoolExecutor(max_workers=max(self.cfg.workers, 1), thread_name_prefix="key-load") as pool:
             found = [x for x in pool.map(one, todo) if x]
+        found = found[:max(MAX_OPEN - len(self.paper()[0]), 0)]  # 10% each: the deposit holds ten
         self.book.add(found)
         for text in messages(found, slot, self.variant.mark, tf):
             self.send_fn(text)
@@ -514,7 +538,50 @@ class KeyBot:
         logger.info("Key bot: %d coins, %d signals", len(checked), len(found))
         return found
 
+    def open_sum(self, api: Any, slot: int) -> float:
+        """Price moves of the open trades since their entries, added up, %. A coin that did not load is left out."""
+        step, total = self.variant.tf * 60_000, 0.0
+        for t in self.paper()[0]:
+            try:
+                k = api.klines(t["s"], self.variant.tf, slot, 3)
+                k = k[k[:, 0] + step <= slot]
+                if len(k):
+                    total += t["side"] * (float(k[-1, 4]) / t["entry"] - 1) * 100
+            except Exception as exc:
+                logger.info("Key bot %s: %s", t["s"], exc)
+        return round(total, 2)
+
+    def close_all(self) -> str:
+        """The owner's button: every open trade is closed at the current price (paper only)."""
+        if not self.book.open():
+            return "Открытых сделок нет."
+        prices = (self.api or RS.BybitPublic(5)).prices()
+        closed, left = self.book.close_all(prices, int(time.time() * 1000))
+        return (f"Закрыто вручную: {closed}." + (f" Без цены остались открытыми: {left}." if left else "")
+                + ("\nБот включён и может брать новые сделки. Чтобы не брал, нажмите «Остановить бота»." if self.is_on() else ""))
+
     # ---- texts for the buttons
+    def money(self, prices: Optional[Dict[str, float]] = None) -> str:
+        """The paper deposit under the lists and totals."""
+        open_, done = self.paper()
+        done = sorted(PB.current(done), key=lambda r: r["end"])
+        ends, sums = [], [0.0]
+        at = lambda ms: DEPOSIT + sums[bisect.bisect_right(ends, ms)]  # the deposit at that moment
+        for r in done:
+            net = r["tp"] - (COST_OTHER if r.get("manual") else COST_TAKE) if r["win"] else -r["sl"] - COST_OTHER
+            pnl = at(r["t"]) * STAKE_SHARE * LEVERAGE * net / 100
+            ends.append(r["end"])
+            sums.append(sums[-1] + pnl)
+        dep = DEPOSIT + sums[-1]
+        out = [f"💰 <b>Депозит: ${dep:.2f}</b> (старт ${DEPOSIT:.0f}, {dep - DEPOSIT:+.2f}$)",
+               f"Сделка: {STAKE_SHARE:.0%} депозита = ${dep * STAKE_SHARE:.2f}, плечо {LEVERAGE}",
+               f"Открыто: {len(open_)}, максимум {MAX_OPEN}"]
+        if open_ and prices:
+            now = sum(at(t["t"]) * STAKE_SHARE * LEVERAGE * t["side"] * (prices[t["s"]] / t["entry"] - 1)
+                      for t in open_ if prices.get(t["s"]))
+            out.append(f"По открытым сейчас: {now:+.2f}$")
+        return "\n".join(out)
+
     def paper(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         """Removed coins are left out of the lists and totals; their open trades are still followed."""
         keep = lambda rows: [t for t in rows if t["s"] not in REMOVED]
@@ -532,6 +599,8 @@ class KeyBot:
         if r:
             t = datetime.fromtimestamp(r["slot"] / 1000, tz=RS.WARSAW).strftime("%d.%m %H:%M")
             out.append(f"свеча {t}: пауза на новости" if r["paused"] else
+                       f"свеча {t}: по открытым сделкам {r['held']:+.1f}%, новые не берутся (порог −{self.variant.open_limit:g}%)"
+                       if "held" in r else
                        f"свеча {t}: монет {r['checked']}, сигналов {r['signals']}, не загрузились {r['errors']}, за {r['sec']} с")
             if "rsi" in r:
                 out.append(btc_words(r["rsi"]))
@@ -543,8 +612,9 @@ class KeyBot:
         still, done = self.paper()
         out = ["📊 <b>ИТОГИ КЛЮЧЕЙ (на бумаге)</b>", ""]
         if not done:
-            return "\n".join(out + [f"Закрытых сделок пока нет, открытых {len(still)}."])
-        for label, rows in (("Все", done), ("Лонг", [r for r in done if r["side"] > 0]), ("Шорт", [r for r in done if r["side"] < 0])):
+            return "\n".join(out + [f"Закрытых сделок пока нет, открытых {len(still)}.", "", self.money()])
+        auto = [r for r in done if not r.get("manual")]
+        for label, rows in (("Все", auto), ("Лонг", [r for r in auto if r["side"] > 0]), ("Шорт", [r for r in auto if r["side"] < 0])):
             if rows:
                 wins = sum(r["win"] for r in rows)
                 out.append(f"{label}: сделок {len(rows)}, по тейку {wins}, по стопу {len(rows) - wins}, "
@@ -553,6 +623,9 @@ class KeyBot:
                 f"{(self.cfg.stop_pct + PB.COST_PCT) / (self.cfg.take_pct + self.cfg.stop_pct) * 100:.0f} тейков из 100."]
         if len(done) >= PB.KEEP_DONE:
             out.append(f"Показаны последние {PB.KEEP_DONE} сделок.")
+        if len(done) > len(auto):
+            out.append(f"Закрыто вручную: {len(done) - len(auto)} (в проценты выше не входят, в депозит входят).")
+        out += ["", self.money()]
         return "\n".join(out)
 
 
