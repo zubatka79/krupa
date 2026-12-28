@@ -3,6 +3,7 @@ import json
 import threading
 
 import numpy as np
+import pytest
 
 from ai_trader_v2 import key_bot as KB
 from ai_trader_v2 import telegram_ui as TG
@@ -342,3 +343,24 @@ def test_full_trade_list_has_every_closed_trade_in_parts_that_fit():
     assert len(texts) > 2 and all(len(x) <= KB.PB.PART for x in texts[1:]) and "и ещё" not in body
     assert body.count("✅") == 300
     assert "и ещё 260" in KB.PB.trades_text([], done, {}, 5)[1]
+
+
+def test_hour_filter_is_on_all_four_bots():
+    assert all(v.hour_filter for v in (KB.FIVE, KB.FIVE_ALL, KB.STRONG, KB.ALL))
+
+
+@pytest.mark.parametrize("hour_rsi,looks", [(40.0, True), (50.0, False)])
+def test_hour_filter_needs_the_hour_on_the_same_side(monkeypatch, hour_rsi, looks):
+    real = KB._rsi
+    api = Api5()
+    monkeypatch.setattr(KB, "btc_state", lambda *a: {"h4": 0, "hour": 0, "div": [False, False], "rsi": 40.0, "t": 0.0})
+    # the 15m candles of the fixture are 3400 or fewer and long; the hourly list is at most HIGH_LIMIT
+    monkeypatch.setattr(KB, "_rsi", lambda c, n=14: np.full(len(c), hour_rsi if len(c) <= KB.HIGH_LIMIT else 40.0))
+    allowed = []
+    monkeypatch.setattr(KB, "side_of", lambda codes, may, pack: allowed.append(may) or 0)
+    monkeypatch.setattr(KB, "situation", lambda *a: ((0, 0), (True, True)))
+    pack = (np.array([0], np.int64), np.array([0], np.int64))
+    bot = KB.KeyBot(KB.KeyConfig(enabled=True, workers=1), Journal(), lambda t: None, api=api, packs={"AUSDT": pack}, variant=KB.FIVE)
+    bot.run(SLOT)
+    assert bool(allowed) == looks
+    assert f"за час {hour_rsi:.0f}" in bot.status()
