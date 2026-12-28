@@ -294,7 +294,9 @@ def test_limit_holds_until_the_owner_lifts_it():
     journal, api = Journal(), Prices()
     bot = KB.KeyBot(KB.KeyConfig(enabled=True), journal, sent.append, packs={}, variant=KB.FIVE, api=api)
     assert not bot._hold(-1.0) and "не включена" in bot.release()
-    assert bot._hold(-3.2) and bot._hold(-0.5) and len(sent) == 1 and "Снять защиту" in sent[0]
+    assert TG._hold_row(bot)[0]["text"].startswith("🟢")
+    assert bot._hold(-3.2) and bot._hold(-0.5) and len(sent) == 1 and "красную кнопку" in sent[0]
+    assert TG._hold_row(bot)[0]["text"].startswith("🔴")
     journal.set_kv(KB.FIVE.open, json.dumps([{"s": "AUSDT", "side": 1, "tf": 5, "t": SLOT, "name": "k", "entry": 100.0, "tp": 101.0, "sl": 99.0}]))
     assert "Пока не снимаю" in bot.release() and bot.held()
     api.now = 100.0

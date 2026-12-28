@@ -589,7 +589,7 @@ class KeyBot:
         limit = self.variant.open_limit
         if not self.held() and total <= -limit:
             self.journal.set_kv(self.variant.on + "_held", "1")
-            self.send_fn(f"⏸ <b>Новые сделки не берутся</b>, пока вы не нажмёте «Снять защиту»\n"
+            self.send_fn(f"⏸ <b>Новые сделки не берутся</b>, пока вы не нажмёте красную кнопку «Защита включена»\n"
                          f"По открытым сейчас: {total:+.2f}% (порог −{limit:g}%)")
         return self.held()
 

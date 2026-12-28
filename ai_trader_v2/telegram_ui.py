@@ -79,8 +79,13 @@ KV_KEYS3_CHAT = "keys3_chat_id"
 KEY_GROUPS = ((KEYS_CMD, KV_KEYS_CHAT, "key_bot"), (KEYS3_CMD, KV_KEYS3_CHAT, "key_bot_all"),
               ("/klyuchi5", "keys5_chat_id", "key_bot_5"), ("/klyuchi53", "keys53_chat_id", "key_bot_5_all"))
 KEYS_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки", "callback_data": "key_panel"}, {"text": "📋 Сделки", "callback_data": "key_trades"}, {"text": "📊 Итоги", "callback_data": "key_stats"}],
-                                                   [{"text": "⏹ Остановить бота", "callback_data": "key_stop"}, {"text": "❌ Закрыть все", "callback_data": "key_close"}],
-                                                   [{"text": "🛡 Снять защиту", "callback_data": "key_release"}]]}
+                                                   [{"text": "⏹ Остановить бота", "callback_data": "key_stop"}, {"text": "❌ Закрыть все", "callback_data": "key_close"}]]}
+
+
+def _hold_row(bot: Any) -> List[Dict[str, str]]:
+    """The open-loss limit's button shows whether it is on (owner, 2026-12-28)."""
+    held = bot is not None and bot.held()
+    return [{"text": "🔴 ЗАЩИТА ВКЛЮЧЕНА, снять" if held else "🟢 Защита не сработала", "callback_data": "key_release"}]
 KV_PATTERNS_CHAT = "patterns_chat_id"
 PATTERNS_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки", "callback_data": "pat_panel"}, {"text": "📋 Сделки", "callback_data": "pat_trades"}, {"text": "📊 Итоги", "callback_data": "pat_stats"}]]}
 
@@ -254,8 +259,11 @@ class VikaTelegramUI:
             reply_markup = RULES_PANEL_KB
         if reply_markup is None and target_chat == VikaTelegramUI.patterns_chat(self):
             reply_markup = PATTERNS_PANEL_KB
-        if reply_markup is None and target_chat in [VikaTelegramUI.keys_chat(self, kv) for _c, kv, _a in KEY_GROUPS]:
-            reply_markup = KEYS_PANEL_KB
+        if reply_markup is None:
+            for _cmd, kv, attr in KEY_GROUPS:
+                if target_chat == VikaTelegramUI.keys_chat(self, kv):
+                    reply_markup = {"inline_keyboard": KEYS_PANEL_KB["inline_keyboard"] + [_hold_row(getattr(self, attr, None))]}
+                    break
         payload: Dict[str, Any] = {
             "chat_id": target_chat,
             "text": text[:4090],
@@ -624,7 +632,7 @@ class VikaTelegramUI:
         on = (bot or self.key_bot).is_on()
         return {"inline_keyboard": [[{"text": "⏹ Остановить бота" if on else "▶️ Запустить бота", "callback_data": "key_toggle"}],
                                     [{"text": "❌ Закрыть все сделки", "callback_data": "key_close"}],
-                                    [{"text": "🛡 Снять защиту", "callback_data": "key_release"}],
+                                    _hold_row(bot or self.key_bot),
                                     [{"text": "📋 Сделки", "callback_data": "key_trades"}, {"text": "📊 Итоги", "callback_data": "key_stats"}],
                                     [{"text": "🛠 Проверка", "callback_data": "key_check"}]]}
 
