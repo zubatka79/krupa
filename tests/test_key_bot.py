@@ -179,3 +179,18 @@ def test_5m_bot_sends_a_known_key_and_follows_it_on_5m_candles(monkeypatch):
     bot.book.advance(api, SLOT + M5)
     assert asked == [5]
     assert "63 тейков" not in bot.stats()  # no closed trades yet
+
+
+def test_removed_coins_are_not_in_lists_or_packs():
+    class Book:
+        def open(self):
+            return [{"s": "NEARUSDT"}, {"s": "ETHUSDT"}]
+
+        def done(self):
+            return [{"s": "AKEUSDT"}, {"s": "XRPUSDT"}]
+
+    bot = KB.KeyBot.__new__(KB.KeyBot)
+    bot.book = Book()
+    assert bot.paper() == ([{"s": "ETHUSDT"}], [{"s": "XRPUSDT"}])
+    for variant in (KB.FIVE, KB.FIVE_ALL):
+        assert not KB.REMOVED & set(KB.load_packs(variant.packs_file))
