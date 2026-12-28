@@ -282,12 +282,23 @@ def test_open_result_is_shown_in_percent():
     assert "По открытым сейчас: -1.50% (новые не берутся с −3%)" in bot.money({"AUSDT": 99.5, "BUSDT": 99.0})
 
 
-def test_limit_message_once_on_and_once_off():
+def test_limit_holds_until_the_owner_lifts_it():
     sent = []
-    bot = KB.KeyBot(KB.KeyConfig(enabled=True), Journal(), sent.append, packs={}, variant=KB.FIVE)
-    for total, held in ((-1.0, False), (-3.2, True), (-4.0, True), (-1.0, False), (-0.5, False)):
-        bot._tell_limit(total, held)
-    assert len(sent) == 2 and "не берутся" in sent[0] and "-3.20%" in sent[0] and "снова берутся" in sent[1]
+
+    class Prices:
+        now = 96.0
+
+        def prices(self):
+            return {"AUSDT": self.now}
+
+    journal, api = Journal(), Prices()
+    bot = KB.KeyBot(KB.KeyConfig(enabled=True), journal, sent.append, packs={}, variant=KB.FIVE, api=api)
+    assert not bot._hold(-1.0) and "не включена" in bot.release()
+    assert bot._hold(-3.2) and bot._hold(-0.5) and len(sent) == 1 and "Снять защиту" in sent[0]
+    journal.set_kv(KB.FIVE.open, json.dumps([{"s": "AUSDT", "side": 1, "tf": 5, "t": SLOT, "name": "k", "entry": 100.0, "tp": 101.0, "sl": 99.0}]))
+    assert "Пока не снимаю" in bot.release() and bot.held()
+    api.now = 100.0
+    assert "Защита снята" in bot.release() and not bot.held()
 
 
 def test_5m_trade_list_says_it_looks_every_5_minutes():

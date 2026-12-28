@@ -494,8 +494,7 @@ class KeyBot:
         limit = self.variant.open_limit
         if limit:
             total = self.open_sum(api, slot)
-            self._tell_limit(total, total <= -limit)
-            if total <= -limit:
+            if self._hold(total):  # stays until the owner lifts it himself
                 self.journal.set_kv(self.variant.report, json.dumps({"slot": slot, "paused": False, "checked": 0, "signals": 0, "errors": 0,
                                                                      "sec": int(time.time() - started), "rsi": btc["rsi"], "held": total}))
                 self.journal.set_kv(self.variant.error, "")
@@ -554,16 +553,6 @@ class KeyBot:
         logger.info("Key bot: %d coins, %d signals", len(checked), len(found))
         return found
 
-    def _tell_limit(self, total: float, held: bool) -> None:
-        """One message when the open-loss limit switches on and one when it lets go (owner, 2026-12-28)."""
-        key = self.variant.on + "_held"
-        if held == (self.journal.get_kv(key, "") == "1"):
-            return
-        self.journal.set_kv(key, "1" if held else "0")
-        limit = self.variant.open_limit
-        head = "⏸ <b>Новые сделки временно не берутся</b>" if held else "▶️ <b>Новые сделки снова берутся</b>"
-        self.send_fn(f"{head}\nПо открытым сейчас: {total:+.2f}% (порог −{limit:g}%)")
-
     def _watch_btc(self, k15: np.ndarray) -> None:
         """Messages about Bitcoin's 15m candle (owner, 2026-12-28): which side is taken now, and signs that a fall is
         running out. Only words: nothing is stopped or closed by them."""
@@ -590,6 +579,32 @@ class KeyBot:
                 self.send_fn("\n".join(out) + f"\nБиткоин 15 минут: {k15[-1, 4]:.0f}, RSI {rsi[-1]:.0f}")
         except Exception as exc:
             logger.warning("Key bot, BTC messages (no trading impact): %s", exc)
+
+    def held(self) -> bool:
+        return self.journal.get_kv(self.variant.on + "_held", "") == "1"
+
+    def _hold(self, total: float) -> bool:
+        """The open-loss limit. Once reached it holds until the owner presses the button (owner, 2026-12-28): stops
+        take the losing trades out of the sum, and it must not let go by itself into the same bounce."""
+        limit = self.variant.open_limit
+        if not self.held() and total <= -limit:
+            self.journal.set_kv(self.variant.on + "_held", "1")
+            self.send_fn(f"⏸ <b>Новые сделки не берутся</b>, пока вы не нажмёте «Снять защиту»\n"
+                         f"По открытым сейчас: {total:+.2f}% (порог −{limit:g}%)")
+        return self.held()
+
+    def release(self) -> str:
+        """The owner's button. While the open trades are still down to the limit it would switch on again at once."""
+        if not self.held():
+            return "Защита не включена, бот берёт новые сделки как обычно."
+        prices = (self.api or RS.BybitPublic(5)).prices()
+        total = sum(t["side"] * (prices[t["s"]] / t["entry"] - 1) * 100 for t in self.paper()[0] if prices.get(t["s"]))
+        limit = self.variant.open_limit
+        if total <= -limit:
+            return f"Пока не снимаю: по открытым {total:+.2f}%, это всё ещё за порогом −{limit:g}%."
+        self.journal.set_kv(self.variant.on + "_held", "0")
+        return (f"▶️ Защита снята. По открытым сейчас: {total:+.2f}%."
+                + ("" if self.is_on() else " Бот остановлен, нажмите «Запустить бота»."))
 
     def open_sum(self, api: Any, slot: int) -> float:
         """Price moves of the open trades since their entries, added up, %. A coin that did not load is left out."""
@@ -628,8 +643,8 @@ class KeyBot:
             now = sum(t["side"] * (prices[t["s"]] / t["entry"] - 1) * 100 for t in open_ if prices.get(t["s"]))
             limit = self.variant.open_limit
             out.append(f"По открытым сейчас: {now:+.2f}%" + (f" (новые не берутся с −{limit:g}%)" if limit else ""))
-            if limit and now <= -limit:
-                out.append("⏸ <b>Новые сделки сейчас не берутся</b>")
+        if self.held():
+            out.append("⏸ <b>Новые сделки не берутся: включена защита</b>")
         return "\n".join(out)
 
     def paper(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
@@ -649,7 +664,7 @@ class KeyBot:
         if r:
             t = datetime.fromtimestamp(r["slot"] / 1000, tz=RS.WARSAW).strftime("%d.%m %H:%M")
             out.append(f"свеча {t}: пауза на новости" if r["paused"] else
-                       f"свеча {t}: по открытым сделкам {r['held']:+.1f}%, новые не берутся (порог −{self.variant.open_limit:g}%)"
+                       f"свеча {t}: по открытым сделкам {r['held']:+.1f}%, новые не берутся, включена защита (порог −{self.variant.open_limit:g}%)"
                        if "held" in r else
                        f"свеча {t}: монет {r['checked']}, сигналов {r['signals']}, не загрузились {r['errors']}, за {r['sec']} с")
             if "rsi" in r:
