@@ -198,7 +198,7 @@ def test_removed_coins_are_not_in_lists_or_packs():
         assert not KB.REMOVED & set(KB.load_packs(variant.packs_file))
 
 
-def test_5m_bot_takes_nothing_new_while_the_open_trades_are_down_3_percent():
+def test_5m_bot_takes_nothing_new_while_the_open_trades_are_down_to_the_limit():
     api = Api5()
     price = float(api.klines("AUSDT", 5, SLOT, 3)[-1, 4])
 
@@ -213,10 +213,10 @@ def test_5m_bot_takes_nothing_new_while_the_open_trades_are_down_3_percent():
     down = bot(KB.FIVE, price / 0.984)     # two longs, -1.6% each
     assert down.open_sum(api, SLOT) == -3.2
     assert down.run(SLOT) == [] and "новые не берутся" in down.status()
-    small = bot(KB.FIVE_ALL, price / 0.99)  # -1% each
+    small = bot(KB.FIVE_ALL, price / 0.995)  # -0.5% each
     small.run(SLOT)
     assert "новые не берутся" not in small.status()
-    assert KB.STRONG.open_limit == 5 and KB.ALL.open_limit == KB.FIVE.open_limit == KB.FIVE_ALL.open_limit == 3
+    assert KB.STRONG.open_limit == KB.ALL.open_limit == KB.FIVE.open_limit == KB.FIVE_ALL.open_limit == 1.5
 
 
 def test_5m_bot_leaves_a_coin_alone_for_2_hours_after_its_stop():
@@ -279,7 +279,7 @@ def test_stake_is_10_dollars_on_5m_and_15_on_15m():
 def test_open_result_is_shown_in_percent():
     bot = KB.KeyBot(KB.KeyConfig(enabled=True), Journal(), lambda t: None, packs={}, variant=KB.FIVE)
     bot.book.add([KB.PB.trade(f"{c}USDT", 1, 5, "k", KB.PB.SINCE_MS + M5, 100.0, 102.0, 98.0) for c in "AB"])
-    assert "По открытым сейчас: -1.50% (новые не берутся с −3%)" in bot.money({"AUSDT": 99.5, "BUSDT": 99.0})
+    assert "По открытым сейчас: -1.50% (новые не берутся с −1.5%)" in bot.money({"AUSDT": 99.5, "BUSDT": 99.0})
 
 
 def test_limit_holds_until_the_owner_lifts_it():
