@@ -247,7 +247,7 @@ def test_deposit_close_all_and_stop_buttons():
     start = KB.PB.SINCE_MS + M5
     row = {"side": 1, "tf": 5, "name": "k", "entry": 100.0}
     journal.set_kv(KB.FIVE.done, json.dumps([{**row, "s": "AUSDT", "t": start, "end": start + M5, "win": 1, "tp": 1.0, "sl": 1.0}]))
-    assert "Депозит: $403.26" in bot.money()      # 400 $ position, +1% less 0.186%
+    assert "Депозит: $400.81" in bot.money()      # 100 $ position, +1% less 0.186%
     bot.book.add([KB.PB.trade(f"{c}USDT", 1, 5, "k", start + 2 * M5, 100.0, 102.0, 98.0) for c in "ABC"])
     ui = TG.VikaTelegramUI.__new__(TG.VikaTelegramUI)
     ui.journal, ui.chat_id, ui.allowed_users, ui.enabled, ui.key_bot_5 = journal, "1", {"1"}, False, bot
