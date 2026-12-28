@@ -641,7 +641,7 @@ class VikaTelegramUI:
         c, v = bot.cfg, bot.variant
         return (f"{v.mark} <b>БУМАЖНЫЙ БОТ НА КЛЮЧАХ</b>\n{v.about}, у каждой монеты свои, {v.tf} минут. Тейк {c.take_pct:g}%, стоп {c.stop_pct:g}%.\n"
                 "Перед CPI/NFP/FOMC сигналов нет. Сделки на бирже не открываются.\n\n"
-                + ("🟢 ВКЛ" if bot.is_on() else "⚪ ВЫКЛ"))
+                + bot.state_line())
 
     def register_keys_commands(self) -> None:
         for cmd, kv, _attr in KEY_GROUPS:
