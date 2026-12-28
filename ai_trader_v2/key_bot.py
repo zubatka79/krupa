@@ -72,7 +72,6 @@ class Variant:
     open_limit: float = 0.0     # no new trades while the open ones are down this much in total, % (0 = no limit)
     freeze_ms: int = 0          # a coin that hit its stop is not taken again for this long
     stake: float = 10.0         # $ of one paper trade, before leverage
-    hour_filter: bool = True    # owner, 2026-12-28: Bitcoin's 1h RSI must agree with the 15m one
 
 
 STRONG = Variant(PACKS_FILE, "key_bot_on", "key_bot_slot", "key_bot_open_strong_v2", "key_bot_done_strong_v2",
@@ -505,14 +504,6 @@ class KeyBot:
             busy |= {t["s"] for t in self.book.done()
                      if not t["win"] and not t.get("manual") and slot - t["end"] < self.variant.freeze_ms}
         allow = btc_allows(btc["rsi"])
-        if self.variant.hour_filter:
-            end1 = slot // H1_MS * H1_MS
-            k1 = self.candles.get(api, BTC, 60, end1, HIGH_LIMIT)
-            k1 = k1[k1[:, 0] + H1_MS <= end1]
-            if not len(k1) or k1[-1, 0] != end1 - H1_MS:
-                raise RuntimeError("нет закрытой часовой свечи BTC")
-            btc["rsi1"] = float(_rsi(k1[:, 4])[-1])
-            allow = tuple(a and b for a, b in zip(allow, btc_allows(btc["rsi1"])))
         errors: List[str] = []
         checked: List[str] = []
 
@@ -557,8 +548,7 @@ class KeyBot:
         for text in messages(found, slot, self.variant.mark, tf):
             self.send_fn(text)
         self.journal.set_kv(self.variant.report, json.dumps({"slot": slot, "paused": False, "checked": len(checked), "signals": len(found),
-                                                   "errors": len(errors), "sec": int(time.time() - started), "rsi": btc["rsi"],
-                                                   **({"rsi1": btc["rsi1"]} if "rsi1" in btc else {})}))
+                                                   "errors": len(errors), "sec": int(time.time() - started), "rsi": btc["rsi"]}))
         self.journal.set_kv(self.variant.error, "")
         logger.info("Key bot: %d coins, %d signals", len(checked), len(found))
         return found
@@ -585,8 +575,6 @@ class KeyBot:
             if bull_divergence(k15[:, 3], rsi):
                 out.append("⚠️ <b>Бычья дивергенция</b>: цена ниже прошлого дна, а RSI выше. Падение может выдыхаться")
             self.journal.set_kv(key, json.dumps({"t": t, "side": side}))
-            if out and self.variant.hour_filter:
-                out.append("Нужно, чтобы и час был согласен (RSI часа ниже 45 для шортов, выше 55 для лонгов)")
             if out:
                 self.send_fn("\n".join(out) + f"\nБиткоин 15 минут: {k15[-1, 4]:.0f}, RSI {rsi[-1]:.0f}")
         except Exception as exc:
@@ -681,8 +669,6 @@ class KeyBot:
                        f"свеча {t}: монет {r['checked']}, сигналов {r['signals']}, не загрузились {r['errors']}, за {r['sec']} с")
             if "rsi" in r:
                 out.append(btc_words(r["rsi"]))
-            if "rsi1" in r:
-                out.append(f"RSI биткоина за час {r['rsi1']:.0f}: сделки берутся, только когда час согласен")
         elif not err:
             out.append("ещё не проверял")
         return "\n".join(out)
