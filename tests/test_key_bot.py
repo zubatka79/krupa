@@ -387,3 +387,13 @@ def test_five_weak_does_not_ask_for_30m_bitcoin():
     bot.run(SLOT)
     assert ("BTCUSDT", 15) in asked and ("BTCUSDT", 30) not in asked
     assert len(json.loads(journal.kv[KB.FIVE_ALL.report])["stop"]) == 2
+
+
+def test_five_weak_trades_a_tenth_of_the_deposit_with_leverage_15():
+    journal = Journal()
+    bot = KB.KeyBot(KB.KeyConfig(enabled=True), journal, lambda t: None, packs={}, variant=KB.FIVE_ALL)
+    assert bot.most_open() == 10 and bot.deposit() == 400 and "Сделка: $40 (10% депозита), плечо 15" in bot.money()
+    won = {"s": "AUSDT", "side": 1, "tf": 5, "t": SLOT, "end": SLOT + 1, "win": True, "tp": 1.0, "sl": 1.0, "usd": 40.0,
+           "name": "k", "entry": 100.0}
+    journal.set_kv(KB.FIVE_ALL.done, json.dumps([won]))
+    assert abs(bot.deposit() - (400 + 600 * (1 - 0.186) / 100)) < 1e-9
