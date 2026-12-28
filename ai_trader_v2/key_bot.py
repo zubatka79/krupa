@@ -572,10 +572,10 @@ class KeyBot:
         out = [f"💰 <b>Депозит: ${dep:.2f}</b> (старт ${DEPOSIT:.0f}, {dep - DEPOSIT:+.2f}$)",
                f"Сделка: ${self.variant.stake:.0f}, плечо {LEVERAGE}",
                f"Открыто: {len(open_)}, максимум {int(DEPOSIT / self.variant.stake)}"]
-        if open_ and prices:
-            now = sum(size * t["side"] * (prices[t["s"]] / t["entry"] - 1)
-                      for t in open_ if prices.get(t["s"]))
-            out.append(f"По открытым сейчас: {now:+.2f}$")
+        if open_ and prices:  # in percent, as the owner reads it: the same sum that the limit looks at
+            now = sum(t["side"] * (prices[t["s"]] / t["entry"] - 1) * 100 for t in open_ if prices.get(t["s"]))
+            limit = self.variant.open_limit
+            out.append(f"По открытым сейчас: {now:+.2f}%" + (f" (новые не берутся с −{limit:g}%)" if limit else ""))
         return "\n".join(out)
 
     def paper(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:

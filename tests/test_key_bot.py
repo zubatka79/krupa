@@ -273,3 +273,9 @@ def test_deposit_close_all_and_stop_buttons():
 
 def test_stake_is_10_dollars_on_5m_and_15_on_15m():
     assert [v.stake for v in (KB.FIVE, KB.FIVE_ALL, KB.STRONG, KB.ALL)] == [10, 10, 15, 15]
+
+
+def test_open_result_is_shown_in_percent():
+    bot = KB.KeyBot(KB.KeyConfig(enabled=True), Journal(), lambda t: None, packs={}, variant=KB.FIVE)
+    bot.book.add([KB.PB.trade(f"{c}USDT", 1, 5, "k", KB.PB.SINCE_MS + M5, 100.0, 102.0, 98.0) for c in "AB"])
+    assert "По открытым сейчас: -1.50% (новые не берутся с −3%)" in bot.money({"AUSDT": 99.5, "BUSDT": 99.0})
