@@ -76,16 +76,16 @@ class Variant:
 
 STRONG = Variant(PACKS_FILE, "key_bot_on", "key_bot_slot", "key_bot_open_strong_v2", "key_bot_done_strong_v2",
                  "key_bot_report", "key_bot_error", "Только сильные ключи (от 8 случаев)", "🔑",
-                 open_limit=5.0, freeze_ms=2 * 3_600_000, stake=15.0)
+                 open_limit=1.5, freeze_ms=2 * 3_600_000, stake=15.0)
 # every key with 3 cases or more (owner, 2026-12-27: "I want to watch that one too"). It takes over the paper trades of the
 # first hours of /klyuchi, which were opened on these keys.
 # Both paper books were started anew on 2026-12-28 (owner: "clear all the statistics"): the _v2 names; the old records stay in the journal.
 ALL = Variant(PACKS_ALL_FILE, "key3_on", "key3_slot", "key_bot_open_v2", "key_bot_done_v2",
               "key3_report", "key3_error", "Все ключи (от 3 случаев)", "🗝",
-              open_limit=3.0, freeze_ms=2 * 3_600_000, stake=15.0)
+              open_limit=1.5, freeze_ms=2 * 3_600_000, stake=15.0)
 RSI_LONG, RSI_SHORT = 55.0, 45.0  # the corridor of Bitcoin's 15m RSI
-# owner, 2026-12-28: the "now" percents of all open trades added up; at -3 and lower a 5m bot takes nothing new (15m strong: -5, 15m all keys: -3)
-OPEN_LIMIT_5M = 3.0
+# owner, 2026-12-28: the "now" percents of all open trades added up; at -1.5 and lower every paper bot takes nothing new
+OPEN_LIMIT_5M = 1.5
 # the paper deposit (owner, 2026-12-28): 400 $, leverage 10, profit stays in the deposit;
 # one trade is 10 $ on 5m and 15 $ on 15m (Variant.stake)
 DEPOSIT, LEVERAGE = 400.0, 10
