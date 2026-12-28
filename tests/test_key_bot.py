@@ -396,3 +396,31 @@ def test_state_line_says_working_or_paused():
     assert "ПАУЗА" in bot.state_line() and "на дне" in bot.state_line()
     bot.set_on(False)
     assert "ВЫКЛЮЧЕН" in bot.state_line()
+
+
+def test_divergence_says_its_direction_and_each_candle_once():
+    closes = list(np.linspace(1000, 990, 80)) + list(np.linspace(988, 880, 12)) + list(np.linspace(886, 920, 12)) \
+        + list(np.linspace(915, 875, 16)) + [885, 895]
+    k = _btc15(closes)
+    mirrored = k.copy()
+    mirrored[:, 2], mirrored[:, 3], mirrored[:, 4] = 2000 - k[:, 3], 2000 - k[:, 2], 2000 - k[:, 4]
+    assert ["ЛОНГ" in x for x in KB.divergences(k, "1 час")] == [True]
+    assert ["ШОРТ" in x for x in KB.divergences(mirrored, "4 часа")] == [True]
+
+    class Higher:
+        def klines(self, symbol, minutes, end_ms, limit=200):
+            out = k.copy()
+            out[:, 0] = end_ms - minutes * 60_000 * np.arange(len(k), 0, -1)
+            return out
+
+    sent = []
+    bot = KB.KeyBot(KB.KeyConfig(enabled=True), Journal(), sent.append, packs={}, variant=KB.FIVE_ALL)
+    slot = 1_798_416_000_000
+    flat = _btc15([900] * 120)
+    bot._watch_btc(flat, api=Higher(), slot=slot)
+    assert "1 час" in sent[-1] and "4 часа" in sent[-1]
+    later = flat.copy()
+    later[:, 0] += 900_000
+    sent.clear()
+    bot._watch_btc(later, api=Higher(), slot=slot)
+    assert not any("Дивергенция" in x for x in sent)
