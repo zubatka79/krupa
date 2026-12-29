@@ -134,6 +134,9 @@ STAKAN = replace(FIVE_HALF, on="key9_on", slot="key9_slot", open="key9_open", do
 # owner, 2026-12-29 17:01: the same once more with the stop 0.5% ("пол на пол"), own group /stakan2
 STAKAN2 = replace(STAKAN, on="key10_on", slot="key10_slot", open="key10_open", done="key10_done", report="key10_report", error="key10_error",
                   about="Пять минут, все ключи, вход решает стакан, стоп 0,5%", mark="📘", all_done=("key10_done",))
+# owner, 2026-12-29 17:05: the order book on the "15 weak" keys too, take 0.5% stop 1%, own group /stakan15
+STAKAN15 = replace(ALL_HALF, on="key11_on", slot="key11_slot", open="key11_open", done="key11_done", report="key11_report", error="key11_error",
+                   about="15 минут, все ключи, вход решает стакан", mark="📗", all_done=("key11_done",), book_filter=True)
 
 
 @dataclass(frozen=True)
