@@ -31,6 +31,7 @@ LOOK_MS = 60_000           # the books are read this often
 BOOK_LIMIT = 1000          # levels of one side, the most Bybit gives (owner, 2026-12-29 21:12)
 MIN_TURNOVER = 1_000_000.0  # $ a day
 SYMBOLS_SEC = 3600.0
+MAX_DAY_MOVE = 10.0         # owner, 2026-12-29 21:37: no entry on a coin that rose or fell by more than this % in 24 hours
 M5_MS = 300_000
 
 
@@ -123,14 +124,15 @@ class BookBot(KB.KeyBot):
             logger.info("Book bot %s: %s", symbol, exc)
             return None
 
-    def books(self, api: Any) -> Dict[str, Book]:
+    def books(self, api: Any, skip: Any = ()) -> Dict[str, Book]:
         now = time.monotonic()
         if not self._symbols or now - self._symbols_at > SYMBOLS_SEC:
             turn = api.turnovers()
             self._symbols = [s for s in api.symbols() if s not in KB.REMOVED and s not in BANNED and turn.get(s, 0.0) >= MIN_TURNOVER]
             self._symbols_at = now
+        symbols = [s for s in self._symbols if s not in skip]
         with ThreadPoolExecutor(max_workers=max(self.cfg.workers, 1), thread_name_prefix="book-load") as pool:
-            data = {s: book for s, book in zip(self._symbols, pool.map(lambda s: self._one(api, s), self._symbols)) if book}
+            data = {s: book for s, book in zip(symbols, pool.map(lambda s: self._one(api, s), symbols)) if book}
         if not data:
             raise RuntimeError("стаканы не загрузились")
         return data
@@ -182,7 +184,8 @@ class BookBot(KB.KeyBot):
         if k15 is None or len(k15) < 50:
             raise RuntimeError("нет свечей BTC")
         stop = KB.guard_blocks(k15[:, 4])
-        data = self.books(api)
+        moved = {s for s, pc in api.day_changes().items() if abs(pc) > MAX_DAY_MOVE}
+        data = self.books(api, skip=moved)
         allowed = []
         for sym, book in data.items():
             got = judge(book, TAKES[0])  # the nearest take has the easiest way: without it there is no other
@@ -216,7 +219,7 @@ class BookBot(KB.KeyBot):
         head = f"{self.variant.mark} <b>{when}</b> · стакан · входов {len(lines)} · на бумаге"
         for i in range(0, len(lines), 20):
             self.send_fn("\n".join([head] + lines[i:i + 20]))
-        self.journal.set_kv(self.variant.report, json.dumps({**report, "checked": len(data), "allowed": len(allowed), "passed": passed, "signals": len(entered),
+        self.journal.set_kv(self.variant.report, json.dumps({**report, "moved": len(moved.intersection(self._symbols)), "checked": len(data), "allowed": len(allowed), "passed": passed, "signals": len(entered),
                                                              "stop": list(stop), "sec": int(time.time() - started)}))
         self.journal.set_kv(self.variant.error, "")
         return entered
@@ -224,7 +227,7 @@ class BookBot(KB.KeyBot):
     # ---- texts for the buttons
     def panel_head(self) -> str:
         return (f"{self.variant.mark} <b>МИКС: бумажный бот только на стакане</b>\nБез ключей. Одна сделка на монету: тейк 0,5%, 1% или 1,5%, самый большой, до которого в стакане чисто. "
-                f"Стоп {pct(self.cfg.stop_pct)}. Раз в минуту смотрит стаканы всех монет.\nПеред CPI/NFP/FOMC входов нет. Сделки на бирже не открываются.")
+                f"Стоп {pct(self.cfg.stop_pct)}. Раз в минуту смотрит стаканы всех монет.\nМонеты, что за сутки выросли или упали больше чем на {pct(MAX_DAY_MOVE)}, не берёт. Перед CPI/NFP/FOMC входов нет. Сделки на бирже не открываются.")
 
     def _report(self) -> Dict[str, Any]:
         try:
@@ -254,6 +257,8 @@ class BookBot(KB.KeyBot):
         if r and not r.get("paused"):
             when = datetime.fromtimestamp(r["slot"] / 1000, tz=RS.WARSAW).strftime("%d.%m %H:%M")
             out.append(f"Проверка {when}: стаканов {r['checked']}, подошли {r['allowed']}, вошли {r['signals']}, за {r['sec']} с")
+            if "moved" in r:
+                out.append(f"Не смотрели (за сутки больше {pct(MAX_DAY_MOVE)}): {r['moved']}")
             if r.get("passed"):
                 out.append("Чисто до тейка: " + ", ".join(f"{pct(t)} у {n}" for t, n in zip(TAKES, r["passed"])))
             if any(r["stop"]):
