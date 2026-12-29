@@ -539,3 +539,14 @@ def test_15m_weak_bot_throws_out_the_key_and_tells_the_stop_apart():
     journal.set_kv(KB.ALL.done, "[]")  # the record stays when the statistics are cleared
     assert "A: стопов 1" in "".join(bot.banned_text())
     assert "1) A лонг" in "".join(bot.banned_text())
+
+
+def test_the_short_take_bot_is_15_weak_with_its_own_group_and_records():
+    a, h = KB.ALL, KB.ALL_HALF
+    assert (h.packs_file, h.tf, h.stake, h.leverage, h.guard, h.ban_stopped, h.hide_stops, h.freeze_ms, h.open_limit, h.rsi_long) == \
+           (a.packs_file, a.tf, a.stake, a.leverage, a.guard, a.ban_stopped, a.hide_stops, a.freeze_ms, a.open_limit, a.rsi_long)
+    assert not {h.on, h.slot, h.open, h.done, h.report, h.error} & {a.on, a.slot, a.open, a.done, a.report, a.error} and h.since == 0
+    assert ("/klyuchi05", "keys05_chat_id", "key_bot_half") in TG.KEY_GROUPS
+    for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
+        cfg = json.loads((KB.PACKS_FILE.with_name(name)).read_text())["key_bot_half"]
+        assert (cfg["take_pct"], cfg["stop_pct"], cfg["enabled"]) == (0.5, 1.5, True)

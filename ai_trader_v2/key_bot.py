@@ -28,7 +28,7 @@ import threading
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -98,6 +98,10 @@ ALL = Variant(PACKS_ALL_FILE, "key3_on", "key3_slot", "key_bot_open_v2", "key_bo
               stake=10.0,
               since=1_798_506_481_000,  # owner, 2026-12-29 02:08 Warsaw: statistics cleared, counted anew
               ban_stopped=True, hide_stops=True)  # owner, 2026-12-29 06:14: a stop throws the key out and leaves the statistics
+# owner, 2026-12-29 15:11: a fifth bot, everything as on /klyuchi3 ("15 weak") with take 0.5% (the take and stop are in the config);
+# its own group /klyuchi05, its own trades and thrown-out keys
+ALL_HALF = replace(ALL, on="key7_on", slot="key7_slot", open="key7_open", done="key7_done", report="key7_report", error="key7_error",
+                   about="Все ключи (от 3 случаев), короткий тейк", mark="🎯", since=0)
 RSI_LONG, RSI_SHORT = 55.0, 45.0  # the usual corridor of Bitcoin's RSI; a Variant may have its own
 GUARD_PERIOD, GUARD_BARS, GUARD_LOW, GUARD_HIGH = 9, 8, 20.0, 80.0  # RSI(9) of the closed 15m candles, the last 2 hours
 # owner, 2026-12-29 14:56: no open-loss limit on any paper bot (before: -1.5% of all open trades added up)
