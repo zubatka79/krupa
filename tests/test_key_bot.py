@@ -701,7 +701,7 @@ def test_after_waiting_the_take_goes_to_the_next_wall_or_the_first_take_whicheve
             self.wall = wall   # the price of a big sell order further up
 
         def get(self, path, **params):
-            bids = [["99.29", "5"]] + [["89", "0.5"]] * 4
+            bids = [["99.29", "9"]] + [["89", "0.5"]] * 4
             asks = [["99.31", "1"]] + [["109", "0.5"]] * 4 + ([[str(self.wall), "9"]] if self.wall else [])
             return {"b": bids, "a": asks}
 

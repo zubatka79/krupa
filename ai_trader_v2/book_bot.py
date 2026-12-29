@@ -6,7 +6,7 @@ largest take whose way is clear. Its group: /miks. Paper only, public Bybit data
 The rule (the one of the /stakan bots):
   * the money waiting within 0.5% of the price leans to the side of the trade;
   * no order WALL_TIMES the usual one stands ahead as far as the take of the trade, and the book reaches that far;
-  * an order SHELF_TIMES the usual one stands within 0.5% behind.
+  * an order SHELF_TIMES (3) the usual one stands within 0.5% behind.
 The strongest lean goes first. A coin is busy until its trade ended, at most 40 coins at once; the news pause and
 the RSI(9) guard of Bitcoin as on all paper bots.
 """
