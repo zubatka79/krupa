@@ -490,5 +490,5 @@ def test_every_stop_since_the_launch_is_listed_with_its_entry_time():
     journal.set_kv("key53_done_v4", json.dumps([row, {**row, "s": "JUPUSDT", "manual": True}, {**row, "s": "HUSDT", "t": row["t"] + 300_000}]))
     bot = KB.KeyBot(KB.KeyConfig(enabled=True), journal, lambda t: None, packs={}, variant=KB.FIVE_ALL)
     text = "\n".join(bot.stops_text())
-    assert "С ЗАПУСКА: 2" in text and "XMR лонг · вход 29.12 01:15 · стоп 29.12 03:25" in text
-    assert "AUSDT" not in text and "JUP" not in text
+    assert "С ЗАПУСКА: 3" in text and "по стопу: 2" in text and "❌ XMR лонг · вход 29.12 01:15 · стоп 29.12 03:25" in text
+    assert "✅ A лонг" in text and "· тейк" in text and "JUP" not in text

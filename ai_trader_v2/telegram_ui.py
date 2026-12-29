@@ -632,7 +632,7 @@ class VikaTelegramUI:
 
     def _keys_kb(self, bot: Any = None) -> Dict[str, Any]:
         on = (bot or self.key_bot).is_on()
-        stops = [[{"text": "🧾 Все стопы", "callback_data": "key_stops"}]] if (bot or self.key_bot).variant.all_done else []
+        stops = [[{"text": "🧾 Вся история", "callback_data": "key_stops"}]] if (bot or self.key_bot).variant.all_done else []
         return {"inline_keyboard": [[{"text": "⏹ Остановить бота" if on else "▶️ Запустить бота", "callback_data": "key_toggle"}],
                                     [{"text": "❌ Закрыть все сделки", "callback_data": "key_close"}],
                                     _hold_row(bot or self.key_bot),
@@ -745,7 +745,7 @@ class VikaTelegramUI:
                 self._answer_callback(cq["id"], "📋 Собираю сделки")
                 VikaTelegramUI._send_trades(self, [bot], cid)
             elif cdata == "key_stops":
-                self._answer_callback(cq["id"], "🧾 Собираю стопы")
+                self._answer_callback(cq["id"], "🧾 Собираю сделки")
                 for part in bot.stops_text():
                     self.send_message(part, chat_id=cid)
             elif cdata in ("key_panel", "key_stats", "key_check"):
