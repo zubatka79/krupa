@@ -647,7 +647,8 @@ def test_a_signal_turned_down_by_the_book_waits_and_enters_when_the_way_is_clear
         buy, price = 1, 100.0
 
         def get(self, path, **params):
-            return {"b": [[str(self.price - 0.01), str(self.buy)]], "a": [[str(self.price + 0.01), "1"]]}
+            far = [[str(self.price * 0.9), "0.5"]] * 4   # small orders out of reach, so that the one below is a wall
+            return {"b": [[str(self.price - 0.01), str(self.buy)]] + far, "a": [[str(self.price + 0.01), "1"]] + [[str(self.price * 1.1), "0.5"]] * 4}
 
     cfg = KB.KeyConfig.from_cfg({"enabled": True, "take_pct": 0.5, "stop_pct": 1.0})
     bot = KB.KeyBot(cfg, Journal(), send_fn=lambda t: None, variant=KB.STAKAN)
@@ -655,7 +656,7 @@ def test_a_signal_turned_down_by_the_book_waits_and_enters_when_the_way_is_clear
     bot._queue_change(add=[wait("AUSDT")])
     api = Api()
     assert bot.look_queue(610_000, api) == [] and len(bot.queue()) == 1   # as much to buy as to sell: still waiting
-    api.buy = 1.5   # the way is clear
+    api.buy = 3   # the way is clear and a wall stands behind
     got = bot.look_queue(620_000, api)
     assert [t["s"] for t in got] == ["AUSDT"] and got[0]["waited"] == 20 and not bot.queue() and len(bot.book.open()) == 1
     bot._queue_change(add=[wait("BUSDT"), wait("CUSDT")])
@@ -670,3 +671,9 @@ def test_a_signal_turned_down_by_the_book_waits_and_enters_when_the_way_is_clear
     bot._queue_change(add=[wait("DUSDT")])
     api.price = 100.0
     assert bot.look_queue(600_000 + KB.QUEUE_MS, api) == [] and not bot.queue() and len(bot.skipped.open()) == 3   # waited too long
+
+
+def test_the_book_wants_a_clear_way_ahead_and_a_wall_behind():
+    assert not KB.book_blocks(1, 0.2, (1.0, 3.0)) and not KB.book_blocks(-1, -0.2, (3.0, 1.0)) and KB.book_blocks(1, 0.2, (1.0, 2.9))
+    assert KB.book_blocks(1, 0.2, (1.0, 1.5)) and KB.book_blocks(-1, -0.2, (1.5, 1.0))   # nothing to push off
+    assert KB.book_blocks(1, 0.2, (3.0, 3.0)) and KB.book_blocks(1, -0.2, (1.0, 3.0))
