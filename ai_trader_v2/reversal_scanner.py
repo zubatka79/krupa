@@ -65,6 +65,8 @@ BINANCE_KLINES = "https://fapi.binance.com/fapi/v1/klines"  # public, no keys: B
 BINANCE_INTERVAL = {60: "1h", 240: "4h", D_MIN: "1d", W_MIN: "1w", MONTH_MIN: "1M"}
 KV_ON = "rev_scan_on"
 KV_SLOT = "rev_scan_slot"
+# owner, 2026-12-29 01:55 Warsaw: the statistics start anew with the 7% stop limit; the old records stay in the journal
+STATS_SINCE_MS = 1_798_505_700_000
 PAPER_FRESH_MS = 90 * 60_000  # an older candle checked by hand is not a trade that could have been taken
 KV_ONLY_DIV = "rev_scan_only_div"  # one switch for all timeframes of this scanner
 KV_RULES = "rev_scan_rules"  # rules of the last scan: after a change the last closed candle is scanned again
@@ -83,6 +85,7 @@ class ScanConfig:
     big_body_atr: float = 0.8
     min_body_pct: float = 0.0     # and at least this % of price: 2.5 leaves about 1% net at the middle of the candle
     min_take_pct: float = 0.5
+    max_stop_pct: float = 0.0     # no signal when the stop (beyond the shadows) is farther than this, % (0 = no limit)
     take_pct: float = 0.0         # fixed take in % of the entry (owner, 2026-12-27: 1.2); 0 = the middle of the big candle
     tail_rejection: bool = False  # heavy volume is a plus, not a minus, when the tail is at least half of the candle
     delay_sec: int = 240          # after the 4h close, so it never competes with the trading scan
@@ -759,7 +762,7 @@ def scan(api: Any, slot_end_ms: int, cfg: ScanConfig, test: bool = False) -> Dic
         if late:  # right after the close a candle can be a few seconds late
             time.sleep(getattr(api, "retry_wait", 0.0))
             got.update(zip(late, pool.map(one, late)))
-    rejected: Dict[str, List[str]] = {"nobig": [], "shadow": [], "trend": [], "take": [], "noconf": []}
+    rejected: Dict[str, List[str]] = {"nobig": [], "shadow": [], "trend": [], "take": [], "noconf": [], "wide": []}
     checked = failed = 0
     errors: List[str] = []
     for s in syms:
@@ -777,7 +780,10 @@ def scan(api: Any, slot_end_ms: int, cfg: ScanConfig, test: bool = False) -> Dic
         if why:
             rejected[why].append(s)
         if x is not None:
-            sig.append(x)
+            if cfg.max_stop_pct and x.stop_pct > cfg.max_stop_pct:  # owner, 2026-12-29: long shadows are not taken
+                rejected["wide"].append(s)
+            else:
+                sig.append(x)
     if failed > len(syms) / 2:
         raise RuntimeError(f"не загрузилось {failed} пар из {len(syms)}")
     if cfg.take_pct > 0:
@@ -916,7 +922,7 @@ def status_report(scanners: List["ReversalScanner"], send_errors: List[str], now
                 if r.get(key):
                     lines.append(f"• нет данных {what}: {_names(r[key])}")
             rej = r["rejected"]
-            for key, why in (("take", f"цель меньше {c.min_take_pct:g}%"), ("noconf", "нет ни одного подтверждения"), ("nodiv", "нет дивергенции"),
+            for key, why in (("take", f"цель меньше {c.min_take_pct:g}%"), ("noconf", "нет ни одного подтверждения"), ("wide", f"стоп дальше {c.max_stop_pct:g}%"), ("nodiv", "нет дивергенции"),
                              ("cut", "слабые, не поместились в сообщение"), ("trend", "поглощение против старшего тренда"), ("shadow", "тень не вышла за край большой свечи"), ("nobig", "нет большой свечи перед фигурой")):
                 if rej.get(key):
                     lines.append(f"• {why}: {_names(rej[key])}")
@@ -961,7 +967,8 @@ class ReversalScanner:
         return self.cfg.enabled and str(self.journal.get_kv(self.kv_on, "1") or "1") == "1"
 
     def paper(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-        return PB.current(self.book.open()), PB.current(self.book.done())
+        since = lambda rows: [r for r in PB.current(rows) if r.get("t", 0) >= STATS_SINCE_MS]
+        return since(self.book.open()), since(self.book.done())
 
     def only_div(self) -> bool:
         return only_div(self.journal, KV_ONLY_DIV, self.cfg.only_div)

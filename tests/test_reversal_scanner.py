@@ -803,3 +803,20 @@ def test_every_signal_checks_the_coin_and_bitcoin_on_15m_1h_4h():
     assert RS.btc_block(1, names) == "✅ <b>Дивергенция BTC</b>\nЧас: RSI, стохастик\n⚠️ Дивергенция BTC против сделки: 4 часа"
     assert RS.btc_block(1, {1: (), -1: names[-1]}) == "⚠️ Дивергенция BTC против сделки: 4 часа"
     assert RS.btc_block(-1, {}) == "➖ Дивергенция BTC: нет" and "не проверена" in RS.btc_block(1, None)
+
+
+def test_signal_with_a_stop_farther_than_the_limit_is_not_taken():
+    """Owner, 2026-12-29: no signals with long shadows."""
+    found = RS.scan(_Api(_k4()), SLOT, CFG)["signals"]
+    assert found and len({x.stop_pct for x in found}) == 1
+    res = RS.scan(_Api(_k4()), SLOT, RS.replace(CFG, max_stop_pct=found[0].stop_pct - 0.01))
+    assert not res["signals"] and found[0].symbol in res["rejected"]["wide"]
+    assert RS.scan(_Api(_k4()), SLOT, RS.replace(CFG, max_stop_pct=found[0].stop_pct + 0.01))["signals"]
+
+
+def test_skaner_statistics_start_anew_with_the_stop_limit():
+    old = {"t": RS.STATS_SINCE_MS - 1, "s": "AUSDT"}
+    new = {"t": RS.STATS_SINCE_MS, "s": "BUSDT"}
+    x = RS.ReversalScanner.__new__(RS.ReversalScanner)
+    x.book = type("Book", (), {"open": lambda self: [old, new], "done": lambda self: [old, new]})()
+    assert x.paper() == ([new], [new])

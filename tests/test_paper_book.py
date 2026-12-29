@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 import numpy as np
+import pytest
 
 from ai_trader_v2 import paper_book as PB
 from ai_trader_v2 import pattern_scanner as P
@@ -18,6 +19,11 @@ from tests.test_scanner_group import _Journal, _press, _ui
 T0 = 1_798_329_600_000
 M = PB.M15_MS
 CFG = json.loads((Path(P.__file__).parent / "config_ai_trader.json").read_text())
+
+
+@pytest.fixture(autouse=True)
+def _count_old_scanner_trades(monkeypatch):
+    monkeypatch.setattr(RS, "STATS_SINCE_MS", 0)  # these trades are older than the restart of the /skaner statistics
 
 
 def _k(rows, start=T0):
