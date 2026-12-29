@@ -1,11 +1,11 @@
 """A paper bot on the order book alone, "Микс" (owner, 2026-12-29 20:26-20:28): no keys and no candle signals. Once a minute
-the book of every altcoin perpetual with enough turnover is read; a coin is entered to the side the book allows. One entry is
-counted three times at once, with take 0.5%, 1% and 1.5% (stop 1.5% for all three), each on its own deposit, to see which
-take works. Its group: /miks. Paper only, public Bybit data, never touches trades.
+the book of every altcoin perpetual with enough turnover is read; a coin is entered to the side the book allows. Three takes, 0.5%, 1%
+and 1.5% (stop 1.5% for all), each on its own deposit; since 20:44 the same day each take has its own check of the way, so
+one coin gets only the trades whose way is clear. Its group: /miks. Paper only, public Bybit data, never touches trades.
 
 The rule (the one of the /stakan bots):
   * the money waiting within 0.5% of the price leans to the side of the trade;
-  * no order WALL_TIMES the usual one stands within 0.5% ahead;
+  * no order WALL_TIMES the usual one stands ahead as far as the take of the trade, and the book reaches that far;
   * an order SHELF_TIMES the usual one stands within 0.5% behind.
 The strongest lean goes first. A coin is busy until all three of its trades ended, at most 40 coins at once; the news pause and
 the RSI(9) guard of Bitcoin as on all paper bots.
@@ -77,8 +77,8 @@ def pct(x: float) -> str:
     return f"{x:g}".replace(".", ",") + "%"
 
 
-def judge(book: Book) -> Optional[Tuple[int, float, float]]:
-    """(side, middle price, lean) when the book allows a trade, else None."""
+def judge(book: Book, take_pct: float) -> Optional[Tuple[int, float, float]]:
+    """(side, middle price, lean) when the book allows a trade with this take, else None."""
     bids, asks = book
     if not bids or not asks:
         return None
@@ -89,7 +89,12 @@ def judge(book: Book) -> Optional[Tuple[int, float, float]]:
     if buy == sell:
         return None
     side = 1 if buy > sell else -1
-    ahead, behind = (near_asks, near_bids) if side > 0 else (near_bids, near_asks)
+    reach = take_pct / 100
+    ahead_rows = asks if side > 0 else bids
+    if not any(side * (p / mid - 1) >= reach for p, _q in ahead_rows):
+        return None  # the book ends before the take: the way is not seen
+    ahead = [p * q for p, q in ahead_rows if side * (p / mid - 1) <= reach + 1e-12]
+    behind = near_bids if side > 0 else near_asks
     usual = sum(p * q for p, q in bids + asks) / len(bids + asks)
     if max(ahead, default=0.0) >= KB.WALL_TIMES * usual or max(behind, default=0.0) < KB.SHELF_TIMES * usual:
         return None
@@ -164,9 +169,10 @@ class BookBot(KB.KeyBot):
         data = self.books(api)
         allowed = []
         for sym, book in data.items():
-            got = judge(book)
+            got = judge(book, TAKES[0])  # the nearest take has the easiest way: without it there is no other
             if got and not stop[0 if got[0] > 0 else 1]:
                 allowed.append((abs(got[2]), sym, got))
+        passed = [sum(judge(data[sym], take) is not None for _s, sym, _g in allowed) for take in TAKES]
         busy = {t["s"] for t in self.book.open()}
         room = self.most_open() - self.coins_open()
         entered, trades, lines = [], [], []
@@ -176,33 +182,34 @@ class BookBot(KB.KeyBot):
             if sym in busy:
                 continue
             book = self._one(api, sym)  # the whole reading takes a while: the price and the book of the entry are read again
-            now = judge(book) if book else None
+            now = judge(book, TAKES[0]) if book else None
             if not now or now[0] != side:
                 continue
             _side, price, lean = now
             at = now_ms + int((time.time() - started) * 1000)
             sl = price * (1 - side * self.cfg.stop_pct / 100)
-            for take in TAKES:
+            takes = [take for take in TAKES if judge(book, take)]
+            for take in takes:
                 t = PB.trade(sym, side, 5, "тейк " + pct(take), at, price, price * (1 + side * take / 100), sl,
                              leg=take, ob=round(lean, 3), at=at)
                 t["next"] = at // M5_MS * M5_MS  # the candle of the entry is looked at too
                 trades.append(t)
             entered.append(sym)
-            lines.append(f"{'🟢 лонг' if side > 0 else '🔴 шорт'} {RS._link(sym)} <code>{RS._px(price)}</code> · стоп {RS._px(sl)}")
+            lines.append(f"{'🟢 лонг' if side > 0 else '🔴 шорт'} {RS._link(sym)} <code>{RS._px(price)}</code> · тейк {' / '.join(pct(x) for x in takes)} · стоп {RS._px(sl)}")
         self.book.add(trades)
         when = datetime.fromtimestamp(now_ms / 1000, tz=RS.WARSAW).strftime("%d.%m %H:%M")
-        head = f"{self.variant.mark} <b>{when}</b> · стакан · входов {len(lines)} · на бумаге · тейки 0,5 / 1 / 1,5%"
+        head = f"{self.variant.mark} <b>{when}</b> · стакан · входов {len(lines)} · на бумаге"
         for i in range(0, len(lines), 20):
             self.send_fn("\n".join([head] + lines[i:i + 20]))
-        self.journal.set_kv(self.variant.report, json.dumps({**report, "checked": len(data), "allowed": len(allowed), "signals": len(entered),
+        self.journal.set_kv(self.variant.report, json.dumps({**report, "checked": len(data), "allowed": len(allowed), "passed": passed, "signals": len(entered),
                                                              "stop": list(stop), "sec": int(time.time() - started)}))
         self.journal.set_kv(self.variant.error, "")
         return entered
 
     # ---- texts for the buttons
     def panel_head(self) -> str:
-        return (f"{self.variant.mark} <b>МИКС: бумажный бот только на стакане</b>\nБез ключей. Один вход считается с тейком 0,5%, 1% и 1,5%, "
-                f"стоп {pct(self.cfg.stop_pct)}. Раз в минуту смотрит стаканы всех монет.\nПеред CPI/NFP/FOMC входов нет. Сделки на бирже не открываются.")
+        return (f"{self.variant.mark} <b>МИКС: бумажный бот только на стакане</b>\nБез ключей. Тейки 0,5%, 1% и 1,5%: каждый берётся, только если до него в стакане чисто. "
+                f"Стоп {pct(self.cfg.stop_pct)}. Раз в минуту смотрит стаканы всех монет.\nПеред CPI/NFP/FOMC входов нет. Сделки на бирже не открываются.")
 
     def _report(self) -> Dict[str, Any]:
         try:
@@ -232,6 +239,8 @@ class BookBot(KB.KeyBot):
         if r and not r.get("paused"):
             when = datetime.fromtimestamp(r["slot"] / 1000, tz=RS.WARSAW).strftime("%d.%m %H:%M")
             out.append(f"Проверка {when}: стаканов {r['checked']}, подошли {r['allowed']}, вошли {r['signals']}, за {r['sec']} с")
+            if r.get("passed"):
+                out.append("Чисто до тейка: " + ", ".join(f"{pct(t)} у {n}" for t, n in zip(TAKES, r["passed"])))
             if any(r["stop"]):
                 out.append("RSI биткоина на краю: " + ("лонги остановлены" if r["stop"][0] else "шорты остановлены"))
         return "\n".join(out)

@@ -10,10 +10,10 @@ from tests.test_key_bot import Journal
 M15 = 900_000
 
 
-def book(shelf=50.0, wall_at=None, depth=1.5):
+def book(shelf=50.0, wall_at=None, depth=2.0):
     """Price 100; bids heavier than asks, one big bid just under the price."""
-    bids = [(99.99 - i * 0.05, 2.0) for i in range(int(depth / 0.05))]
-    asks = [(100.01 + i * 0.05, 1.0) for i in range(int(depth / 0.05))]
+    bids = [(99.99 - i * 0.05, 2.0) for i in range(int(depth / 0.05) + 1)]
+    asks = [(100.01 + i * 0.05, 1.0) for i in range(int(depth / 0.05) + 1)]
     bids[1] = (bids[1][0], shelf)
     if wall_at:
         asks.append((100.0 + wall_at, 50.0))
@@ -36,13 +36,26 @@ class Api:
         return np.array([[t + i * M15, 100, 101, 99, 100 + (i % 2), 1] for i in range(200)], dtype=float)
 
 
-def test_the_book_alone_decides_the_side_and_needs_a_clear_way_and_a_shelf():
-    side, mid, lean = BB.judge(book())
+def test_each_take_needs_its_own_clear_way_and_a_shelf_behind():
+    side, mid, lean = BB.judge(book(), 1.5)
     assert side == 1 and abs(mid - 100) < 0.01 and lean > 0
     mirrored = tuple([(200 - p, q) for p, q in rows] for rows in (book()[1], book()[0]))
-    assert BB.judge(mirrored)[0] == -1
-    assert BB.judge(book(wall_at=0.3)) is None and BB.judge(book(wall_at=0.8)) is not None
-    assert BB.judge(book(shelf=2.0)) is None          # no shelf behind
+    assert BB.judge(mirrored, 1.5)[0] == -1
+    assert [BB.judge(book(wall_at=0.8), t) is not None for t in BB.TAKES] == [True, False, False]
+    assert [BB.judge(book(wall_at=1.2), t) is not None for t in BB.TAKES] == [True, True, False]
+    assert [BB.judge(book(depth=1.2), t) is not None for t in BB.TAKES] == [True, True, False]  # the way is not seen
+    assert BB.judge(book(shelf=2.0), 0.5) is None     # no shelf behind
+
+
+def test_miks_opens_only_the_takes_whose_way_is_clear():
+    class Walled(Api):
+        def get(self, path, **p):
+            bids, asks = book(wall_at=1.2, depth=2.0)
+            return {"b": bids, "a": asks}
+
+    bot = BB.BookBot(KB.KeyConfig(enabled=True, stop_pct=1.5), Journal(), [].append, api=Walled())
+    assert bot.run(1_798_600_000_000) == ["AUSDT"] and [t["tp"] for t in bot.book.open()] == [0.5, 1.0]
+    assert "0,5% у 1, 1% у 1, 1,5% у 0" in bot.status()
 
 
 def test_miks_counts_one_entry_with_three_takes_each_on_its_own_deposit():
