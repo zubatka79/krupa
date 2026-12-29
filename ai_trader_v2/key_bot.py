@@ -752,17 +752,18 @@ class KeyBot:
         return keep(self.book.open()), done
 
     def stops_text(self) -> List[str]:
-        """Every stop since the launch of the bot, the cleared statistics too (owner, 2026-12-29), with the entry time:
+        """Every take and stop since the launch of the bot, the cleared statistics too (owner, 2026-12-29), with the entry time:
         the key of a trade is not recorded and is found again from the candles of that moment. In parts Telegram takes."""
         rows: Dict[Tuple[str, int, int], Dict[str, Any]] = {}
         for name in self.variant.all_done:
             for t in PB.PaperBook(self.journal, "", name).done():
-                if not t["win"] and not t.get("manual"):
+                if not t.get("manual"):
                     rows[(t["s"], t["side"], t["t"])] = t
-        parts = [f"🧾 <b>ВСЕ СТОПЫ С ЗАПУСКА: {len(rows)}</b>"]
+        wins = sum(t["win"] for t in rows.values())
+        parts = [f"🧾 <b>ВСЕ СДЕЛКИ С ЗАПУСКА: {len(rows)}</b>\nПо тейку: {wins}, по стопу: {len(rows) - wins}"]
         for t in sorted(rows.values(), key=lambda t: t["t"]):
-            line = (f"{t['s'].removesuffix('USDT')} {'лонг' if t['side'] > 0 else 'шорт'} · вход {PB._when(t['t'])}"
-                    f" · стоп {PB._when(t['end'])}")
+            line = (f"{'✅' if t['win'] else '❌'} {t['s'].removesuffix('USDT')} {'лонг' if t['side'] > 0 else 'шорт'} · вход {PB._when(t['t'])}"
+                    f" · {'тейк' if t['win'] else 'стоп'} {PB._when(t['end'])}")
             if len(parts[-1]) + len(line) + 1 > PB.PART:
                 parts.append(line)
             else:
