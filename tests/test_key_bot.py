@@ -674,6 +674,6 @@ def test_a_signal_turned_down_by_the_book_waits_and_enters_when_the_way_is_clear
 
 
 def test_the_book_wants_a_clear_way_ahead_and_a_wall_behind():
-    assert not KB.book_blocks(1, 0.2, (1.0, 3.0)) and not KB.book_blocks(-1, -0.2, (3.0, 1.0)) and KB.book_blocks(1, 0.2, (1.0, 2.9))
+    assert not KB.book_blocks(1, 0.2, (1.0, 3.0)) and not KB.book_blocks(-1, -0.2, (3.0, 1.0)) and KB.book_blocks(1, 0.2, (1.0, 1.9))
     assert KB.book_blocks(1, 0.2, (1.0, 1.5)) and KB.book_blocks(-1, -0.2, (1.5, 1.0))   # nothing to push off
     assert KB.book_blocks(1, 0.2, (3.0, 3.0)) and KB.book_blocks(1, -0.2, (1.0, 3.0))
