@@ -827,7 +827,7 @@ class KeyBot:
 
     def banned_log(self) -> List[List[Any]]:
         """Every thrown-out key: side, key, the coin and the time of the stop that threw it out. Never cleared."""
-        return json.loads(self.journal.get_kv(self.variant.on + "_banned_log", "") or "[]")
+        return json.loads(self.journal.get_kv(self.variant.on + self.variant.records + "_banned_log", "") or "[]")
 
     def _watch_btc(self, k15: np.ndarray, corridor: Optional[float] = None, allow: Optional[Tuple[bool, bool]] = None,
                    stop: Tuple[bool, bool] = (False, False), api: Any = None, slot: int = 0) -> None:
