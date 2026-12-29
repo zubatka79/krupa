@@ -12,7 +12,8 @@ future; this paper run is the check. A second bot (/klyuchi3, key_packs_all.npz)
 
 All four bots take a side only with Bitcoin (owner, 2026-12-28 evening): RSI(14) of Bitcoin on the closed 15m candle above
 60 - longs only, below 40 - shorts only, in between - no new trades; no shorts within 2 hours of RSI(9) under 20, no longs
-within 2 hours of it over 80. Open paper trades are not touched.
+within 2 hours of it over 80. Open paper trades are not touched. All of them take a side only from the second closed 15m
+candle in a row beyond the level (owner, 2026-12-29).
 
 Two more bots on 5m candles (owner, 2026-12-28): /klyuchi5 (key_packs_5m.npz, keys from 8 cases on 5 days) and /klyuchi53
 (key_packs_5m_all.npz, from 3 cases), take 1% and stop 1% (/klyuchi53: one trade 10 $, leverage 20). Their key has 6 more
@@ -78,6 +79,7 @@ class Variant:
     rsi_long: float = 60.0      # longs only above it
     rsi_short: float = 40.0     # shorts only below it
     leverage: int = 10
+    confirm: int = 2            # closed candles in a row the RSI has to stay beyond the level before a side is taken
     guard: bool = True         # no shorts after a bottom and no longs after a top of Bitcoin (guard_blocks)
 
 
@@ -365,6 +367,14 @@ def divergences(k: np.ndarray, name: str) -> List[str]:
     return out
 
 
+def first_candle(rsi: float, prev: Any, variant: Variant) -> bool:
+    """The RSI has just gone beyond a level and the bot waits for one more candle."""
+    if variant.confirm < 2 or prev is None:
+        return False
+    now, before = btc_allows(rsi, variant.rsi_long, variant.rsi_short), btc_allows(prev, variant.rsi_long, variant.rsi_short)
+    return any(now) and now != before
+
+
 def btc_words(rsi: float, variant: Variant = STRONG, blocked: Any = (False, False)) -> str:
     longs, shorts = btc_allows(rsi, variant.rsi_long, variant.rsi_short)
     head = f"RSI биткоина за {variant.rsi_tf} минут {rsi:.0f}: "
@@ -536,9 +546,13 @@ class KeyBot:
             corridor = corridor[corridor[:, 0] + step_c <= end]
             if not len(corridor) or corridor[-1, 0] != end - step_c:
                 raise RuntimeError(f"нет закрытой свечи BTC {v.rsi_tf} минут")
-        btc["rsi"] = float(_rsi(corridor[:, 4])[-1])
+        line = _rsi(corridor[:, 4])
+        btc["rsi"], prev = float(line[-1]), float(line[-2])
         stop = guard_blocks(k15[:, 4]) if v.guard else (False, False)
         may_long, may_short = btc_allows(btc["rsi"], v.rsi_long, v.rsi_short)
+        if v.confirm > 1:  # owner, 2026-12-29: not on the first candle beyond the level
+            before = btc_allows(prev, v.rsi_long, v.rsi_short)
+            may_long, may_short = may_long and before[0], may_short and before[1]
         allow = (may_long and not stop[0], may_short and not stop[1])
         self._watch_btc(k15, btc["rsi"], allow, stop, api, slot)
         limit = self.variant.open_limit
@@ -546,7 +560,7 @@ class KeyBot:
             total = self.open_sum(api, slot)
             if self._hold(total):  # stays until the owner lifts it himself
                 self.journal.set_kv(self.variant.report, json.dumps({"slot": slot, "paused": False, "checked": 0, "signals": 0, "errors": 0,
-                                                                     "sec": int(time.time() - started), "rsi": btc["rsi"], "stop": stop, "held": total}))
+                                                                     "sec": int(time.time() - started), "rsi": btc["rsi"], "prev": prev, "stop": stop, "held": total}))
                 self.journal.set_kv(self.variant.error, "")
                 return []
         busy = {t["s"] for t in self.book.open()}
@@ -597,7 +611,7 @@ class KeyBot:
         for text in messages(found, slot, self.variant.mark, tf):
             self.send_fn(text)
         self.journal.set_kv(self.variant.report, json.dumps({"slot": slot, "paused": False, "checked": len(checked), "signals": len(found),
-                                                   "errors": len(errors), "sec": int(time.time() - started), "rsi": btc["rsi"], "stop": stop}))
+                                                   "errors": len(errors), "sec": int(time.time() - started), "rsi": btc["rsi"], "prev": prev, "stop": stop}))
         self.journal.set_kv(self.variant.error, "")
         logger.info("Key bot: %d coins, %d signals", len(checked), len(found))
         return found
@@ -743,6 +757,8 @@ class KeyBot:
         v, stop = self.variant, r.get("stop") or (False, False)
         longs, shorts = btc_allows(r["rsi"], v.rsi_long, v.rsi_short)
         now = f"RSI биткоина {r['rsi']:.0f}"
+        if first_candle(r["rsi"], r.get("prev"), v):
+            return f"⏸ <b>ПАУЗА</b>: {now}, это первая свеча за уровнем, ждёт вторую"
         if not (longs or shorts):
             return f"⏸ <b>ПАУЗА</b>: {now}, ждёт выше {v.rsi_long:g} (лонги) или ниже {v.rsi_short:g} (шорты)"
         if longs and stop[0]:
@@ -769,7 +785,9 @@ class KeyBot:
                        if "held" in r else
                        f"свеча {t}: монет {r['checked']}, сигналов {r['signals']}, не загрузились {r['errors']}, за {r['sec']} с")
             if "rsi" in r:
-                out.append(btc_words(r["rsi"], self.variant, r.get("stop", (False, False))))
+                out.append(f"RSI биткоина за {self.variant.rsi_tf} минут {r['rsi']:.0f}: ждём вторую свечу, новых сделок нет"
+                           if first_candle(r["rsi"], r.get("prev"), self.variant) else
+                           btc_words(r["rsi"], self.variant, r.get("stop", (False, False))))
         elif not err:
             out.append("ещё не проверял")
         return "\n".join(out)

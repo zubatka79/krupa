@@ -424,3 +424,16 @@ def test_divergence_says_its_direction_and_each_candle_once():
     sent.clear()
     bot._watch_btc(later, api=Higher(), slot=slot)
     assert not any("Дивергенция" in x for x in sent)
+
+
+def test_every_bot_waits_for_the_second_candle(monkeypatch):
+    assert [v.confirm for v in (KB.STRONG, KB.ALL, KB.FIVE, KB.FIVE_ALL)] == [2, 2, 2, 2]
+    assert KB.first_candle(62, 55, KB.FIVE) and not KB.first_candle(62, 61, KB.FIVE) and KB.first_candle(38, 45, KB.ALL)
+    for line, waits in (([50.0, 55.0, 62.0], True), ([50.0, 61.0, 62.0], False), ([50.0, 45.0, 38.0], True)):
+        journal, sent = Journal(), []
+        bot = KB.KeyBot(KB.KeyConfig(enabled=True, workers=1), journal, sent.append, api=Api5(), packs={}, variant=KB.FIVE)
+        real = KB._rsi
+        monkeypatch.setattr(KB, "_rsi", lambda c, n=14: np.r_[real(c, n)[:-3], line] if n == 14 else real(c, n))
+        bot.run(SLOT)
+        monkeypatch.setattr(KB, "_rsi", real)
+        assert ("ждёт вторую" in bot.state_line()) is waits and ("ждём вторую" in bot.status()) is waits
