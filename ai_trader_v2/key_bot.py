@@ -461,10 +461,10 @@ WALL_TIMES = 2.0  # a wall: one order this many times the usual (average) one of
 SHELF_TIMES = 2.0  # the wall behind the trade, that it pushes off from (owner, 2026-12-29 17:34: 3 was too much)
 
 
-def book_lean(api: Any, symbol: str) -> Tuple[float, float, Tuple[float, float]]:
-    """(lean, middle price, walls), right now. Lean from -1 to 1: the money waiting to buy against the money waiting to sell within
+def book_lean(api: Any, symbol: str) -> Tuple[float, float, Tuple[float, float], Tuple[float, float]]:
+    """(lean, middle price, walls, reach), right now. Lean from -1 to 1: the money waiting to buy against the money waiting to sell within
     BOOK_BAND. Walls: the biggest order in the way of a long (above the price) and of a short (below), within BOOK_BAND, counted in
-    usual orders."""
+    usual orders. Reach: how far in %, above and below, the first wall beyond BOOK_BAND stands; infinity with no wall seen."""
     got = api.get("/v5/market/orderbook", category="linear", symbol=symbol, limit=200)
     bids, asks = [(float(p), float(q)) for p, q in got["b"]], [(float(p), float(q)) for p, q in got["a"]]
     mid = (max(p for p, _q in bids) + min(p for p, _q in asks)) / 2
@@ -473,7 +473,11 @@ def book_lean(api: Any, symbol: str) -> Tuple[float, float, Tuple[float, float]]
     buy, sell = sum(near_bids), sum(near_asks)
     usual = sum(p * q for p, q in bids + asks) / len(bids + asks)
     walls = (max(near_asks, default=0.0) / (usual + 1e-12), max(near_bids, default=0.0) / (usual + 1e-12))
-    return (buy - sell) / (buy + sell + 1e-12), mid, walls
+    reach = []
+    for rows in (asks, bids):
+        far = [abs(p / mid - 1) * 100 for p, q in rows if abs(p / mid - 1) > BOOK_BAND and p * q >= WALL_TIMES * usual]
+        reach.append(min(far, default=float("inf")))
+    return (buy - sell) / (buy + sell + 1e-12), mid, walls, (reach[0], reach[1])
 
 
 # owner, 2026-12-29 17:21: a signal the book turns down waits in a queue instead of being dropped at once
@@ -590,7 +594,7 @@ class KeyBot:
                    or bool(self.news_pause and self.news_pause(datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc))))
             if not off:
                 try:
-                    lean, price, walls = book_lean(api, sym)
+                    lean, price, walls, reach = book_lean(api, sym)
                 except Exception as exc:
                     logger.info("Key bot queue %s: %s", sym, exc)
                     continue
@@ -612,7 +616,11 @@ class KeyBot:
                     self.skipped.add([{**row, "skip": True}])
             else:
                 step = t["tf"] * 60_000
-                got = PB.trade(sym, side, t["tf"], NAME, t["t"], price, price * (1 + side * self.cfg.take_pct / 100),
+                # owner, 2026-12-29 17:46: after waiting the take goes up to the next wall or to the take of the signal,
+                # whichever is nearer, never less than the bot's own take
+                first = side * (t["take"] / price - 1) * 100
+                take = max(self.cfg.take_pct, min(first, reach[0 if side > 0 else 1]))
+                got = PB.trade(sym, side, t["tf"], NAME, t["t"], price, price * (1 + side * take / 100),
                                price * (1 - side * self.cfg.stop_pct / 100), key=t["key"], ob=round(lean, 3), wall=round(wall, 1),
                                waited=max((now_ms - (t["until"] - QUEUE_MS)) // 1000, 0))
                 got["next"] = now_ms // step * step  # the candle of the entry is looked at too
@@ -762,7 +770,7 @@ class KeyBot:
                 price = float(k[-1, 4])
                 extra_fields: Dict[str, Any] = {"key": key}
                 if self.variant.book_filter:
-                    lean, price, walls = book_lean(api, sym)  # in at the price of the moment the book was read
+                    lean, price, walls, _reach = book_lean(api, sym)  # in at the price of the moment the book was read
                     wall = walls[0 if side > 0 else 1]
                     extra_fields.update(ob=round(lean, 3), wall=round(wall, 1), skip=book_blocks(side, lean, walls))
                 return PB.trade(sym, side, tf, NAME, slot, price, price * (1 + side * self.cfg.take_pct / 100),
