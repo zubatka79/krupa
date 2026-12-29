@@ -473,6 +473,15 @@ def book_lean(api: Any, symbol: str) -> Tuple[float, float, Tuple[float, float]]
     return (buy - sell) / (buy + sell + 1e-12), mid, walls
 
 
+# owner, 2026-12-29 17:21: a signal the book turns down waits in a queue instead of being dropped at once
+QUEUE_MS = 5 * 60_000   # for this long
+QUEUE_LOOK_MS = 10_000  # the book is looked at again this often
+
+
+def book_blocks(side: int, lean: float, wall: float) -> bool:
+    return bool(side * lean <= 0 or wall >= WALL_TIMES)
+
+
 def side_of(codes: Tuple[int, int], fired: Tuple[bool, bool], pack: Tuple[np.ndarray, np.ndarray]) -> int:
     """1 long, -1 short, 0 none; long first, as in the picking."""
     for s, side in ((0, 1), (1, -1)):
@@ -529,6 +538,8 @@ class KeyBot:
         self.linked = linked  # is there a Telegram group; without one nothing is scanned
         self.variant = variant
         self.book = PB.PaperBook(journal, variant.open, variant.done)
+        self._queue_lock = threading.Lock()
+        self._watching, self._looked = False, 0
         # the signals the order book turned down, followed the same way, to see whether the filter helps
         self.skipped = PB.PaperBook(journal, variant.open + "_skip", variant.done + "_skip")
         self.candles = candles or Candles()  # shared between the bots: the same coins are loaded once
@@ -547,11 +558,70 @@ class KeyBot:
     def set_on(self, on: bool) -> None:
         self.journal.set_kv(self.variant.on, "1" if on else "0")
 
+    def queue(self) -> List[Dict[str, Any]]:
+        """The signals waiting for the book to clear the way; kept in the journal, so a restart does not lose them."""
+        return json.loads(self.journal.get_kv(self.variant.open + "_wait", "") or "[]")
+
+    def _queue_change(self, add: List[Dict[str, Any]] = [], drop: List[Dict[str, Any]] = []) -> None:
+        with self._queue_lock:
+            gone = {(t["s"], t["t"]) for t in drop}
+            rows = [t for t in self.queue() if (t["s"], t["t"]) not in gone]
+            rows += [t for t in add if t["s"] not in {x["s"] for x in rows}]
+            self.journal.set_kv(self.variant.open + "_wait", json.dumps(rows))
+
+    def look_queue(self, now_ms: int, api: Any) -> List[Dict[str, Any]]:
+        """Enter the waiting signals whose way is clear now. One that waited too long, or whose price left by half the take, or that
+        may no longer be taken, goes to the turned-down ones and is followed from its own price. Returns the entered ones."""
+        entered: List[Dict[str, Any]] = []
+        for t in self.queue():
+            row = {a: b for a, b in t.items() if a not in ("until", "skip")}
+            side, sym = t["side"], t["s"]
+            off = (now_ms >= t["until"] or not self.is_on() or (side, t["key"]) in self.ban_stopped()
+                   or bool(self.news_pause and self.news_pause(datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc))))
+            if not off:
+                try:
+                    lean, price, walls = book_lean(api, sym)
+                except Exception as exc:
+                    logger.info("Key bot queue %s: %s", sym, exc)
+                    continue
+                wall = walls[0 if side > 0 else 1]
+                off = abs(price / t["entry"] - 1) * 100 >= self.cfg.take_pct / 2  # the price is gone
+                if not off and book_blocks(side, lean, wall):
+                    continue
+            if not off and (sym in {x["s"] for x in self.book.open()} or len(self.paper()[0]) >= self.most_open()):
+                off = True
+            if off:
+                if sym not in {x["s"] for x in self.skipped.open()}:  # one followed trade of a coin at a time
+                    self.skipped.add([{**row, "skip": True}])
+            else:
+                step = t["tf"] * 60_000
+                got = PB.trade(sym, side, t["tf"], NAME, t["t"], price, price * (1 + side * self.cfg.take_pct / 100),
+                               price * (1 - side * self.cfg.stop_pct / 100), key=t["key"], ob=round(lean, 3), wall=round(wall, 1),
+                               waited=max((now_ms - (t["until"] - QUEUE_MS)) // 1000, 0))
+                got["next"] = now_ms // step * step  # the candle of the entry is looked at too
+                self.book.add([got])
+                entered.append(got)
+            self._queue_change(drop=[t])
+        return entered
+
+    def _watch_queue(self, now_ms: int) -> None:
+        try:
+            got = self.look_queue(now_ms, self.api or RS.BybitPublic(self.cfg.requests_per_sec))
+            for text in messages(got, now_ms, self.variant.mark, self.variant.tf):
+                self.send_fn(text + "\n⏱ вошли из очереди")
+        except Exception as exc:
+            logger.warning("Key bot queue failed (no trading impact): %s", exc)
+        finally:
+            self._watching = False
+
     def tick(self, now_ms: int) -> bool:
         """Called by the scanner clock; starts a background thread after a candle close. Never raises."""
         try:
             if not self.cfg.enabled:
                 return False
+            if self.variant.book_filter and not self._watching and now_ms - self._looked >= QUEUE_LOOK_MS and self.queue():
+                self._watching, self._looked = True, now_ms
+                threading.Thread(target=self._watch_queue, args=(now_ms,), name="key-queue", daemon=True).start()
             step = self.variant.tf * 60_000
             slot = now_ms // step * step
             if not self.is_on() or (self.linked and not self.linked()):
@@ -637,7 +707,7 @@ class KeyBot:
                                                                      "sec": int(time.time() - started), "rsi": btc["rsi"], "prev": prev, "stop": stop, "held": total}))
                 self.journal.set_kv(self.variant.error, "")
                 return []
-        busy = {t["s"] for t in self.book.open()}
+        busy = {t["s"] for t in self.book.open()} | {t["s"] for t in self.queue()}
         if self.variant.freeze_ms:
             busy |= {t["s"] for t in self.book.done()
                      if not t["win"] and not t.get("manual") and slot - t["end"] < self.variant.freeze_ms}
@@ -677,7 +747,7 @@ class KeyBot:
                 if self.variant.book_filter:
                     lean, price, walls = book_lean(api, sym)  # in at the price of the moment the book was read
                     wall = walls[0 if side > 0 else 1]
-                    extra_fields.update(ob=round(lean, 3), wall=round(wall, 1), skip=bool(side * lean <= 0 or wall >= WALL_TIMES))
+                    extra_fields.update(ob=round(lean, 3), wall=round(wall, 1), skip=book_blocks(side, lean, wall))
                 return PB.trade(sym, side, tf, NAME, slot, price, price * (1 + side * self.cfg.take_pct / 100),
                                 price * (1 - side * self.cfg.stop_pct / 100), **extra_fields)
             except Exception as exc:
@@ -688,8 +758,8 @@ class KeyBot:
         todo = [(s, p) for s, p in self.packs().items() if s not in busy]
         with ThreadPoolExecutor(max_workers=max(self.cfg.workers, 1), thread_name_prefix="key-load") as pool:
             found = [x for x in pool.map(one, todo) if x]
-        waiting = {t["s"] for t in self.skipped.open()}
-        self.skipped.add([x for x in found if x.get("skip") and x["s"] not in waiting])
+        until = int(time.time() * 1000) + QUEUE_MS
+        self._queue_change(add=[{**x, "until": until} for x in found if x.get("skip")])
         found = [x for x in found if not x.get("skip")]
         found = found[:max(self.most_open() - len(self.paper()[0]), 0)]  # what the deposit holds
         self.book.add(found)
@@ -985,7 +1055,10 @@ class KeyBot:
         """What the order book turned down and how that would have ended."""
         rows, wait = self.skipped.done(), len(self.skipped.open())
         wins = sum(r["win"] for r in rows)
-        out = (f"📚 <b>Стакан не пустил: {len(rows) + wait}</b>\nИз них было бы: тейк {wins}, стоп {len(rows) - wins}, "
+        late = [t for t in self.book.done() if "waited" in t and not t.get("manual")]
+        won = sum(t["win"] for t in late)
+        out = (f"⏱ <b>Очередь</b>: сейчас ждут {len(self.queue())}. Вошли из очереди и закрылись: тейк {won}, стоп {len(late) - won}\n\n"
+               f"📚 <b>Стакан не пустил: {len(rows) + wait}</b>\nИз них было бы: тейк {wins}, стоп {len(rows) - wins}, "
                 f"ещё идут {wait}\nСо стенкой на пути: {sum(t.get('wall', 0) >= WALL_TIMES for t in rows + self.skipped.open())}")
         # owner, 2026-12-29 17:16: how the trades ended by the size of the wall, both those taken and those turned down
         seen = [t for t in self.book.done() + rows if "wall" in t and not t.get("manual")]

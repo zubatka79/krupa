@@ -626,6 +626,41 @@ def test_the_book_totals_split_the_trades_by_the_size_of_the_wall():
     bot = KB.KeyBot.__new__(KB.KeyBot)
     bot.book = Rows([{"wall": 1.5, "win": 1}])
     bot.skipped = Rows([{"wall": 2.0, "win": 0}, {"wall": 4.9, "win": 1}, {"wall": 12.0, "win": 0}])
+    bot.queue = lambda: []
     text = bot.book_line()
     for line in ("меньше 2 раз: тейк 1, стоп 0", "от 2 до 3 раз: тейк 0, стоп 1", "от 3 до 5 раз: тейк 1, стоп 0", "5 раз и больше: тейк 0, стоп 1"):
         assert line in text
+
+
+def test_a_signal_turned_down_by_the_book_waits_and_enters_when_the_way_is_clear():
+    class Journal:
+        def __init__(self):
+            self.kv = {}
+
+        def get_kv(self, k, d=None):
+            return self.kv.get(k, d)
+
+        def set_kv(self, k, v):
+            self.kv[k] = v
+
+    class Api:
+        buy, price = 1, 100.0
+
+        def get(self, path, **params):
+            return {"b": [[str(self.price - 0.01), str(self.buy)]], "a": [[str(self.price + 0.01), "1"]]}
+
+    cfg = KB.KeyConfig.from_cfg({"enabled": True, "take_pct": 0.5, "stop_pct": 1.0})
+    bot = KB.KeyBot(cfg, Journal(), send_fn=lambda t: None, variant=KB.STAKAN)
+    wait = lambda sym: {**KB.PB.trade(sym, 1, 5, "k", 600_000, 100.0, 100.5, 99.0, key=7, ob=-0.1, wall=3.0, skip=True), "until": 900_000}
+    bot._queue_change(add=[wait("AUSDT")])
+    api = Api()
+    assert bot.look_queue(610_000, api) == [] and len(bot.queue()) == 1   # as much to buy as to sell: still waiting
+    api.buy = 1.5   # the way is clear
+    got = bot.look_queue(620_000, api)
+    assert [t["s"] for t in got] == ["AUSDT"] and got[0]["waited"] == 20 and not bot.queue() and len(bot.book.open()) == 1
+    bot._queue_change(add=[wait("BUSDT"), wait("CUSDT")])
+    api.price = 100.4   # gone by more than half the take
+    assert bot.look_queue(630_000, api) == [] and not bot.queue() and len(bot.skipped.open()) == 2
+    bot._queue_change(add=[wait("DUSDT")])
+    api.price = 100.0
+    assert bot.look_queue(900_000, api) == [] and not bot.queue() and len(bot.skipped.open()) == 3   # waited too long
