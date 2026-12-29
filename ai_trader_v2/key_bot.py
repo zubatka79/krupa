@@ -55,7 +55,8 @@ PACKS_ALL_FILE = Path(__file__).with_name("key_packs_all.npz")
 
 # taken out by the owner on 28.12.2026: jumpy coins, NEAR, the thin H and HOME
 REMOVED = frozenset(c + "USDT" for c in ("EVAA BTW AKE INIT JCT BLESS FIGHT SKYAI1 IDOL POWER O EDEN RIVER UAI ICNT PIEVERSE MMT "
-                                        "ESPORTS Q STRK CAP CASHCAT JELLYJELLY AT NEAR H HOME").split())
+                                        "ESPORTS Q STRK CAP CASHCAT JELLYJELLY AT NEAR H HOME "
+                                        "ARC").split())  # ARC: owner, 2026-12-29 22:01
 
 
 @dataclass(frozen=True)
@@ -175,7 +176,7 @@ class KeyConfig:
 
 def load_packs(path: Path = PACKS_FILE) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
     with np.load(path) as z:
-        coins = sorted({n.split("|")[0] for n in z.files})
+        coins = sorted({n.split("|")[0] for n in z.files} - REMOVED)
         return {s: (z[s + "|L"], z[s + "|S"]) for s in coins}
 
 
@@ -611,6 +612,9 @@ class KeyBot:
         for t in self.queue():
             row = {a: b for a, b in t.items() if a not in ("until", "skip", "worst")}
             side, sym = t["side"], t["s"]
+            if sym in REMOVED:  # taken out while it waited
+                self._queue_change(drop=[t])
+                continue
             off = (now_ms >= t["until"] or not self.is_on() or (side, t["key"]) in self.ban_stopped()
                    or bool(self.news_pause and self.news_pause(datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc))))
             if not off:
