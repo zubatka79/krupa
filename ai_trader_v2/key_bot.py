@@ -88,13 +88,13 @@ class Variant:
 
 STRONG = Variant(PACKS_FILE, "key_bot_on", "key_bot_slot", "key_bot_open_strong_v2", "key_bot_done_strong_v2",
                  "key_bot_report", "key_bot_error", "Только сильные ключи (от 8 случаев)", "🔑",
-                 freeze_ms=2 * 3_600_000, stake=10.0, ban_stopped=True)
+                 stake=10.0, ban_stopped=True)
 # every key with 3 cases or more (owner, 2026-12-27: "I want to watch that one too"). It takes over the paper trades of the
 # first hours of /klyuchi, which were opened on these keys.
 # Both paper books were started anew on 2026-12-28 (owner: "clear all the statistics"): the _v2 names; the old records stay in the journal.
 ALL = Variant(PACKS_ALL_FILE, "key3_on", "key3_slot", "key_bot_open_v2", "key_bot_done_v2",
               "key3_report", "key3_error", "Все ключи (от 3 случаев)", "🗝",
-              freeze_ms=2 * 3_600_000, stake=10.0,
+              stake=10.0,
               since=1_798_506_481_000,  # owner, 2026-12-29 02:08 Warsaw: statistics cleared, counted anew
               ban_stopped=True, hide_stops=True)  # owner, 2026-12-29 06:14: a stop throws the key out and leaves the statistics
 RSI_LONG, RSI_SHORT = 55.0, 45.0  # the usual corridor of Bitcoin's RSI; a Variant may have its own
@@ -113,7 +113,7 @@ DROPPED = frozenset({("key_bot_done_strong_v2", "TAOUSDT", 1, 1798485300000),
                      ("key53_done_v4", "XMRUSDT", 1, 1_798_511_100_000)})
 # his Bybit costs, % of the position: market entry 0.1 and execution 0.05 worse, then a limit take 0.036 or a market exit 0.1
 COST_TAKE, COST_OTHER = 0.186, 0.25
-FREEZE_5M = 2 * 3_600_000  # owner, 2026-12-28: after a stop the coin waits 2 hours
+FREEZE_5M = 0  # owner, 2026-12-29 15:00: no rest for a coin after a stop on any paper bot (before: 2 hours)
 FIVE = Variant(PACKS_FILE.with_name("key_packs_5m.npz"), "key5_on", "key5_slot", "key5_open", "key5_done",
                "key5_report", "key5_error", "Пять минут, сильные ключи (от 8 случаев)", "⚡", 5, 4 * 60_000, OPEN_LIMIT_5M, FREEZE_5M, confirm=2, ban_stopped=True)
 FIVE_ALL = Variant(PACKS_FILE.with_name("key_packs_5m_all.npz"), "key53_on", "key53_slot", "key53_open_v4", "key53_done_v4",  # started anew (owner, 2026-12-28 18:39); the old records stay in the journal

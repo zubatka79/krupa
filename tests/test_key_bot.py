@@ -239,12 +239,13 @@ def test_5m_bot_leaves_a_coin_alone_for_2_hours_after_its_stop():
     pack = (np.array([], np.int64), np.array([], np.int64))
     journal = Journal()
     bot = KB.KeyBot(KB.KeyConfig(enabled=True, workers=1), journal, lambda text: None, api=Seen(),
-                    packs={"AUSDT": pack, "BUSDT": pack, "CUSDT": pack}, variant=KB.FIVE)
+                    packs={"AUSDT": pack, "BUSDT": pack, "CUSDT": pack},
+                    variant=replace(KB.FIVE, freeze_ms=2 * 3_600_000))
     journal.set_kv(KB.FIVE.done, json.dumps([{"side": 1, "tf": 5, "t": 0, "name": "k", **r} for r in [{"s": "AUSDT", "win": 0, "end": SLOT - 3_600_000}, {"s": "BUSDT", "win": 0, "end": SLOT - 2 * 3_600_000},
                                              {"s": "CUSDT", "win": 1, "end": SLOT - M5}]]))
     bot.run(SLOT)
     assert "AUSDT" not in asked and "BUSDT" in asked and "CUSDT" in asked
-    assert {v.freeze_ms for v in (KB.STRONG, KB.ALL, KB.FIVE, KB.FIVE_ALL)} == {2 * 3_600_000}
+    assert {v.freeze_ms for v in (KB.STRONG, KB.ALL, KB.FIVE, KB.FIVE_ALL)} == {0}
 
 
 def test_deposit_close_all_and_stop_buttons():
