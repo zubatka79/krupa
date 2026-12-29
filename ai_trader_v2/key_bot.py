@@ -104,7 +104,11 @@ OPEN_LIMIT_5M = 1.5
 DEPOSIT = 400.0
 # Trades the owner took out of a bot's statistics: (kv of the closed trades, coin, side, time it closed).
 # The record itself stays in the journal. TAO long, stopped 28.12 20:15, opened before the BTC corridor (owner, 2026-12-29).
-DROPPED = frozenset({("key_bot_done_strong_v2", "TAOUSDT", 1, 1798485300000)})
+DROPPED = frozenset({("key_bot_done_strong_v2", "TAOUSDT", 1, 1798485300000),
+                     # three night stops of /klyuchi53 (owner, 2026-12-29 05:08 Warsaw)
+                     ("key53_done_v4", "ETHFIUSDT", 1, 1_798_495_200_000),
+                     ("key53_done_v4", "JUPUSDT", 1, 1_798_506_300_000),
+                     ("key53_done_v4", "XMRUSDT", 1, 1_798_511_100_000)})
 # his Bybit costs, % of the position: market entry 0.1 and execution 0.05 worse, then a limit take 0.036 or a market exit 0.1
 COST_TAKE, COST_OTHER = 0.186, 0.25
 FREEZE_5M = 2 * 3_600_000  # owner, 2026-12-28: after a stop the coin waits 2 hours
