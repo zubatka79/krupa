@@ -28,7 +28,7 @@ from ai_trader_v2 import reversal_scanner as RS
 logger = logging.getLogger(__name__)
 
 LOOK_MS = 60_000           # the books are read this often
-BOOK_LIMIT = 500           # levels of one side
+BOOK_LIMIT = 1000          # levels of one side, the most Bybit gives (owner, 2026-12-29 21:12)
 MIN_TURNOVER = 1_000_000.0  # $ a day
 SYMBOLS_SEC = 3600.0
 M5_MS = 300_000
