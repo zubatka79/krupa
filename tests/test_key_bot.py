@@ -710,3 +710,9 @@ def test_after_waiting_the_take_goes_to_the_next_wall_or_the_first_take_whicheve
         bot._queue_change(add=[row])
         got = bot.look_queue(610_000, Api(wall))
         assert got and abs(got[0]["tp"] - take) < 0.002, (wall, got)
+
+
+def test_the_15m_bots_wait_45_minutes_in_the_queue_and_the_5m_bots_25():
+    for variant in (KB.STRONG, KB.ALL, KB.ALL_HALF, KB.FIVE, KB.FIVE_ALL, KB.FIVE_HALF, KB.STAKAN, KB.STAKAN2, KB.STAKAN15, KB.STAKAN152):
+        bot = KB.KeyBot(KB.KeyConfig(), Journal(), [].append, variant=variant)
+        assert bot.queue_ms() == (45 if variant.tf == 15 else 25) * 60_000 and variant.book_filter and variant.done.endswith("_done_r3")

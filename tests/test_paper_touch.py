@@ -33,7 +33,8 @@ def test_what_happened_before_the_entry_is_not_counted():
     assert run(1, 100.5, 99.5, candle(STEP, 100.0, 99.4), stop_then_take[:1], at=STEP + 150_000) is None
 
 
-def test_old_trades_are_counted_again():
+def test_old_trades_are_counted_again(monkeypatch):
+    monkeypatch.setattr(PB, "RECOUNT_BEFORE_MS", 10 * STEP)
     class Journal(dict):
         def get_kv(self, k, d=None):
             return self.get(k, d)

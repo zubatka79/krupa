@@ -150,6 +150,10 @@ STAKAN152 = replace(STAKAN15, on="key12_on", slot="key12_slot", open="key12_open
 STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF = (
     replace(v, book_filter=True, open=v.on + "_open_r2", done=v.on + "_done_r2", records="_r2", all_done=(v.on + "_done_r2",), since=0)
     for v in (STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF))
+# owner, 2026-12-29 19:49: all ten bots start from nothing once more, every count, the thrown-out keys too: the _r3 names
+(STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF, STAKAN, STAKAN2, STAKAN15, STAKAN152) = (
+    replace(v, open=v.on + "_open_r3", done=v.on + "_done_r3", records="_r3", all_done=(v.on + "_done_r3",), since=0)
+    for v in (STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF, STAKAN, STAKAN2, STAKAN15, STAKAN152))
 
 
 @dataclass(frozen=True)
@@ -492,6 +496,7 @@ def book_lean(api: Any, symbol: str) -> Tuple[float, float, Tuple[float, float],
 
 # owner, 2026-12-29 17:21: a signal the book turns down waits in a queue instead of being dropped at once
 QUEUE_MS = 25 * 60_000  # for this long: five 5m candles (owner, 2026-12-29 18:06)
+QUEUE_15M_MS = 45 * 60_000  # the 15m bots wait longer (owner, 2026-12-29 19:50)
 QUEUE_LOOK_MS = 10_000  # the book is looked at again this often
 # owner, 2026-12-29 17:29: the signal waits while the price is within 1% of its own, down and up; after a move against it of
 # QUEUE_BOUNCE or more it is entered only once the price has come back by as much from the worst point
@@ -582,6 +587,10 @@ class KeyBot:
     def set_on(self, on: bool) -> None:
         self.journal.set_kv(self.variant.on, "1" if on else "0")
 
+    def queue_ms(self) -> int:
+        """How long a turned-down signal waits."""
+        return QUEUE_15M_MS if self.variant.tf == 15 else QUEUE_MS
+
     def queue(self) -> List[Dict[str, Any]]:
         """The signals waiting for the book to clear the way; kept in the journal, so a restart does not lose them."""
         return json.loads(self.journal.get_kv(self.variant.open + "_wait", "") or "[]")
@@ -632,7 +641,7 @@ class KeyBot:
                 take = max(self.cfg.take_pct, min(first, reach[0 if side > 0 else 1]))
                 got = PB.trade(sym, side, t["tf"], NAME, t["t"], price, price * (1 + side * take / 100),
                                price * (1 - side * self.cfg.stop_pct / 100), key=t["key"], ob=round(lean, 3), wall=round(wall, 1),
-                               waited=max((now_ms - (t["until"] - QUEUE_MS)) // 1000, 0), at=now_ms)
+                               waited=max((now_ms - (t["until"] - self.queue_ms())) // 1000, 0), at=now_ms)
                 got["next"] = now_ms // step * step  # the candle of the entry is looked at too
                 self.book.add([got])
                 entered.append(got)
@@ -827,7 +836,7 @@ class KeyBot:
         todo = [(s, p) for s, p in self.packs().items() if s not in busy]
         with ThreadPoolExecutor(max_workers=max(self.cfg.workers, 1), thread_name_prefix="key-load") as pool:
             found = [x for x in pool.map(one, todo) if x]
-        until = int(time.time() * 1000) + QUEUE_MS
+        until = int(time.time() * 1000) + self.queue_ms()
         self._queue_change(add=[{**x, "until": until} for x in found if x.get("skip")])
         found = [x for x in found if not x.get("skip")]
         found = found[:max(self.most_open() - len(self.paper()[0]), 0)]  # what the deposit holds

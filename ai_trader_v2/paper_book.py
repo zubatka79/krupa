@@ -74,8 +74,9 @@ def follow(t: Dict[str, Any], k: np.ndarray, step_ms: int,
     return None
 
 
-# owner, 2026-12-29 19:28: the trades closed before take and stop went "by the touch" are counted again, a part at a time
-RECOUNT_BEFORE_MS = 1798569886453
+# owner, 2026-12-29 19:28: the trades closed before take and stop went "by the touch" are counted again, a part at a time;
+# cancelled by him at 19:48 (0 = nothing is counted again)
+RECOUNT_BEFORE_MS = 0
 RECOUNT_PART = 400
 
 
