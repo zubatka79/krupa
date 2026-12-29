@@ -85,6 +85,7 @@ class Variant:
     all_done: Tuple[str, ...] = ()   # every journal list of closed trades since the launch, for the list of stops
     ban_stopped: bool = False        # a key whose trade ended in a stop is never used again, on any coin
     hide_stops: bool = False         # and that stop is taken out of the lists and totals (told apart under them)
+    book_filter: bool = False        # a signal is taken only when the order book leans its way (book_lean)
 
 
 STRONG = Variant(PACKS_FILE, "key_bot_on", "key_bot_slot", "key_bot_open_strong_v2", "key_bot_done_strong_v2",
@@ -126,7 +127,8 @@ FIVE_ALL = Variant(PACKS_FILE.with_name("key_packs_5m_all.npz"), "key53_on", "ke
                    confirm=2, all_done=("key53_done", "key53_done_v2", "key53_done_v3", "key53_done_v4"), ban_stopped=True)
 # owner, 2026-12-29 15:26: a sixth bot, everything as on /klyuchi53 ("5 weak"), stop 1% too, with take 0.5%; own group /klyuchi505
 FIVE_HALF = replace(FIVE_ALL, on="key8_on", slot="key8_slot", open="key8_open", done="key8_done", report="key8_report",
-                    error="key8_error", about="Пять минут, все ключи (от 3 случаев), короткий тейк", mark="🏹", all_done=("key8_done",))
+                    error="key8_error", about="Пять минут, все ключи (от 3 случаев), короткий тейк, со стаканом", mark="🏹", all_done=("key8_done",),
+                    book_filter=True)  # owner, 2026-12-29 16:55: look at the order book before an entry, at once
 
 
 @dataclass(frozen=True)
@@ -439,6 +441,19 @@ def load_extras(api: Any, symbol: str, at_ms: int) -> int:
     return extra_bits(float(f[-1]["fundingRate"]) if f else 0.0, float(r[-1]["buyRatio"]) if r else 0.5, change)
 
 
+BOOK_BAND = 0.005  # the part of the book looked at: this far from the middle price on each side
+
+
+def book_lean(api: Any, symbol: str) -> float:
+    """From -1 to 1: the money waiting to buy against the money waiting to sell within BOOK_BAND of the price, right now."""
+    got = api.get("/v5/market/orderbook", category="linear", symbol=symbol, limit=200)
+    bids, asks = [(float(p), float(q)) for p, q in got["b"]], [(float(p), float(q)) for p, q in got["a"]]
+    mid = (max(p for p, _q in bids) + min(p for p, _q in asks)) / 2
+    buy = sum(p * q for p, q in bids if p >= mid * (1 - BOOK_BAND))
+    sell = sum(p * q for p, q in asks if p <= mid * (1 + BOOK_BAND))
+    return (buy - sell) / (buy + sell + 1e-12)
+
+
 def side_of(codes: Tuple[int, int], fired: Tuple[bool, bool], pack: Tuple[np.ndarray, np.ndarray]) -> int:
     """1 long, -1 short, 0 none; long first, as in the picking."""
     for s, side in ((0, 1), (1, -1)):
@@ -495,6 +510,8 @@ class KeyBot:
         self.linked = linked  # is there a Telegram group; without one nothing is scanned
         self.variant = variant
         self.book = PB.PaperBook(journal, variant.open, variant.done)
+        # the signals the order book turned down, followed the same way, to see whether the filter helps
+        self.skipped = PB.PaperBook(journal, variant.open + "_skip", variant.done + "_skip")
         self.candles = candles or Candles()  # shared between the bots: the same coins are loaded once
         self._packs = packs
         self._lock = threading.Lock()
@@ -519,7 +536,8 @@ class KeyBot:
             step = self.variant.tf * 60_000
             slot = now_ms // step * step
             if not self.is_on() or (self.linked and not self.linked()):
-                self.book.tick(now_ms, lambda: self.api or RS.BybitPublic(self.cfg.requests_per_sec))
+                for book in (self.book, self.skipped):
+                    book.tick(now_ms, lambda: self.api or RS.BybitPublic(self.cfg.requests_per_sec))
                 return False
             if now_ms - slot < self.cfg.delay_sec * 1000 or int(self.journal.get_kv(self.variant.slot, "0") or "0") >= slot:
                 return False
@@ -554,6 +572,7 @@ class KeyBot:
         api = self.api or RS.BybitPublic(self.cfg.requests_per_sec)
         started = time.time()
         self.book.advance(api, slot)
+        self.skipped.advance(api, slot)
         banned = self.ban_stopped()
         if not fresh or (self.news_pause and self.news_pause(datetime.fromtimestamp(slot / 1000, tz=timezone.utc))):
             self.journal.set_kv(self.variant.report, json.dumps({"slot": slot, "paused": fresh, "checked": 0, "signals": 0, "errors": 0, "sec": 0}))
@@ -635,8 +654,12 @@ class KeyBot:
                 if (side, key) in banned:
                     return None
                 price = float(k[-1, 4])
+                extra_fields: Dict[str, Any] = {"key": key}
+                if self.variant.book_filter:
+                    lean = book_lean(api, sym)
+                    extra_fields.update(ob=round(lean, 3), skip=bool(side * lean <= 0))
                 return PB.trade(sym, side, tf, NAME, slot, price, price * (1 + side * self.cfg.take_pct / 100),
-                                price * (1 - side * self.cfg.stop_pct / 100), key=key)
+                                price * (1 - side * self.cfg.stop_pct / 100), **extra_fields)
             except Exception as exc:
                 logger.info("Key bot %s: %s", sym, exc)
                 errors.append(sym)
@@ -645,6 +668,9 @@ class KeyBot:
         todo = [(s, p) for s, p in self.packs().items() if s not in busy]
         with ThreadPoolExecutor(max_workers=max(self.cfg.workers, 1), thread_name_prefix="key-load") as pool:
             found = [x for x in pool.map(one, todo) if x]
+        waiting = {t["s"] for t in self.skipped.open()}
+        self.skipped.add([x for x in found if x.get("skip") and x["s"] not in waiting])
+        found = [x for x in found if not x.get("skip")]
         found = found[:max(self.most_open() - len(self.paper()[0]), 0)]  # what the deposit holds
         self.book.add(found)
         for text in messages(found, slot, self.variant.mark, tf):
@@ -935,11 +961,19 @@ class KeyBot:
             out.append("ещё не проверял")
         return "\n".join(out)
 
+    def book_line(self) -> str:
+        """What the order book turned down and how that would have ended."""
+        rows, wait = self.skipped.done(), len(self.skipped.open())
+        wins = sum(r["win"] for r in rows)
+        return (f"📚 <b>Стакан не пустил: {len(rows) + wait}</b>\nИз них было бы: тейк {wins}, стоп {len(rows) - wins}, "
+                f"ещё идут {wait}")
+
     def stats(self) -> str:
         still, done = self.paper()
         out = ["📊 <b>ИТОГИ КЛЮЧЕЙ (на бумаге)</b>", ""]
         if not done:
-            return "\n".join(out + [f"Закрытых сделок пока нет, открытых {len(still)}.", "", self.money()])
+            book = [self.book_line(), ""] if self.variant.book_filter else []
+            return "\n".join(out + [f"Закрытых сделок пока нет, открытых {len(still)}.", ""] + book + [self.money()])
         auto = [r for r in done if not r.get("manual")]
         for label, rows in (("Все", auto), ("Лонг", [r for r in auto if r["side"] > 0]), ("Шорт", [r for r in auto if r["side"] < 0])):
             if rows:
@@ -953,6 +987,8 @@ class KeyBot:
             out.append(f"Показаны последние {PB.KEEP_DONE} сделок.")
         if len(done) > len(auto):
             out.append(f"Закрыто вручную: {len(done) - len(auto)} (в проценты выше не входят, в депозит входят).")
+        if self.variant.book_filter:
+            out += ["", self.book_line()]
         out += ["", self.money()]
         return "\n".join(out)
 
