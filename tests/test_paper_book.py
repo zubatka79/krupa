@@ -180,3 +180,13 @@ def test_buttons_in_all_three_groups():
         assert f"ОТКРЫТЫ: {n}" in ui.sent[0][1] and "сейчас +0.5%" in ui.sent[0][1] and "ЗАКРЫЛИСЬ: 0" in ui.sent[1][1]
     ui._handle_update(_press("rev_stats"))
     assert "ИТОГИ" in ui.sent[-1][1]
+
+
+def test_scanner_money_is_counted_like_on_the_key_bots():
+    text = PB.money_text([{"win": 1, "tp": 1.2, "sl": 3.0}, {"win": 0, "tp": 1.2, "sl": 3.0}])
+    assert "$395.53" in text and "старт $400" in text and "$10, плечо 20" in text
+
+
+def test_rule_signals_do_not_pay_the_worse_entry_twice():
+    rows = [{"win": 1, "tp": 2.0, "sl": 5.0}]
+    assert "$403.63" in PB.money_text(rows) and "$403.73" in PB.money_text(rows, 0.05)

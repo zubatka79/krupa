@@ -423,6 +423,9 @@ def _of_ten(rows: List[Dict[str, Any]]) -> str:
 
 # ---------------------------------------------------------------- background job
 class RuleScanner:
+    shows_money = True      # its trade list ends with the paper deposit
+    entry_worse = WORSE * 100  # the paper entry is already this much worse, %
+
     def __init__(self, cfg: RuleConfig, journal: Any, send_fn: Callable[[str], None], news_pause: Optional[Callable[[datetime], bool]] = None,
                  api: Any = None, linked: Optional[Callable[[], bool]] = None) -> None:
         self.cfg, self.journal, self.send_fn, self.news_pause, self.api = cfg, journal, send_fn, news_pause, api
@@ -594,4 +597,4 @@ class RuleScanner:
                 f"🔴 Лучше пропустить: {_of_ten(pick(lambda r: r.get('color') == RED))}", ""]
         for rule in sorted({r["rule"] for r in done}):
             out.append(f"{rule} {RULE_NAME[rule]}: {_of_ten(pick(lambda r: r['rule'] == rule))}")
-        return "\n".join(out + before)
+        return "\n".join(out + before + ["", PB.money_text(self.paper()[1], self.entry_worse)])

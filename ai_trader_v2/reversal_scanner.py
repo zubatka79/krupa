@@ -937,7 +937,7 @@ def paper_stats(scanners: List["ReversalScanner"]) -> str:
     out = ["📊 <b>ИТОГИ СИГНАЛОВ</b>", "Сколько раз тейк сработал раньше стопа. Слабые сигналы не считаются.", ""]
     if not done:
         return "\n".join(out + [f"Закрытых сделок пока нет, открытых {still}."])
-    out += [f"Все: <b>{PB.of_ten(done)}</b>", f"В среднем за сделку после комиссий: {PB.net(done):+.2f}%", f"Ещё открыто: {still}", ""]
+    out += [f"Все: <b>{PB.of_ten(done)}</b>", f"В среднем за сделку после комиссий: {PB.net(done):+.2f}%", f"Ещё открыто: {still}", "", PB.money_text(done), ""]
     return "\n".join(out + [f"{PB.TF_NAME[x.cfg.tf_min].capitalize()}: {PB.of_ten(x.paper()[1])}" for x in scanners])
 
 
@@ -951,6 +951,8 @@ def run_scheduler(scanners: List["ReversalScanner"], stop: threading.Event, ever
 
 # ---------------------------------------------------------------- background job
 class ReversalScanner:
+    shows_money = True  # its trade list ends with the paper deposit
+
     def __init__(self, cfg: ScanConfig, journal: Any, send_fn: Callable[[str], None], api: Any = None) -> None:
         self.cfg, self.journal, self.send_fn = cfg, journal, send_fn
         self.api = api
