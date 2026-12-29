@@ -84,6 +84,7 @@ class Variant:
     guard: bool = True         # no shorts after a bottom and no longs after a top of Bitcoin (guard_blocks)
     all_done: Tuple[str, ...] = ()   # every journal list of closed trades since the launch, for the list of stops
     ban_stopped: bool = False        # a key whose trade ended in a stop is never used again, on any coin
+    hide_stops: bool = False         # and that stop is taken out of the lists and totals (told apart under them)
 
 
 STRONG = Variant(PACKS_FILE, "key_bot_on", "key_bot_slot", "key_bot_open_strong_v2", "key_bot_done_strong_v2",
@@ -95,7 +96,8 @@ STRONG = Variant(PACKS_FILE, "key_bot_on", "key_bot_slot", "key_bot_open_strong_
 ALL = Variant(PACKS_ALL_FILE, "key3_on", "key3_slot", "key_bot_open_v2", "key_bot_done_v2",
               "key3_report", "key3_error", "Все ключи (от 3 случаев)", "🗝",
               open_limit=1.5, freeze_ms=2 * 3_600_000, stake=10.0,
-              since=1_798_506_481_000)  # owner, 2026-12-29 02:08 Warsaw: statistics cleared, counted anew
+              since=1_798_506_481_000,  # owner, 2026-12-29 02:08 Warsaw: statistics cleared, counted anew
+              ban_stopped=True, hide_stops=True)  # owner, 2026-12-29 06:14: a stop throws the key out and leaves the statistics
 RSI_LONG, RSI_SHORT = 55.0, 45.0  # the usual corridor of Bitcoin's RSI; a Variant may have its own
 GUARD_PERIOD, GUARD_BARS, GUARD_LOW, GUARD_HIGH = 9, 8, 20.0, 80.0  # RSI(9) of the closed 15m candles, the last 2 hours
 # owner, 2026-12-28: the "now" percents of all open trades added up; at -1.5 and lower every paper bot takes nothing new
@@ -742,12 +744,33 @@ class KeyBot:
     def most_open(self) -> int:
         return int(DEPOSIT / self.variant.stake)
 
+    def _money_of(self, rows: List[Dict[str, Any]]) -> float:
+        v = self.variant
+        return sum(v.stake * v.leverage *
+                   (r["tp"] - (COST_OTHER if r.get("manual") else COST_TAKE) if r["win"] else -r["sl"] - COST_OTHER) / 100
+                   for r in PB.current(rows))
+
     def deposit(self) -> float:
         """The paper deposit after the closed trades."""
-        v = self.variant
-        return DEPOSIT + sum(v.stake * v.leverage *
-                             (r["tp"] - (COST_OTHER if r.get("manual") else COST_TAKE) if r["win"] else -r["sl"] - COST_OTHER) / 100
-                             for r in PB.current(self.paper()[1]))
+        return DEPOSIT + self._money_of(self.paper()[1])
+
+    def _hidden(self, t: Dict[str, Any]) -> bool:
+        """A stop that threw its key out, on a bot that leaves such stops out of the statistics."""
+        return self.variant.hide_stops and not t["win"] and not t.get("manual") and "key" in t
+
+    def hidden(self) -> List[Dict[str, Any]]:
+        return [t for t in self.book.done() if self._hidden(t) and t["s"] not in REMOVED
+                and t.get("t", self.variant.since) >= self.variant.since]
+
+    def banned_text(self) -> str:
+        """The button: how many keys were thrown out and which stops did it."""
+        banned = self.ban_stopped()
+        longs = sum(side > 0 for side, _k in banned)
+        out = [f"🗑 <b>ВЫКИНУТО КЛЮЧЕЙ: {len(banned)}</b>\nЛонг: {longs}, шорт: {len(banned) - longs}"]
+        stops = sorted((t for t in self.book.done() if not t["win"] and not t.get("manual") and "key" in t), key=lambda t: t["end"])
+        for t in stops[-40:]:
+            out.append(f"❌ {t['s'].removesuffix('USDT')} {'лонг' if t['side'] > 0 else 'шорт'} · стоп {PB._when(t['end'])}")
+        return "\n".join(out)
 
     def money(self, prices: Optional[Dict[str, float]] = None) -> str:
         """The paper deposit under the lists and totals."""
@@ -758,6 +781,10 @@ class KeyBot:
                f"Открыто: {len(open_)}, максимум {self.most_open()}"]
         if self.variant.ban_stopped:
             out.append(f"Ключей выкинуто после стопа: {len(self.ban_stopped())}")
+        gone = self.hidden()
+        if gone:
+            out.append(f"Стопов убрано из статистики: {len(gone)}, на −${-self._money_of(gone):.2f}. "
+                       f"С ними депозит: ${dep + self._money_of(gone):.2f}")
         if open_ and prices:  # in percent, as the owner reads it: the same sum that the limit looks at
             now = sum(t["side"] * (prices[t["s"]] / t["entry"] - 1) * 100 for t in open_ if prices.get(t["s"]))
             limit = self.variant.open_limit
@@ -770,7 +797,7 @@ class KeyBot:
         """Removed coins are left out of the lists and totals; their open trades are still followed. So are DROPPED trades."""
         keep = lambda rows: [t for t in rows if t["s"] not in REMOVED]
         done = [t for t in keep(self.book.done())
-                if (self.variant.done, t["s"], t.get("side"), t.get("end")) not in DROPPED
+                if (self.variant.done, t["s"], t.get("side"), t.get("end")) not in DROPPED and not self._hidden(t)
                 and t.get("t", self.variant.since) >= self.variant.since]
         return keep(self.book.open()), done
 

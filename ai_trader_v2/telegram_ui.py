@@ -638,6 +638,8 @@ class VikaTelegramUI:
                                     _hold_row(bot or self.key_bot),
                                     [{"text": "📋 Сделки", "callback_data": "key_trades"}, {"text": "📊 Итоги", "callback_data": "key_stats"}],
                                     *stops,
+                                    *([[{"text": "🗑 Выкинутые ключи", "callback_data": "key_banned"}]]
+                                      if (bot or self.key_bot).variant.ban_stopped else []),
                                     [{"text": "🛠 Проверка", "callback_data": "key_check"}]]}
 
     def format_keys_panel(self, bot: Any = None) -> str:
@@ -748,6 +750,9 @@ class VikaTelegramUI:
                 self._answer_callback(cq["id"], "🧾 Собираю сделки")
                 for part in bot.stops_text():
                     self.send_message(part, chat_id=cid)
+            elif cdata == "key_banned":
+                self._answer_callback(cq["id"])
+                self.send_message(bot.banned_text(), chat_id=cid)
             elif cdata in ("key_panel", "key_stats", "key_check"):
                 self._answer_callback(cq["id"])
                 if cdata == "key_panel":
