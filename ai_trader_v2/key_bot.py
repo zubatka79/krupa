@@ -82,6 +82,7 @@ class Variant:
     confirm: int = 1            # closed candles in a row the RSI has to stay beyond the level before a side is taken
     since: int = 0             # closed trades opened before this are left out of the statistics (the records stay)
     guard: bool = True         # no shorts after a bottom and no longs after a top of Bitcoin (guard_blocks)
+    records: str = ""          # a new suffix starts the thrown-out keys and the stops by coin anew
     all_done: Tuple[str, ...] = ()   # every journal list of closed trades since the launch, for the list of stops
     ban_stopped: bool = False        # a key whose trade ended in a stop is never used again, on any coin
     hide_stops: bool = False         # and that stop is taken out of the lists and totals (told apart under them)
@@ -128,19 +129,20 @@ FIVE_ALL = Variant(PACKS_FILE.with_name("key_packs_5m_all.npz"), "key53_on", "ke
 # owner, 2026-12-29 15:26: a sixth bot, everything as on /klyuchi53 ("5 weak"), stop 1% too, with take 0.5%; own group /klyuchi505
 FIVE_HALF = replace(FIVE_ALL, on="key8_on", slot="key8_slot", open="key8_open", done="key8_done", report="key8_report",
                     error="key8_error", about="Пять минут, все ключи (от 3 случаев), короткий тейк", mark="🏹", all_done=("key8_done",))
-# The statistics of the four order book bots were started anew on 2026-12-29 17:49 (owner): the _v2 names; the old records stay in the journal.
+# The statistics of the four order book bots were started anew on 2026-12-29 17:51 (owner: "delete all the records"): the _v3 names,
+# the thrown-out keys and the stops by coin too; the old records stay in the journal and are shown nowhere.
 # owner, 2026-12-29 16:57: a bot of its own for the order book, group "Стакан" (/stakan): all the 5m keys, the book decides the entry
-STAKAN = replace(FIVE_HALF, on="key9_on", slot="key9_slot", open="key9_open_v2", done="key9_done_v2", report="key9_report", error="key9_error",
-                 about="Пять минут, все ключи, вход решает стакан", mark="📚", all_done=("key9_done", "key9_done_v2"), book_filter=True)
+STAKAN = replace(FIVE_HALF, on="key9_on", slot="key9_slot", open="key9_open_v3", records="_v3", done="key9_done_v3", report="key9_report", error="key9_error",
+                 about="Пять минут, все ключи, вход решает стакан", mark="📚", all_done=("key9_done_v3",), book_filter=True)
 # owner, 2026-12-29 17:01: the same once more with the stop 0.5% ("пол на пол"), own group /stakan2
-STAKAN2 = replace(STAKAN, on="key10_on", slot="key10_slot", open="key10_open_v2", done="key10_done_v2", report="key10_report", error="key10_error",
-                  about="Пять минут, все ключи, вход решает стакан, стоп 0,5%", mark="📘", all_done=("key10_done", "key10_done_v2"))
+STAKAN2 = replace(STAKAN, on="key10_on", slot="key10_slot", open="key10_open_v3", records="_v3", done="key10_done_v3", report="key10_report", error="key10_error",
+                  about="Пять минут, все ключи, вход решает стакан, стоп 0,5%", mark="📘", all_done=("key10_done_v3",))
 # owner, 2026-12-29 17:05: the order book on the "15 weak" keys too, take 0.5% stop 1%, own group /stakan15
-STAKAN15 = replace(ALL_HALF, on="key11_on", slot="key11_slot", open="key11_open_v2", done="key11_done_v2", report="key11_report", error="key11_error",
-                   about="15 минут, все ключи, вход решает стакан", mark="📗", all_done=("key11_done", "key11_done_v2"), book_filter=True)
+STAKAN15 = replace(ALL_HALF, on="key11_on", slot="key11_slot", open="key11_open_v3", records="_v3", done="key11_done_v3", report="key11_report", error="key11_error",
+                   about="15 минут, все ключи, вход решает стакан", mark="📗", all_done=("key11_done_v3",), book_filter=True)
 # owner, 2026-12-29 17:07: the same once more with the stop 0.5%, own group /stakan152
-STAKAN152 = replace(STAKAN15, on="key12_on", slot="key12_slot", open="key12_open_v2", done="key12_done_v2", report="key12_report", error="key12_error",
-                    about="15 минут, все ключи, вход решает стакан, стоп 0,5%", mark="📙", all_done=("key12_done", "key12_done_v2"))
+STAKAN152 = replace(STAKAN15, on="key12_on", slot="key12_slot", open="key12_open_v3", records="_v3", done="key12_done_v3", report="key12_report", error="key12_error",
+                    about="15 минут, все ключи, вход решает стакан, стоп 0,5%", mark="📙", all_done=("key12_done_v3",))
 
 
 @dataclass(frozen=True)
@@ -802,7 +804,7 @@ class KeyBot:
         Kept in the journal apart from the trades, so it outlives a cleared statistics. Closing by hand is not a stop."""
         if not self.variant.ban_stopped:
             return set()
-        name = self.variant.on + "_banned"
+        name = self.variant.on + self.variant.records + "_banned"
         old = {(int(a), int(b)) for a, b in json.loads(self.journal.get_kv(name, "") or "[]")}
         new = old | {(t["side"], t["key"]) for t in self.book.done() if not t["win"] and not t.get("manual") and "key" in t}
         if new != old:
@@ -817,15 +819,15 @@ class KeyBot:
         if add:
             self.journal.set_kv(name + "_log", json.dumps(log + add))
         # every stop by coin, two stops on one key too (owner, 2026-12-29 15:01: to see which coin does not work at all)
-        had = {(sym, side, t) for sym, side, t in json.loads(self.journal.get_kv(self.variant.on + "_coin_stops", "") or "[]")}
+        had = {(sym, side, t) for sym, side, t in json.loads(self.journal.get_kv(self.variant.on + self.variant.records + "_coin_stops", "") or "[]")}
         now = had | {(t["s"], t["side"], t["t"]) for t in self.book.done() if not t["win"] and not t.get("manual") and "key" in t}
         if now != had:
-            self.journal.set_kv(self.variant.on + "_coin_stops", json.dumps(sorted(now)))
+            self.journal.set_kv(self.variant.on + self.variant.records + "_coin_stops", json.dumps(sorted(now)))
         return new
 
     def banned_log(self) -> List[List[Any]]:
         """Every thrown-out key: side, key, the coin and the time of the stop that threw it out. Never cleared."""
-        return json.loads(self.journal.get_kv(self.variant.on + "_banned_log", "") or "[]")
+        return json.loads(self.journal.get_kv(self.variant.on + self.variant.records + "_banned_log", "") or "[]")
 
     def _watch_btc(self, k15: np.ndarray, corridor: Optional[float] = None, allow: Optional[Tuple[bool, bool]] = None,
                    stop: Tuple[bool, bool] = (False, False), api: Any = None, slot: int = 0) -> None:
@@ -947,7 +949,7 @@ class KeyBot:
 
     def coins_text(self) -> List[str]:
         """Stops of every coin since the record began (never cleared) and its takes in the current statistics, worst first."""
-        stops = Counter(sym for sym, _side, _t in json.loads(self.journal.get_kv(self.variant.on + "_coin_stops", "") or "[]"))
+        stops = Counter(sym for sym, _side, _t in json.loads(self.journal.get_kv(self.variant.on + self.variant.records + "_coin_stops", "") or "[]"))
         takes = Counter(t["s"] for t in self.book.done() if t["win"] and not t.get("manual"))
         return [f"{sym.removesuffix('USDT')}: стопов {n}, тейков {takes[sym]}"
                 for sym, n in sorted(stops.items(), key=lambda x: (-x[1], takes[x[0]], x[0]))]
