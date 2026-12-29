@@ -651,7 +651,7 @@ def test_a_signal_turned_down_by_the_book_waits_and_enters_when_the_way_is_clear
 
     cfg = KB.KeyConfig.from_cfg({"enabled": True, "take_pct": 0.5, "stop_pct": 1.0})
     bot = KB.KeyBot(cfg, Journal(), send_fn=lambda t: None, variant=KB.STAKAN)
-    wait = lambda sym: {**KB.PB.trade(sym, 1, 5, "k", 600_000, 100.0, 100.5, 99.0, key=7, ob=-0.1, wall=3.0, skip=True), "until": 900_000}
+    wait = lambda sym: {**KB.PB.trade(sym, 1, 5, "k", 600_000, 100.0, 100.5, 99.0, key=7, ob=-0.1, wall=3.0, skip=True), "until": 600_000 + KB.QUEUE_MS}
     bot._queue_change(add=[wait("AUSDT")])
     api = Api()
     assert bot.look_queue(610_000, api) == [] and len(bot.queue()) == 1   # as much to buy as to sell: still waiting
@@ -663,4 +663,4 @@ def test_a_signal_turned_down_by_the_book_waits_and_enters_when_the_way_is_clear
     assert bot.look_queue(630_000, api) == [] and not bot.queue() and len(bot.skipped.open()) == 2
     bot._queue_change(add=[wait("DUSDT")])
     api.price = 100.0
-    assert bot.look_queue(900_000, api) == [] and not bot.queue() and len(bot.skipped.open()) == 3   # waited too long
+    assert bot.look_queue(600_000 + KB.QUEUE_MS, api) == [] and not bot.queue() and len(bot.skipped.open()) == 3   # waited too long

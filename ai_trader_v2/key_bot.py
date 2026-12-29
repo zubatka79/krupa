@@ -474,7 +474,7 @@ def book_lean(api: Any, symbol: str) -> Tuple[float, float, Tuple[float, float]]
 
 
 # owner, 2026-12-29 17:21: a signal the book turns down waits in a queue instead of being dropped at once
-QUEUE_MS = 5 * 60_000   # for this long
+QUEUE_MS = 10 * 60_000  # for this long: two 5m candles (owner, 2026-12-29 17:26)
 QUEUE_LOOK_MS = 10_000  # the book is looked at again this often
 
 
