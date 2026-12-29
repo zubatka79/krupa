@@ -131,6 +131,9 @@ FIVE_HALF = replace(FIVE_ALL, on="key8_on", slot="key8_slot", open="key8_open", 
 # owner, 2026-12-29 16:57: a bot of its own for the order book, group "Стакан" (/stakan): all the 5m keys, the book decides the entry
 STAKAN = replace(FIVE_HALF, on="key9_on", slot="key9_slot", open="key9_open", done="key9_done", report="key9_report", error="key9_error",
                  about="Пять минут, все ключи, вход решает стакан", mark="📚", all_done=("key9_done",), book_filter=True)
+# owner, 2026-12-29 17:01: the same once more with the stop 0.5% ("пол на пол"), own group /stakan2
+STAKAN2 = replace(STAKAN, on="key10_on", slot="key10_slot", open="key10_open", done="key10_done", report="key10_report", error="key10_error",
+                  about="Пять минут, все ключи, вход решает стакан, стоп 0,5%", mark="📘", all_done=("key10_done",))
 
 
 @dataclass(frozen=True)
