@@ -128,18 +128,19 @@ FIVE_ALL = Variant(PACKS_FILE.with_name("key_packs_5m_all.npz"), "key53_on", "ke
 # owner, 2026-12-29 15:26: a sixth bot, everything as on /klyuchi53 ("5 weak"), stop 1% too, with take 0.5%; own group /klyuchi505
 FIVE_HALF = replace(FIVE_ALL, on="key8_on", slot="key8_slot", open="key8_open", done="key8_done", report="key8_report",
                     error="key8_error", about="Пять минут, все ключи (от 3 случаев), короткий тейк", mark="🏹", all_done=("key8_done",))
+# The statistics of the four order book bots were started anew on 2026-12-29 17:49 (owner): the _v2 names; the old records stay in the journal.
 # owner, 2026-12-29 16:57: a bot of its own for the order book, group "Стакан" (/stakan): all the 5m keys, the book decides the entry
-STAKAN = replace(FIVE_HALF, on="key9_on", slot="key9_slot", open="key9_open", done="key9_done", report="key9_report", error="key9_error",
-                 about="Пять минут, все ключи, вход решает стакан", mark="📚", all_done=("key9_done",), book_filter=True)
+STAKAN = replace(FIVE_HALF, on="key9_on", slot="key9_slot", open="key9_open_v2", done="key9_done_v2", report="key9_report", error="key9_error",
+                 about="Пять минут, все ключи, вход решает стакан", mark="📚", all_done=("key9_done", "key9_done_v2"), book_filter=True)
 # owner, 2026-12-29 17:01: the same once more with the stop 0.5% ("пол на пол"), own group /stakan2
-STAKAN2 = replace(STAKAN, on="key10_on", slot="key10_slot", open="key10_open", done="key10_done", report="key10_report", error="key10_error",
-                  about="Пять минут, все ключи, вход решает стакан, стоп 0,5%", mark="📘", all_done=("key10_done",))
+STAKAN2 = replace(STAKAN, on="key10_on", slot="key10_slot", open="key10_open_v2", done="key10_done_v2", report="key10_report", error="key10_error",
+                  about="Пять минут, все ключи, вход решает стакан, стоп 0,5%", mark="📘", all_done=("key10_done", "key10_done_v2"))
 # owner, 2026-12-29 17:05: the order book on the "15 weak" keys too, take 0.5% stop 1%, own group /stakan15
-STAKAN15 = replace(ALL_HALF, on="key11_on", slot="key11_slot", open="key11_open", done="key11_done", report="key11_report", error="key11_error",
-                   about="15 минут, все ключи, вход решает стакан", mark="📗", all_done=("key11_done",), book_filter=True)
+STAKAN15 = replace(ALL_HALF, on="key11_on", slot="key11_slot", open="key11_open_v2", done="key11_done_v2", report="key11_report", error="key11_error",
+                   about="15 минут, все ключи, вход решает стакан", mark="📗", all_done=("key11_done", "key11_done_v2"), book_filter=True)
 # owner, 2026-12-29 17:07: the same once more with the stop 0.5%, own group /stakan152
-STAKAN152 = replace(STAKAN15, on="key12_on", slot="key12_slot", open="key12_open", done="key12_done", report="key12_report", error="key12_error",
-                    about="15 минут, все ключи, вход решает стакан, стоп 0,5%", mark="📙", all_done=("key12_done",))
+STAKAN152 = replace(STAKAN15, on="key12_on", slot="key12_slot", open="key12_open_v2", done="key12_done_v2", report="key12_report", error="key12_error",
+                    about="15 минут, все ключи, вход решает стакан, стоп 0,5%", mark="📙", all_done=("key12_done", "key12_done_v2"))
 
 
 @dataclass(frozen=True)
