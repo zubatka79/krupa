@@ -81,7 +81,6 @@ KEY_GROUPS = ((KEYS_CMD, KV_KEYS_CHAT, "key_bot"), (KEYS3_CMD, KV_KEYS3_CHAT, "k
               ("/klyuchi05", "keys05_chat_id", "key_bot_half"),
               ("/klyuchi505", "keys505_chat_id", "key_bot_5_half"),
               ("/stakan15", "stakan15_chat_id", "key_bot_stakan15"),
-              ("/stakan152", "stakan152_chat_id", "key_bot_stakan152"),
               ("/miks", "miks_chat_id", "key_bot_miks"))
 KEYS_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки", "callback_data": "key_panel"}, {"text": "📋 Сделки", "callback_data": "key_trades"}, {"text": "📊 Итоги", "callback_data": "key_stats"}],
                                                    [{"text": "⏹ Остановить бота", "callback_data": "key_stop"}, {"text": "❌ Закрыть все", "callback_data": "key_close"}]]}
@@ -153,7 +152,6 @@ class VikaTelegramUI:
         self.key_bot_5_half: Any = None  # "5 weak" with take 0.5%
         self.key_bot_half: Any = None  # "15 weak" with take 0.5%
         self.key_bot_stakan15: Any = None  # the order book on the 15m keys
-        self.key_bot_stakan152: Any = None  # the same with the stop 0.5%
         self.key_bot_miks: Any = None  # the order book alone, three takes
         self.pattern_scanner: Any = None  # PatternScanner (4h doji/hammer, 1d engulfing)
         self.rev_big: Dict[str, Any] = {}  # day / week / month scanners by "1d", "1w", "1mo"
@@ -376,7 +374,6 @@ class VikaTelegramUI:
                     "keys05": lambda t: self.send_keys(t, "keys05_chat_id"),
                     "keys505": lambda t: self.send_keys(t, "keys505_chat_id"),
                     "stakan15": lambda t: self.send_keys(t, "stakan15_chat_id"),
-                    "stakan152": lambda t: self.send_keys(t, "stakan152_chat_id"),
                     "miks": lambda t: self.send_keys(t, "miks_chat_id")}.get(kind, self.send_message)
             try:
                 if not send(text):
@@ -721,9 +718,6 @@ class VikaTelegramUI:
 
     def enqueue_stakan15(self, text: str) -> None:
         self.enqueue_keys(text, "stakan15")
-
-    def enqueue_stakan152(self, text: str) -> None:
-        self.enqueue_keys(text, "stakan152")
 
     def enqueue_miks(self, text: str) -> None:
         self.enqueue_keys(text, "miks")

@@ -246,7 +246,7 @@ def test_a_coin_is_left_alone_for_a_while_after_its_stop():
                                              {"s": "CUSDT", "win": 1, "end": SLOT - M5}]]))
     bot.run(SLOT)
     assert "AUSDT" not in asked and "BUSDT" in asked and "CUSDT" in asked
-    assert {v.freeze_ms for v in (KB.STRONG, KB.ALL, KB.ALL_HALF, KB.FIVE, KB.FIVE_ALL, KB.FIVE_HALF, KB.STAKAN15, KB.STAKAN152)} == {4 * 3_600_000}
+    assert {v.freeze_ms for v in (KB.STRONG, KB.ALL, KB.ALL_HALF, KB.FIVE, KB.FIVE_ALL, KB.FIVE_HALF, KB.STAKAN15)} == {4 * 3_600_000}
 
 
 def test_deposit_close_all_and_stop_buttons():
@@ -599,15 +599,6 @@ def test_the_15m_order_book_bot_is_15_weak_with_the_book():
         assert (cfg["take_pct"], cfg["stop_pct"], cfg["enabled"]) == (0.5, 1.0, True)
 
 
-def test_the_second_15m_order_book_bot_differs_only_by_the_stop_and_its_records():
-    a, b = KB.STAKAN15, KB.STAKAN152
-    assert (a.packs_file, a.tf, a.book_filter) == (b.packs_file, b.tf, b.book_filter) and a.open != b.open and a.done != b.done
-    assert ("/stakan152", "stakan152_chat_id", "key_bot_stakan152") in TG.KEY_GROUPS
-    for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
-        cfg = json.loads((KB.PACKS_FILE.with_name(name)).read_text())["key_bot_stakan152"]
-        assert (cfg["take_pct"], cfg["stop_pct"], cfg["enabled"]) == (0.5, 0.5, True)
-
-
 def test_the_book_totals_split_the_trades_by_the_size_of_the_wall():
     class Rows:
         def __init__(self, rows):
@@ -706,6 +697,6 @@ def test_after_waiting_the_take_goes_to_the_next_wall_or_the_first_take_whicheve
 
 
 def test_the_15m_bots_wait_45_minutes_in_the_queue_and_the_5m_bots_25():
-    for variant in (KB.STRONG, KB.ALL, KB.ALL_HALF, KB.FIVE, KB.FIVE_ALL, KB.FIVE_HALF, KB.STAKAN15, KB.STAKAN152):
+    for variant in (KB.STRONG, KB.ALL, KB.ALL_HALF, KB.FIVE, KB.FIVE_ALL, KB.FIVE_HALF, KB.STAKAN15):
         bot = KB.KeyBot(KB.KeyConfig(), Journal(), [].append, variant=variant)
         assert bot.queue_ms() == (45 if variant.tf == 15 else 25) * 60_000 and variant.book_filter and variant.done.endswith("_done_r3")

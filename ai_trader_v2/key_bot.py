@@ -136,26 +136,22 @@ FIVE_HALF = replace(FIVE_ALL, on="key8_on", slot="key8_slot", open="key8_open", 
 STAKAN15 = replace(ALL_HALF, on="key11_on", slot="key11_slot", open="key11_open_v3", records="_v3", done="key11_done_v3", report="key11_report", error="key11_error",
                    about="15 минут, все ключи, вход решает стакан", mark="📗", all_done=("key11_done_v3",), book_filter=True,
                    hide_stops=False)  # owner, 2026-12-29 19:38: the stops count in the statistics, as on the 5m order book bot
-# owner, 2026-12-29 17:07: the same once more with the stop 0.5%, own group /stakan152
-STAKAN152 = replace(STAKAN15, on="key12_on", slot="key12_slot", open="key12_open_v3", records="_v3", done="key12_done_v3", report="key12_report", error="key12_error",
-                    about="15 минут, все ключи, вход решает стакан, стоп 0,5%", mark="📙", all_done=("key12_done_v3",),
-                   hide_stops=False)  # owner, 2026-12-29 19:38: the stops count in the statistics, as on the 5m order book bot
 # owner, 2026-12-29 19:46: the rule of the order book for the six key bots too (the order book bots are made from them above)
 # and they start from nothing (owner, the same hour): the _r2 names; the old records stay in the journal and are shown nowhere
 STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF = (
     replace(v, book_filter=True, open=v.on + "_open_r2", done=v.on + "_done_r2", records="_r2", all_done=(v.on + "_done_r2",), since=0)
     for v in (STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF))
 # owner, 2026-12-29 19:49: all the bots start from nothing once more, every count, the thrown-out keys too: the _r3 names
-(STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF, STAKAN15, STAKAN152) = (
+(STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF, STAKAN15) = (
     replace(v, open=v.on + "_open_r3", done=v.on + "_done_r3", records="_r3", all_done=(v.on + "_done_r3",), since=0)
-    for v in (STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF, STAKAN15, STAKAN152))
+    for v in (STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF, STAKAN15))
 # owner, 2026-12-29 19:55: the stops count in the statistics of every bot, /klyuchi3 and /klyuchi05 too
 ALL, ALL_HALF = replace(ALL, hide_stops=False), replace(ALL_HALF, hide_stops=False)
 # owner, 2026-12-29 23:19: after a stop the coin is banned for 4 hours on all the bots and on Микс, each bot by its own stops
 STOP_BAN_MS = 4 * 3_600_000
-(STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF, STAKAN15, STAKAN152) = (
+(STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF, STAKAN15) = (
     replace(v, freeze_ms=STOP_BAN_MS)
-    for v in (STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF, STAKAN15, STAKAN152))
+    for v in (STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF, STAKAN15))
 
 
 @dataclass(frozen=True)
