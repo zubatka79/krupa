@@ -93,7 +93,7 @@ STRONG = Variant(PACKS_FILE, "key_bot_on", "key_bot_slot", "key_bot_open_strong_
 ALL = Variant(PACKS_ALL_FILE, "key3_on", "key3_slot", "key_bot_open_v2", "key_bot_done_v2",
               "key3_report", "key3_error", "Все ключи (от 3 случаев)", "🗝",
               open_limit=1.5, freeze_ms=2 * 3_600_000, stake=10.0,
-              since=1_798_480_800_000)  # owner, 2026-12-29: counted from the BTC corridor on, 28.12 19:00 Warsaw candle
+              since=1_798_506_481_000)  # owner, 2026-12-29 02:08 Warsaw: statistics cleared, counted anew
 RSI_LONG, RSI_SHORT = 55.0, 45.0  # the usual corridor of Bitcoin's RSI; a Variant may have its own
 GUARD_PERIOD, GUARD_BARS, GUARD_LOW, GUARD_HIGH = 9, 8, 20.0, 80.0  # RSI(9) of the closed 15m candles, the last 2 hours
 # owner, 2026-12-28: the "now" percents of all open trades added up; at -1.5 and lower every paper bot takes nothing new
