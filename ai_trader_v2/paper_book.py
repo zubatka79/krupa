@@ -74,6 +74,82 @@ def follow(t: Dict[str, Any], k: np.ndarray, step_ms: int,
     return None
 
 
+# owner, 2026-12-29 19:28: the trades closed before take and stop went "by the touch" are counted again, a part at a time
+RECOUNT_BEFORE_MS = 1798569886453
+RECOUNT_PART = 400
+
+
+def recount_row(api: Any, t: Dict[str, Any], at: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    """A closed trade judged again from its entry to its old end: the same row with what was touched first, or without
+    "win" and "end" when neither level was touched by then. None: the candles did not load, try another time."""
+    sd, entry = t["side"], t["entry"]
+    take = t["take"] if "take" in t else entry * (1 + sd * t["tp"] / 100)
+    stop = t["stop"] if "stop" in t else entry * (1 - sd * t["sl"] / 100)
+    base = 5 if t.get("tf") == 5 else 15
+    need = (t["end"] - t["t"]) // (base * 60_000) + 2
+    tf = base if need <= 1000 else 60
+    step = tf * 60_000
+    try:
+        k = api.klines(t["s"], tf, t["end"], int(min((t["end"] - t["t"]) // step + 2, 1000)))
+        if k is None or not len(k) or k[0, 0] > t["t"] + step:
+            return {**t, "rc": 1}  # no history that far: the old result stays
+        for x in k[(k[:, 0] >= t["t"]) & (k[:, 0] < t["end"])]:
+            hit = first_touch(x, step, sd, take, stop, t.get("at") or at, minute_loader(api, t["s"]))
+            if hit:
+                return {**t, "win": int(hit == "take"), "end": int(x[0]) + step, "rc": 1}
+    except Exception as exc:
+        logger.info("Recount %s: %s", t["s"], exc)
+        return None
+    return {**{a: b for a, b in t.items() if a not in ("win", "end")}, "rc": 1}
+
+
+def recount(journal: Any, api: Any, kv_done: str, kv_open: Optional[str] = None,
+            at_of: Optional[Callable[[Dict[str, Any]], Optional[int]]] = None,
+            skip: Optional[Callable[[Dict[str, Any]], bool]] = None, lock: Any = None) -> List[Tuple[Dict[str, Any], Dict[str, Any]]]:
+    """Count the old trades of one list again. A trade that turns out to be still running goes back to kv_open (without one
+    it keeps its old result). The list as it was is saved once under kv_done + "_before_touch". Returns (old, new) of the
+    trades whose result changed."""
+    def load(name: str) -> List[Dict[str, Any]]:
+        try:
+            return json.loads(journal.get_kv(name, "") or "null") or []
+        except ValueError:
+            return []
+
+    key = lambda t: (t["s"], t["side"], t.get("tf"), t["t"], t.get("name") or t.get("pat") or t.get("rule"))
+    due = [t for t in load(kv_done) if "rc" not in t and not t.get("manual") and t.get("end", RECOUNT_BEFORE_MS) < RECOUNT_BEFORE_MS
+           and not (skip and skip(t))][:RECOUNT_PART]
+    fresh = {}
+    for t in due:
+        row = recount_row(api, t, at_of(t) if at_of else None)
+        if row is not None:
+            fresh[key(t)] = (t, row)
+    if not fresh:
+        return []
+    changed: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+    with lock or threading.Lock():
+        rows = load(kv_done)
+        if not journal.get_kv(kv_done + "_before_touch", ""):
+            journal.set_kv(kv_done + "_before_touch", json.dumps(rows))
+        done, back = [], []
+        for t in rows:
+            old, row = fresh.get(key(t), (None, None))
+            if row is None:
+                done.append(t)
+            elif "win" in row:
+                done.append(row)
+                if row["win"] != old["win"]:
+                    changed.append((old, row))
+            elif kv_open:
+                back.append({**row, "next": old["end"]})
+                changed.append((old, row))
+            else:
+                done.append({**old, "rc": 1})
+        journal.set_kv(kv_done, json.dumps(done))
+        if back:
+            journal.set_kv(kv_open, json.dumps(load(kv_open) + back))
+    return changed
+
+
 class PaperBook:
     def __init__(self, journal: Any, kv_open: str, kv_done: str) -> None:
         self.journal, self.kv_open, self.kv_done = journal, kv_open, kv_done
@@ -125,9 +201,12 @@ class PaperBook:
             self.journal.set_kv(self.kv_open, json.dumps(still))
         return closed, len(still)
 
-    def advance(self, api: Any, slot: int) -> None:
-        """Look at the candles closed since the last time. A coin that did not load waits for the next time."""
+    def advance(self, api: Any, slot: int, at_of: Optional[Callable[[Dict[str, Any]], Optional[int]]] = None,
+                skip: Optional[Callable[[Dict[str, Any]], bool]] = None) -> List[Tuple[Dict[str, Any], Dict[str, Any]]]:
+        """Look at the candles closed since the last time. A coin that did not load waits for the next time.
+        Returns the old trades whose result the recount changed."""
         with self._busy:
+            changed = recount(self.journal, api, self.kv_done, self.kv_open, at_of, skip, self._lock)
             seen: Dict[Tuple, Tuple[int, Optional[Dict[str, Any]]]] = {}
             for t in self.open():
                 if slot <= t["next"]:
@@ -152,6 +231,7 @@ class PaperBook:
                         still.append({**t, "next": nxt})
                 self.journal.set_kv(self.kv_done, json.dumps(done[-KEEP_DONE:]))
                 self.journal.set_kv(self.kv_open, json.dumps(still))
+        return changed
 
     def tick(self, now_ms: int, make_api: Any) -> None:
         """Every 15 minutes, in its own thread, also while the signals are switched off: open trades have to end somewhere."""

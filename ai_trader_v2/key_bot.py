@@ -684,12 +684,45 @@ class KeyBot:
             with self._lock:
                 self._running = False
 
+    def _entered_at(self, t: Dict[str, Any]) -> Optional[int]:
+        """When an order book bot got into an old trade that does not say it: after the delay, and after the wait in the queue."""
+        if not self.variant.book_filter:
+            return None
+        return int(t["t"] + (self.cfg.delay_sec + t.get("waited", 0)) * 1000)
+
+    def _advance(self, api: Any, slot: int) -> None:
+        """The open trades up to now; the old closed ones counted again by the touch, and keys that turn out not to have
+        stopped are taken back into work."""
+        dropped = lambda t: (self.variant.done, t["s"], t.get("side"), t.get("end")) in DROPPED
+        changed = self.book.advance(api, slot, self._entered_at, dropped) or []
+        self.skipped.advance(api, slot, self._entered_at)
+        for name in self.variant.all_done:
+            if name != self.variant.done:
+                gone = lambda t, name=name: (name, t["s"], t.get("side"), t.get("end")) in DROPPED
+                changed += PB.recount(self.journal, api, name, None, self._entered_at, gone)
+        self._take_back([old for old, new in changed if not old["win"] and new.get("win") != 0])
+
+    def _take_back(self, freed: List[Dict[str, Any]]) -> None:
+        if not freed or not self.variant.ban_stopped:
+            return
+        names = {self.variant.done, *self.variant.all_done}
+        still = {(t["side"], t["key"]) for name in names for t in PB.PaperBook(self.journal, "", name).done()
+                 if not t["win"] and not t.get("manual") and "key" in t}
+        keys = {(t["side"], t["key"]) for t in freed if "key" in t} - still
+        trades = {(t["s"], t["side"], t["t"]) for t in freed}
+        name = self.variant.on + self.variant.records
+        for suffix, keep in (("_banned", lambda r: (r[0], r[1]) not in keys), ("_banned_log", lambda r: (r[0], r[1]) not in keys),
+                             ("_coin_stops", lambda r: (r[0], r[1], r[2]) not in trades)):
+            rows = json.loads(self.journal.get_kv(name + suffix, "") or "[]")
+            left = [r for r in rows if keep(r)]
+            if left != rows:
+                self.journal.set_kv(name + suffix, json.dumps(left))
+
     def run(self, slot: int, fresh: bool = True) -> List[Dict[str, Any]]:
         """One candle close: finish the paper trades that ended, look for keys, send the new signals in one message."""
         api = self.api or RS.BybitPublic(self.cfg.requests_per_sec)
         started = time.time()
-        self.book.advance(api, slot)
-        self.skipped.advance(api, slot)
+        self._advance(api, slot)
         banned = self.ban_stopped()
         if not fresh or (self.news_pause and self.news_pause(datetime.fromtimestamp(slot / 1000, tz=timezone.utc))):
             self.journal.set_kv(self.variant.report, json.dumps({"slot": slot, "paused": fresh, "checked": 0, "signals": 0, "errors": 0, "sec": 0}))
