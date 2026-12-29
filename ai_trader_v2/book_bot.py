@@ -198,6 +198,8 @@ class BookBot(KB.KeyBot):
                 allowed.append((abs(got[2]), sym, got))
         passed = [sum(judge(data[sym], take) is not None for _s, sym, _g in allowed) for take in TAKES]
         busy = {t["s"] for t in self.book.open()}
+        busy |= {t["s"] for t in self.book.done()  # a stopped coin is banned for a while
+                 if not t["win"] and not t.get("manual") and now_ms - t["end"] < KB.STOP_BAN_MS}
         room = self.most_open() - self.coins_open()
         entered, trades, lines = [], [], []
         for _strength, sym, (side, _price, _lean) in sorted(allowed, reverse=True):
@@ -232,7 +234,7 @@ class BookBot(KB.KeyBot):
     # ---- texts for the buttons
     def panel_head(self) -> str:
         return (f"{self.variant.mark} <b>МИКС: бумажный бот только на стакане</b>\nБез ключей. Одна сделка на монету: тейк 0,5%, 1% или 1,5%, самый большой, до которого в стакане чисто. "
-                f"Стоп {pct(self.cfg.stop_pct)}. Раз в минуту смотрит стаканы всех монет.\nМонеты, что за сутки выросли или упали больше чем на {pct(MAX_DAY_MOVE)}, не берёт. Перед CPI/NFP/FOMC входов нет. Сделки на бирже не открываются.")
+                f"Стоп {pct(self.cfg.stop_pct)}. Раз в минуту смотрит стаканы всех монет.\nМонеты, что за сутки выросли или упали больше чем на {pct(MAX_DAY_MOVE)}, не берёт. После стопа монета в бане 4 часа. Перед CPI/NFP/FOMC входов нет. Сделки на бирже не открываются.")
 
     def _report(self) -> Dict[str, Any]:
         try:

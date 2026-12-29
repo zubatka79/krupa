@@ -130,3 +130,20 @@ def test_miks_takes_the_trades_of_moved_coins_out_once():
     journal.set_kv(bot.variant.done, json.dumps([row]))
     bot.run(1_798_600_060_000)
     assert [t["s"] for t in bot.book.done()] == ["MUSDT"]
+
+
+def test_miks_bans_a_coin_for_4_hours_after_its_stop():
+    cfg = KB.KeyConfig(enabled=True, stop_pct=1.5)
+    first = BB.BookBot(cfg, Journal(), [].append, api=Api())
+    now = 1_798_600_000_000
+    coins = first.run(now)
+    assert coins
+
+    def after(ago):
+        journal = Journal()
+        journal.set_kv(BB.MIKS.done, json.dumps([{"s": s, "side": 1, "tf": 5, "t": 0, "name": "k", "win": 0, "leg": 0.5,
+                                                  "entry": 100.0, "exit": 98.5, "end": now - ago} for s in coins]))
+        return BB.BookBot(cfg, journal, [].append, api=Api()).run(now)
+
+    assert not set(after(KB.STOP_BAN_MS - 60_000)) & set(coins)
+    assert set(after(KB.STOP_BAN_MS + 60_000)) == set(coins)

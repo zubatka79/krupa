@@ -229,7 +229,7 @@ def test_5m_bot_takes_nothing_new_while_the_open_trades_are_down_to_the_limit():
     assert not free.held() and "новые не берутся" not in free.status()
 
 
-def test_5m_bot_leaves_a_coin_alone_for_2_hours_after_its_stop():
+def test_a_coin_is_left_alone_for_a_while_after_its_stop():
     asked = []
 
     class Seen(Api5):
@@ -246,7 +246,7 @@ def test_5m_bot_leaves_a_coin_alone_for_2_hours_after_its_stop():
                                              {"s": "CUSDT", "win": 1, "end": SLOT - M5}]]))
     bot.run(SLOT)
     assert "AUSDT" not in asked and "BUSDT" in asked and "CUSDT" in asked
-    assert {v.freeze_ms for v in (KB.STRONG, KB.ALL, KB.FIVE, KB.FIVE_ALL)} == {0}
+    assert {v.freeze_ms for v in (KB.STRONG, KB.ALL, KB.ALL_HALF, KB.FIVE, KB.FIVE_ALL, KB.FIVE_HALF, KB.STAKAN, KB.STAKAN2, KB.STAKAN15, KB.STAKAN152)} == {4 * 3_600_000}
 
 
 def test_deposit_close_all_and_stop_buttons():
