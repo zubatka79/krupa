@@ -610,3 +610,22 @@ def test_the_second_15m_order_book_bot_differs_only_by_the_stop_and_its_records(
     for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
         cfg = json.loads((KB.PACKS_FILE.with_name(name)).read_text())["key_bot_stakan152"]
         assert (cfg["take_pct"], cfg["stop_pct"], cfg["enabled"]) == (0.5, 0.5, True)
+
+
+def test_the_book_totals_split_the_trades_by_the_size_of_the_wall():
+    class Rows:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def done(self):
+            return self.rows
+
+        def open(self):
+            return []
+
+    bot = KB.KeyBot.__new__(KB.KeyBot)
+    bot.book = Rows([{"wall": 1.5, "win": 1}])
+    bot.skipped = Rows([{"wall": 2.0, "win": 0}, {"wall": 4.9, "win": 1}, {"wall": 12.0, "win": 0}])
+    text = bot.book_line()
+    for line in ("меньше 2 раз: тейк 1, стоп 0", "от 2 до 3 раз: тейк 0, стоп 1", "от 3 до 5 раз: тейк 1, стоп 0", "5 раз и больше: тейк 0, стоп 1"):
+        assert line in text

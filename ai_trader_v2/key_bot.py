@@ -985,8 +985,16 @@ class KeyBot:
         """What the order book turned down and how that would have ended."""
         rows, wait = self.skipped.done(), len(self.skipped.open())
         wins = sum(r["win"] for r in rows)
-        return (f"📚 <b>Стакан не пустил: {len(rows) + wait}</b>\nИз них было бы: тейк {wins}, стоп {len(rows) - wins}, "
+        out = (f"📚 <b>Стакан не пустил: {len(rows) + wait}</b>\nИз них было бы: тейк {wins}, стоп {len(rows) - wins}, "
                 f"ещё идут {wait}\nСо стенкой на пути: {sum(t.get('wall', 0) >= WALL_TIMES for t in rows + self.skipped.open())}")
+        # owner, 2026-12-29 17:16: how the trades ended by the size of the wall, both those taken and those turned down
+        seen = [t for t in self.book.done() + rows if "wall" in t and not t.get("manual")]
+        out += "\n\n<b>По размеру стенки</b> (все закрытые: и взятые, и не пущенные):"
+        for label, low, high in (("меньше 2 раз", 0, 2), ("от 2 до 3 раз", 2, 3), ("от 3 до 5 раз", 3, 5), ("5 раз и больше", 5, float("inf"))):
+            part = [t for t in seen if low <= t["wall"] < high]
+            took = sum(t["win"] for t in part)
+            out += f"\n{label}: тейк {took}, стоп {len(part) - took}"
+        return out
 
     def stats(self) -> str:
         still, done = self.paper()
