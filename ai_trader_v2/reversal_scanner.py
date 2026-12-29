@@ -583,6 +583,11 @@ class BybitPublic:
                 continue
         return {str(x["symbol"]): float(x.get("turnover24h") or 0) for x in res.get("list") or []}
 
+    def day_changes(self) -> Dict[str, float]:
+        """% the price moved in the last 24 hours, by symbol."""
+        res = self.get("/v5/market/tickers", category="linear")
+        return {str(x["symbol"]): float(x.get("price24hPcnt") or 0) * 100 for x in res.get("list") or []}
+
     def prices(self) -> Dict[str, float]:
         res = self.get("/v5/market/tickers", category="linear")
         return {str(x["symbol"]): float(x.get("lastPrice") or 0) for x in res.get("list") or []}

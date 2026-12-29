@@ -27,6 +27,9 @@ class Api:
     def turnovers(self):
         return {"AUSDT": 2e6, "BUSDT": 10.0}
 
+    def day_changes(self):
+        return {"AUSDT": 1.0}
+
     def get(self, path, **p):
         bids, asks = book()
         return {"b": bids, "a": asks}
@@ -92,3 +95,20 @@ def test_miks_leaves_banana_out_of_entries_and_statistics():
     assert [t["s"] for t in bot.paper()[1]] == ["AUSDT"]
     bot.purge()
     assert [t["s"] for t in bot.book.done()] == ["AUSDT"] and [t["s"] for t in bot.book.open()] == ["AUSDT"]
+
+
+def test_miks_does_not_enter_a_coin_that_moved_more_than_ten_percent_in_a_day():
+    for change, entered in ((9.9, ["AUSDT"]), (10.5, []), (-10.5, [])):
+        class Moved(Api):
+            def day_changes(self):
+                return {"AUSDT": change}
+
+        bot = BB.BookBot(KB.KeyConfig(enabled=True, stop_pct=1.5), Journal(), [].append, api=Moved())
+        if entered:
+            assert bot.run(1_798_600_000_000) == entered
+        else:
+            try:
+                assert bot.run(1_798_600_000_000) == []
+            except RuntimeError:  # the only coin left out: there is no book to read
+                pass
+            assert bot.book.open() == []
