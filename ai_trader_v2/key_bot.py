@@ -625,7 +625,7 @@ class KeyBot:
                 take = max(self.cfg.take_pct, min(first, reach[0 if side > 0 else 1]))
                 got = PB.trade(sym, side, t["tf"], NAME, t["t"], price, price * (1 + side * take / 100),
                                price * (1 - side * self.cfg.stop_pct / 100), key=t["key"], ob=round(lean, 3), wall=round(wall, 1),
-                               waited=max((now_ms - (t["until"] - QUEUE_MS)) // 1000, 0))
+                               waited=max((now_ms - (t["until"] - QUEUE_MS)) // 1000, 0), at=now_ms)
                 got["next"] = now_ms // step * step  # the candle of the entry is looked at too
                 self.book.add([got])
                 entered.append(got)
@@ -775,7 +775,8 @@ class KeyBot:
                 if self.variant.book_filter:
                     lean, price, walls, _reach = book_lean(api, sym)  # in at the price of the moment the book was read
                     wall = walls[0 if side > 0 else 1]
-                    extra_fields.update(ob=round(lean, 3), wall=round(wall, 1), skip=book_blocks(side, lean, walls))
+                    extra_fields.update(ob=round(lean, 3), wall=round(wall, 1), skip=book_blocks(side, lean, walls),
+                                        at=int(time.time() * 1000))
                 return PB.trade(sym, side, tf, NAME, slot, price, price * (1 + side * self.cfg.take_pct / 100),
                                 price * (1 - side * self.cfg.stop_pct / 100), **extra_fields)
             except Exception as exc:
