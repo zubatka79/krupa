@@ -157,6 +157,11 @@ STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF = (
     for v in (STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF, STAKAN, STAKAN2, STAKAN15, STAKAN152))
 # owner, 2026-12-29 19:55: the stops count in the statistics of every bot, /klyuchi3 and /klyuchi05 too
 ALL, ALL_HALF = replace(ALL, hide_stops=False), replace(ALL_HALF, hide_stops=False)
+# owner, 2026-12-29 23:19: after a stop the coin is banned for 4 hours on all ten bots and on Микс, each bot by its own stops
+STOP_BAN_MS = 4 * 3_600_000
+(STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF, STAKAN, STAKAN2, STAKAN15, STAKAN152) = (
+    replace(v, freeze_ms=STOP_BAN_MS)
+    for v in (STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF, STAKAN, STAKAN2, STAKAN15, STAKAN152))
 
 
 @dataclass(frozen=True)
