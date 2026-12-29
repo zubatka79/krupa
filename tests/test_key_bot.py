@@ -573,5 +573,7 @@ def test_the_order_book_leans_to_the_side_with_more_money_near_the_price():
             assert path == "/v5/market/orderbook"
             return self.got
 
-    assert KB.book_lean(Api(3, 1), "X") > 0.4 and KB.book_lean(Api(1, 3), "X") < -0.4   # far orders do not count
-    assert KB.FIVE_HALF.book_filter and not KB.FIVE_ALL.book_filter
+    assert KB.book_lean(Api(3, 1), "X")[0] > 0.4 and KB.book_lean(Api(1, 3), "X")[0] < -0.4   # far orders do not count
+    assert KB.book_lean(Api(1, 1), "X")[1] == 100.0
+    assert KB.STAKAN.book_filter and not KB.FIVE_HALF.book_filter and ("/stakan", "stakan_chat_id", "key_bot_stakan") in TG.KEY_GROUPS
+    assert (KB.STAKAN.packs_file, KB.STAKAN.tf) == (KB.FIVE_ALL.packs_file, 5) and KB.STAKAN.open != KB.FIVE_HALF.open

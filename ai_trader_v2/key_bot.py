@@ -127,8 +127,10 @@ FIVE_ALL = Variant(PACKS_FILE.with_name("key_packs_5m_all.npz"), "key53_on", "ke
                    confirm=2, all_done=("key53_done", "key53_done_v2", "key53_done_v3", "key53_done_v4"), ban_stopped=True)
 # owner, 2026-12-29 15:26: a sixth bot, everything as on /klyuchi53 ("5 weak"), stop 1% too, with take 0.5%; own group /klyuchi505
 FIVE_HALF = replace(FIVE_ALL, on="key8_on", slot="key8_slot", open="key8_open", done="key8_done", report="key8_report",
-                    error="key8_error", about="Пять минут, все ключи (от 3 случаев), короткий тейк, со стаканом", mark="🏹", all_done=("key8_done",),
-                    book_filter=True)  # owner, 2026-12-29 16:55: look at the order book before an entry, at once
+                    error="key8_error", about="Пять минут, все ключи (от 3 случаев), короткий тейк", mark="🏹", all_done=("key8_done",))
+# owner, 2026-12-29 16:57: a bot of its own for the order book, group "Стакан" (/stakan): all the 5m keys, the book decides the entry
+STAKAN = replace(FIVE_HALF, on="key9_on", slot="key9_slot", open="key9_open", done="key9_done", report="key9_report", error="key9_error",
+                 about="Пять минут, все ключи, вход решает стакан", mark="📚", all_done=("key9_done",), book_filter=True)
 
 
 @dataclass(frozen=True)
@@ -444,14 +446,14 @@ def load_extras(api: Any, symbol: str, at_ms: int) -> int:
 BOOK_BAND = 0.005  # the part of the book looked at: this far from the middle price on each side
 
 
-def book_lean(api: Any, symbol: str) -> float:
-    """From -1 to 1: the money waiting to buy against the money waiting to sell within BOOK_BAND of the price, right now."""
+def book_lean(api: Any, symbol: str) -> Tuple[float, float]:
+    """(lean, middle price), right now. Lean from -1 to 1: the money waiting to buy against the money waiting to sell within BOOK_BAND."""
     got = api.get("/v5/market/orderbook", category="linear", symbol=symbol, limit=200)
     bids, asks = [(float(p), float(q)) for p, q in got["b"]], [(float(p), float(q)) for p, q in got["a"]]
     mid = (max(p for p, _q in bids) + min(p for p, _q in asks)) / 2
     buy = sum(p * q for p, q in bids if p >= mid * (1 - BOOK_BAND))
     sell = sum(p * q for p, q in asks if p <= mid * (1 + BOOK_BAND))
-    return (buy - sell) / (buy + sell + 1e-12)
+    return (buy - sell) / (buy + sell + 1e-12), mid
 
 
 def side_of(codes: Tuple[int, int], fired: Tuple[bool, bool], pack: Tuple[np.ndarray, np.ndarray]) -> int:
@@ -656,7 +658,7 @@ class KeyBot:
                 price = float(k[-1, 4])
                 extra_fields: Dict[str, Any] = {"key": key}
                 if self.variant.book_filter:
-                    lean = book_lean(api, sym)
+                    lean, price = book_lean(api, sym)  # in at the price of the moment the book was read
                     extra_fields.update(ob=round(lean, 3), skip=bool(side * lean <= 0))
                 return PB.trade(sym, side, tf, NAME, slot, price, price * (1 + side * self.cfg.take_pct / 100),
                                 price * (1 - side * self.cfg.stop_pct / 100), **extra_fields)
