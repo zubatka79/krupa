@@ -1208,7 +1208,7 @@ class VikaRunner:
         for bot in (self.key_bot, self.key_bot_all, self.key_bot_5, self.key_bot_5_all, self.key_bot_half, self.key_bot_5_half,
                     self.key_bot_stakan, self.key_bot_stakan2, self.key_bot_stakan15, self.key_bot_stakan152):
             try:
-                flag = bot.variant.on + "_notice_r2"
+                flag = bot.variant.on + "_notice_r3"
                 if bot.linked and bot.linked() and not self.journal.get_kv(flag, ""):
                     bot.send_fn("🔄 Бот обновлён")
                     self.journal.set_kv(flag, "1")
