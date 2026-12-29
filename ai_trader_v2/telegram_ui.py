@@ -83,7 +83,8 @@ KEY_GROUPS = ((KEYS_CMD, KV_KEYS_CHAT, "key_bot"), (KEYS3_CMD, KV_KEYS3_CHAT, "k
               ("/stakan", "stakan_chat_id", "key_bot_stakan"),
               ("/stakan2", "stakan2_chat_id", "key_bot_stakan2"),
               ("/stakan15", "stakan15_chat_id", "key_bot_stakan15"),
-              ("/stakan152", "stakan152_chat_id", "key_bot_stakan152"))
+              ("/stakan152", "stakan152_chat_id", "key_bot_stakan152"),
+              ("/miks", "miks_chat_id", "key_bot_miks"))
 KEYS_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки", "callback_data": "key_panel"}, {"text": "📋 Сделки", "callback_data": "key_trades"}, {"text": "📊 Итоги", "callback_data": "key_stats"}],
                                                    [{"text": "⏹ Остановить бота", "callback_data": "key_stop"}, {"text": "❌ Закрыть все", "callback_data": "key_close"}]]}
 
@@ -157,6 +158,7 @@ class VikaTelegramUI:
         self.key_bot_stakan2: Any = None  # the same with the stop 0.5%
         self.key_bot_stakan15: Any = None  # the order book on the 15m keys
         self.key_bot_stakan152: Any = None  # the same with the stop 0.5%
+        self.key_bot_miks: Any = None  # the order book alone, three takes
         self.pattern_scanner: Any = None  # PatternScanner (4h doji/hammer, 1d engulfing)
         self.rev_big: Dict[str, Any] = {}  # day / week / month scanners by "1d", "1w", "1mo"
         self.executor = executor
@@ -380,7 +382,8 @@ class VikaTelegramUI:
                     "stakan": lambda t: self.send_keys(t, "stakan_chat_id"),
                     "stakan2": lambda t: self.send_keys(t, "stakan2_chat_id"),
                     "stakan15": lambda t: self.send_keys(t, "stakan15_chat_id"),
-                    "stakan152": lambda t: self.send_keys(t, "stakan152_chat_id")}.get(kind, self.send_message)
+                    "stakan152": lambda t: self.send_keys(t, "stakan152_chat_id"),
+                    "miks": lambda t: self.send_keys(t, "miks_chat_id")}.get(kind, self.send_message)
             try:
                 if not send(text):
                     self._note_send_error(text)
@@ -666,6 +669,8 @@ class VikaTelegramUI:
     def format_keys_panel(self, bot: Any = None) -> str:
         bot = bot or self.key_bot
         c, v = bot.cfg, bot.variant
+        if hasattr(bot, "panel_head"):
+            return bot.panel_head() + "\n\n" + bot.state_line()
         return (f"{v.mark} <b>БУМАЖНЫЙ БОТ НА КЛЮЧАХ</b>\n{v.about}, у каждой монеты свои, {v.tf} минут. Тейк {c.take_pct:g}%, стоп {c.stop_pct:g}%.\n"
                 "Перед CPI/NFP/FOMC сигналов нет. Сделки на бирже не открываются.\n\n"
                 + bot.state_line())
@@ -731,6 +736,9 @@ class VikaTelegramUI:
 
     def enqueue_stakan152(self, text: str) -> None:
         self.enqueue_keys(text, "stakan152")
+
+    def enqueue_miks(self, text: str) -> None:
+        self.enqueue_keys(text, "miks")
 
     def _handle_keys_chat(self, upd: Dict[str, Any]) -> bool:
         """Linking the groups of the paper bots and everything typed or pressed there."""

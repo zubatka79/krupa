@@ -1,0 +1,266 @@
+"""A paper bot on the order book alone, "Микс" (owner, 2026-12-29 20:26-20:28): no keys and no candle signals. Once a minute
+the book of every altcoin perpetual with enough turnover is read; a coin is entered to the side the book allows. One entry is
+counted three times at once, with take 0.5%, 1% and 1.5% (stop 1.5% for all three), each on its own deposit, to see which
+take works. Its group: /miks. Paper only, public Bybit data, never touches trades.
+
+The rule (the one of the /stakan bots):
+  * the money waiting within 0.5% of the price leans to the side of the trade;
+  * no order WALL_TIMES the usual one stands within 0.5% ahead;
+  * an order SHELF_TIMES the usual one stands within 0.5% behind.
+The strongest lean goes first. A coin is busy until all three of its trades ended, at most 40 coins at once; the news pause and
+the RSI(9) guard of Bitcoin as on all paper bots.
+"""
+from __future__ import annotations
+
+import html
+import json
+import logging
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from ai_trader_v2 import key_bot as KB
+from ai_trader_v2 import paper_book as PB
+from ai_trader_v2 import reversal_scanner as RS
+
+logger = logging.getLogger(__name__)
+
+LOOK_MS = 60_000           # the books are read this often
+BOOK_LIMIT = 500           # levels of one side
+MIN_TURNOVER = 1_000_000.0  # $ a day
+SYMBOLS_SEC = 3600.0
+M5_MS = 300_000
+
+
+TAKES = (0.5, 1.0, 1.5)    # % of the price; the same entry counted with each
+MIKS = KB.Variant(KB.PACKS_FILE, "miks_on", "miks_slot", "miks_open", "miks_done", "miks_report", "miks_error",
+                  "Только стакан, тейки 0,5 / 1 / 1,5%", "📕", tf=5)
+
+Book = Tuple[List[Tuple[float, float]], List[Tuple[float, float]]]  # (bids, asks) as (price, quantity)
+
+
+class Books:
+    """One reading of all the order books, shared by the bots."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._symbols: List[str] = []
+        self._symbols_at = 0.0
+        self._at = 0.0
+        self._data: Dict[str, Book] = {}
+
+    def get(self, api: Any) -> Dict[str, Book]:
+        with self._lock:
+            now = time.monotonic()
+            if self._data and now - self._at < CACHE_SEC:
+                return self._data
+            if not self._symbols or now - self._symbols_at > SYMBOLS_SEC:
+                turn = api.turnovers()
+                self._symbols = [s for s in api.symbols() if s not in KB.REMOVED and turn.get(s, 0.0) >= MIN_TURNOVER]
+                self._symbols_at = now
+            data: Dict[str, Book] = {}
+            for s in self._symbols:
+                try:
+                    got = api.get("/v5/market/orderbook", category="linear", symbol=s, limit=BOOK_LIMIT)
+                    data[s] = ([(float(p), float(q)) for p, q in got["b"]], [(float(p), float(q)) for p, q in got["a"]])
+                except Exception as exc:
+                    logger.info("Book bot %s: %s", s, exc)
+            if not data:
+                raise RuntimeError("стаканы не загрузились")
+            self._data, self._at = data, time.monotonic()
+            return data
+
+
+def pct(x: float) -> str:
+    return f"{x:g}".replace(".", ",") + "%"
+
+
+def judge(book: Book) -> Optional[Tuple[int, float, float]]:
+    """(side, middle price, lean) when the book allows a trade, else None."""
+    bids, asks = book
+    if not bids or not asks:
+        return None
+    mid = (max(p for p, _q in bids) + min(p for p, _q in asks)) / 2
+    near_bids = [p * q for p, q in bids if p >= mid * (1 - KB.BOOK_BAND)]
+    near_asks = [p * q for p, q in asks if p <= mid * (1 + KB.BOOK_BAND)]
+    buy, sell = sum(near_bids), sum(near_asks)
+    if buy == sell:
+        return None
+    side = 1 if buy > sell else -1
+    ahead, behind = (near_asks, near_bids) if side > 0 else (near_bids, near_asks)
+    usual = sum(p * q for p, q in bids + asks) / len(bids + asks)
+    if max(ahead, default=0.0) >= KB.WALL_TIMES * usual or max(behind, default=0.0) < KB.SHELF_TIMES * usual:
+        return None
+    return side, mid, (buy - sell) / (buy + sell + 1e-12)
+
+
+class BookBot(KB.KeyBot):
+    def __init__(self, cfg: KB.KeyConfig, journal: Any, send_fn: Callable[[str], None],
+                 news_pause: Optional[Callable[[datetime], bool]] = None, api: Any = None,
+                 linked: Optional[Callable[[], bool]] = None, variant: KB.Variant = MIKS) -> None:
+        super().__init__(cfg, journal, send_fn, news_pause=news_pause, api=api, linked=linked, variant=variant)
+        self.book.keep = PB.KEEP_DONE * len(TAKES)  # three rows an entry
+        self._symbols: List[str] = []
+        self._symbols_at = 0.0
+        self._last = 0
+
+    @staticmethod
+    def _one(api: Any, symbol: str) -> Optional[Book]:
+        try:
+            got = api.get("/v5/market/orderbook", category="linear", symbol=symbol, limit=BOOK_LIMIT)
+            return [(float(p), float(q)) for p, q in got["b"]], [(float(p), float(q)) for p, q in got["a"]]
+        except Exception as exc:
+            logger.info("Book bot %s: %s", symbol, exc)
+            return None
+
+    def books(self, api: Any) -> Dict[str, Book]:
+        now = time.monotonic()
+        if not self._symbols or now - self._symbols_at > SYMBOLS_SEC:
+            turn = api.turnovers()
+            self._symbols = [s for s in api.symbols() if s not in KB.REMOVED and turn.get(s, 0.0) >= MIN_TURNOVER]
+            self._symbols_at = now
+        with ThreadPoolExecutor(max_workers=max(self.cfg.workers, 1), thread_name_prefix="book-load") as pool:
+            data = {s: book for s, book in zip(self._symbols, pool.map(lambda s: self._one(api, s), self._symbols)) if book}
+        if not data:
+            raise RuntimeError("стаканы не загрузились")
+        return data
+
+    def tick(self, now_ms: int) -> bool:
+        """Called by the scanner clock; once a minute in its own thread. Never raises."""
+        try:
+            if not self.cfg.enabled or now_ms - self._last < LOOK_MS:
+                return False
+            if not self.is_on() or (self.linked and not self.linked()):
+                self.book.tick(now_ms, lambda: self.api or RS.BybitPublic(self.cfg.requests_per_sec))
+                return False
+            with self._lock:
+                if self._running:
+                    return False
+                self._running, self._last = True, now_ms
+            threading.Thread(target=self._work, args=(now_ms, True), name="book-bot", daemon=True).start()
+            return True
+        except Exception as exc:
+            logger.warning("Book bot tick failed (no trading impact): %s", exc)
+            return False
+
+    def coins_open(self) -> int:
+        return len({t["s"] for t in self.paper()[0]})
+
+    def run(self, now_ms: int, fresh: bool = True) -> List[str]:
+        """Finish the paper trades that ended, read the books, enter. Returns the coins entered."""
+        api = self.api or RS.BybitPublic(self.cfg.requests_per_sec)
+        started = time.time()
+        self.book.advance(api, now_ms // M5_MS * M5_MS)
+        report = {"slot": now_ms, "paused": False, "checked": 0, "allowed": 0, "signals": 0, "stop": [False, False], "sec": 0}
+        if self.news_pause and self.news_pause(datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc)):
+            self.journal.set_kv(self.variant.report, json.dumps({**report, "paused": True}))
+            return []
+        k15 = api.klines(KB.BTC, 15, now_ms // KB.M15_MS * KB.M15_MS, 200)
+        if k15 is None or len(k15) < 50:
+            raise RuntimeError("нет свечей BTC")
+        stop = KB.guard_blocks(k15[:, 4])
+        data = self.books(api)
+        allowed = []
+        for sym, book in data.items():
+            got = judge(book)
+            if got and not stop[0 if got[0] > 0 else 1]:
+                allowed.append((abs(got[2]), sym, got))
+        busy = {t["s"] for t in self.book.open()}
+        room = self.most_open() - self.coins_open()
+        entered, trades, lines = [], [], []
+        for _strength, sym, (side, _price, _lean) in sorted(allowed, reverse=True):
+            if len(entered) >= room:
+                break
+            if sym in busy:
+                continue
+            book = self._one(api, sym)  # the whole reading takes a while: the price and the book of the entry are read again
+            now = judge(book) if book else None
+            if not now or now[0] != side:
+                continue
+            _side, price, lean = now
+            at = now_ms + int((time.time() - started) * 1000)
+            sl = price * (1 - side * self.cfg.stop_pct / 100)
+            for take in TAKES:
+                t = PB.trade(sym, side, 5, "тейк " + pct(take), at, price, price * (1 + side * take / 100), sl,
+                             leg=take, ob=round(lean, 3), at=at)
+                t["next"] = at // M5_MS * M5_MS  # the candle of the entry is looked at too
+                trades.append(t)
+            entered.append(sym)
+            lines.append(f"{'🟢 лонг' if side > 0 else '🔴 шорт'} {RS._link(sym)} <code>{RS._px(price)}</code> · стоп {RS._px(sl)}")
+        self.book.add(trades)
+        when = datetime.fromtimestamp(now_ms / 1000, tz=RS.WARSAW).strftime("%d.%m %H:%M")
+        head = f"{self.variant.mark} <b>{when}</b> · стакан · входов {len(lines)} · на бумаге · тейки 0,5 / 1 / 1,5%"
+        for i in range(0, len(lines), 20):
+            self.send_fn("\n".join([head] + lines[i:i + 20]))
+        self.journal.set_kv(self.variant.report, json.dumps({**report, "checked": len(data), "allowed": len(allowed), "signals": len(entered),
+                                                             "stop": list(stop), "sec": int(time.time() - started)}))
+        self.journal.set_kv(self.variant.error, "")
+        return entered
+
+    # ---- texts for the buttons
+    def panel_head(self) -> str:
+        return (f"{self.variant.mark} <b>МИКС: бумажный бот только на стакане</b>\nБез ключей. Один вход считается с тейком 0,5%, 1% и 1,5%, "
+                f"стоп {pct(self.cfg.stop_pct)}. Раз в минуту смотрит стаканы всех монет.\nПеред CPI/NFP/FOMC входов нет. Сделки на бирже не открываются.")
+
+    def _report(self) -> Dict[str, Any]:
+        try:
+            return json.loads(self.journal.get_kv(self.variant.report, "") or "{}")
+        except ValueError:
+            return {}
+
+    def state_line(self) -> str:
+        if not self.is_on():
+            return "⚪ <b>БОТ ВЫКЛЮЧЕН</b>"
+        if self.news_pause and self.news_pause(datetime.now(timezone.utc)):
+            return "⏸ <b>ПАУЗА</b>: важные новости"
+        if self.journal.get_kv(self.variant.error, ""):
+            return "⚠️ <b>НЕ РАБОТАЕТ</b>: ошибка на последней проверке"
+        if not self._report():
+            return "⏳ <b>ЖДЁТ</b> первой проверки"
+        if self.coins_open() >= self.most_open():
+            return "⏸ <b>ПАУЗА</b>: все деньги в открытых сделках"
+        return "▶️ <b>РАБОТАЕТ</b>"
+
+    def status(self) -> str:
+        out = [self.state_line()]
+        err = self.journal.get_kv(self.variant.error, "") or ""
+        if err:
+            out.append("⚠️ " + html.escape(err))
+        r = self._report()
+        if r and not r.get("paused"):
+            when = datetime.fromtimestamp(r["slot"] / 1000, tz=RS.WARSAW).strftime("%d.%m %H:%M")
+            out.append(f"Проверка {when}: стаканов {r['checked']}, подошли {r['allowed']}, вошли {r['signals']}, за {r['sec']} с")
+            if any(r["stop"]):
+                out.append("RSI биткоина на краю: " + ("лонги остановлены" if r["stop"][0] else "шорты остановлены"))
+        return "\n".join(out)
+
+    def _legs(self) -> List[Tuple[float, List[Dict[str, Any]], int, float]]:
+        """(take, closed trades, open ones, deposit) of each take."""
+        open_, done = self.paper()
+        out = []
+        for take in TAKES:
+            rows = [t for t in done if t.get("leg") == take]
+            out.append((take, rows, sum(t.get("leg") == take for t in open_), KB.DEPOSIT + self._money_of(rows)))
+        return out
+
+    def money(self, prices: Optional[Dict[str, float]] = None) -> str:
+        out = [f"💰 <b>Три счёта по ${KB.DEPOSIT:.0f}</b>"]
+        out += [f"тейк {pct(take)}: <b>${dep:.2f}</b>" for take, _rows, _open, dep in self._legs()]
+        out.append(f"Сделка: ${self.variant.stake:.0f}, плечо {self.variant.leverage}. Монет открыто: {self.coins_open()}, максимум {self.most_open()}")
+        return "\n".join(out)
+
+    def stats(self) -> str:
+        out = ["📊 <b>ИТОГИ МИКС (на бумаге)</b>", f"Стоп у всех {pct(self.cfg.stop_pct)}, комиссии уже вычтены."]
+        for take, rows, still, dep in self._legs():
+            auto = [r for r in rows if not r.get("manual")]
+            wins = sum(r["win"] for r in auto)
+            need = (self.cfg.stop_pct + KB.COST_OTHER) / (take - KB.COST_TAKE + self.cfg.stop_pct + KB.COST_OTHER) * 100
+            out += ["", f"<b>Тейк {pct(take)}</b>",
+                    f"Закрыто {len(auto)}: тейк {wins}, стоп {len(auto) - wins}. Ещё открыто {still}",
+                    (f"Тейков из 100: {wins * 100 / len(auto):.0f}, для нуля нужно {need:.0f}" if auto else f"Для нуля нужно {need:.0f} тейков из 100"),
+                    f"Депозит: ${dep:.2f} ({(dep / KB.DEPOSIT - 1) * 100:+.2f}%)"]
+            if len(rows) > len(auto):
+                out.append(f"Закрыто вручную: {len(rows) - len(auto)}")
+        return "\n".join(out)
