@@ -135,9 +135,6 @@ FIVE_HALF = replace(FIVE_ALL, on="key8_on", slot="key8_slot", open="key8_open", 
 # owner, 2026-12-29 16:57: a bot of its own for the order book, group "Стакан" (/stakan): all the 5m keys, the book decides the entry
 STAKAN = replace(FIVE_HALF, on="key9_on", slot="key9_slot", open="key9_open_v3", records="_v3", done="key9_done_v3", report="key9_report", error="key9_error",
                  about="Пять минут, все ключи, вход решает стакан", mark="📚", all_done=("key9_done_v3",), book_filter=True)
-# owner, 2026-12-29 17:01: the same once more with the stop 0.5% ("пол на пол"), own group /stakan2
-STAKAN2 = replace(STAKAN, on="key10_on", slot="key10_slot", open="key10_open_v3", records="_v3", done="key10_done_v3", report="key10_report", error="key10_error",
-                  about="Пять минут, все ключи, вход решает стакан, стоп 0,5%", mark="📘", all_done=("key10_done_v3",))
 # owner, 2026-12-29 17:05: the order book on the "15 weak" keys too, take 0.5% stop 1%, own group /stakan15
 STAKAN15 = replace(ALL_HALF, on="key11_on", slot="key11_slot", open="key11_open_v3", records="_v3", done="key11_done_v3", report="key11_report", error="key11_error",
                    about="15 минут, все ключи, вход решает стакан", mark="📗", all_done=("key11_done_v3",), book_filter=True,
@@ -151,17 +148,17 @@ STAKAN152 = replace(STAKAN15, on="key12_on", slot="key12_slot", open="key12_open
 STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF = (
     replace(v, book_filter=True, open=v.on + "_open_r2", done=v.on + "_done_r2", records="_r2", all_done=(v.on + "_done_r2",), since=0)
     for v in (STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF))
-# owner, 2026-12-29 19:49: all ten bots start from nothing once more, every count, the thrown-out keys too: the _r3 names
-(STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF, STAKAN, STAKAN2, STAKAN15, STAKAN152) = (
+# owner, 2026-12-29 19:49: all the bots start from nothing once more, every count, the thrown-out keys too: the _r3 names
+(STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF, STAKAN, STAKAN15, STAKAN152) = (
     replace(v, open=v.on + "_open_r3", done=v.on + "_done_r3", records="_r3", all_done=(v.on + "_done_r3",), since=0)
-    for v in (STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF, STAKAN, STAKAN2, STAKAN15, STAKAN152))
+    for v in (STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF, STAKAN, STAKAN15, STAKAN152))
 # owner, 2026-12-29 19:55: the stops count in the statistics of every bot, /klyuchi3 and /klyuchi05 too
 ALL, ALL_HALF = replace(ALL, hide_stops=False), replace(ALL_HALF, hide_stops=False)
-# owner, 2026-12-29 23:19: after a stop the coin is banned for 4 hours on all ten bots and on Микс, each bot by its own stops
+# owner, 2026-12-29 23:19: after a stop the coin is banned for 4 hours on all the bots and on Микс, each bot by its own stops
 STOP_BAN_MS = 4 * 3_600_000
-(STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF, STAKAN, STAKAN2, STAKAN15, STAKAN152) = (
+(STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF, STAKAN, STAKAN15, STAKAN152) = (
     replace(v, freeze_ms=STOP_BAN_MS)
-    for v in (STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF, STAKAN, STAKAN2, STAKAN15, STAKAN152))
+    for v in (STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF, STAKAN, STAKAN15, STAKAN152))
 
 
 @dataclass(frozen=True)
