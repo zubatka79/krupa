@@ -10,10 +10,9 @@ are kept (owner, 2026-12-27): at least 8 cases on 5 different days or more, and 
 before the stop of 1.5%. 1142 keys on 128 coins. So the history says nothing about the
 future; this paper run is the check. A second bot (/klyuchi3, key_packs_all.npz) runs every key with 3 cases or more.
 
-All four bots take a side only with Bitcoin (owner, 2026-12-28 evening): RSI(14) of Bitcoin on the closed 15m candle above
-60 - longs only, below 40 - shorts only, in between - no new trades; no shorts within 2 hours of RSI(9) under 20, no longs
-within 2 hours of it over 80. Open paper trades are not touched. The 5m bots take a side only from the second closed 15m
-candle in a row beyond the level (owner, 2026-12-29).
+The four bots have no Bitcoin corridor and no open-loss limit (owner, 2026-12-29 14:56): both sides at any time, except
+no shorts within 2 hours of RSI(9) of the closed 15m candle under 20 and no longs within 2 hours of it over 80. A key whose
+trade ends in a stop is thrown out of that bot for good and written down (the button "Выкинутые ключи").
 
 Two more bots on 5m candles (owner, 2026-12-28): /klyuchi5 (key_packs_5m.npz, keys from 8 cases on 5 days) and /klyuchi53
 (key_packs_5m_all.npz, from 3 cases), take 1% and stop 1% (/klyuchi53: one trade 10 $, leverage 20). Their key has 6 more
@@ -76,8 +75,8 @@ class Variant:
     freeze_ms: int = 0          # a coin that hit its stop is not taken again for this long
     stake: float = 10.0         # $ of one paper trade, before leverage
     rsi_tf: int = 15            # the Bitcoin candle of the corridor, minutes
-    rsi_long: float = 60.0      # longs only above it
-    rsi_short: float = 40.0     # shorts only below it
+    rsi_long: float = 0.0       # longs only above it (0 = no corridor, owner, 2026-12-29 14:56)
+    rsi_short: float = 100.0    # shorts only below it (100 = no corridor)
     leverage: int = 20          # owner, 2026-12-29: $10 with leverage 20 on all four bots
     confirm: int = 1            # closed candles in a row the RSI has to stay beyond the level before a side is taken
     since: int = 0             # closed trades opened before this are left out of the statistics (the records stay)
@@ -89,19 +88,19 @@ class Variant:
 
 STRONG = Variant(PACKS_FILE, "key_bot_on", "key_bot_slot", "key_bot_open_strong_v2", "key_bot_done_strong_v2",
                  "key_bot_report", "key_bot_error", "Только сильные ключи (от 8 случаев)", "🔑",
-                 open_limit=1.5, freeze_ms=2 * 3_600_000, stake=10.0)
+                 freeze_ms=2 * 3_600_000, stake=10.0, ban_stopped=True)
 # every key with 3 cases or more (owner, 2026-12-27: "I want to watch that one too"). It takes over the paper trades of the
 # first hours of /klyuchi, which were opened on these keys.
 # Both paper books were started anew on 2026-12-28 (owner: "clear all the statistics"): the _v2 names; the old records stay in the journal.
 ALL = Variant(PACKS_ALL_FILE, "key3_on", "key3_slot", "key_bot_open_v2", "key_bot_done_v2",
               "key3_report", "key3_error", "Все ключи (от 3 случаев)", "🗝",
-              open_limit=1.5, freeze_ms=2 * 3_600_000, stake=10.0,
+              freeze_ms=2 * 3_600_000, stake=10.0,
               since=1_798_506_481_000,  # owner, 2026-12-29 02:08 Warsaw: statistics cleared, counted anew
               ban_stopped=True, hide_stops=True)  # owner, 2026-12-29 06:14: a stop throws the key out and leaves the statistics
 RSI_LONG, RSI_SHORT = 55.0, 45.0  # the usual corridor of Bitcoin's RSI; a Variant may have its own
 GUARD_PERIOD, GUARD_BARS, GUARD_LOW, GUARD_HIGH = 9, 8, 20.0, 80.0  # RSI(9) of the closed 15m candles, the last 2 hours
-# owner, 2026-12-28: the "now" percents of all open trades added up; at -1.5 and lower every paper bot takes nothing new
-OPEN_LIMIT_5M = 1.5
+# owner, 2026-12-29 14:56: no open-loss limit on any paper bot (before: -1.5% of all open trades added up)
+OPEN_LIMIT_5M = 0.0
 # the paper deposit (owner, 2026-12-28): 400 $, profit stays in the deposit; one trade is Variant.stake $ with
 # Variant.leverage, the same for all four bots since 2026-12-29 (the closed trades are counted with the current money)
 DEPOSIT = 400.0
@@ -116,7 +115,7 @@ DROPPED = frozenset({("key_bot_done_strong_v2", "TAOUSDT", 1, 1798485300000),
 COST_TAKE, COST_OTHER = 0.186, 0.25
 FREEZE_5M = 2 * 3_600_000  # owner, 2026-12-28: after a stop the coin waits 2 hours
 FIVE = Variant(PACKS_FILE.with_name("key_packs_5m.npz"), "key5_on", "key5_slot", "key5_open", "key5_done",
-               "key5_report", "key5_error", "Пять минут, сильные ключи (от 8 случаев)", "⚡", 5, 4 * 60_000, OPEN_LIMIT_5M, FREEZE_5M, confirm=2)
+               "key5_report", "key5_error", "Пять минут, сильные ключи (от 8 случаев)", "⚡", 5, 4 * 60_000, OPEN_LIMIT_5M, FREEZE_5M, confirm=2, ban_stopped=True)
 FIVE_ALL = Variant(PACKS_FILE.with_name("key_packs_5m_all.npz"), "key53_on", "key53_slot", "key53_open_v4", "key53_done_v4",  # started anew (owner, 2026-12-28 18:39); the old records stay in the journal
                    "key53_report", "key53_error", "Пять минут, все ключи (от 3 случаев)", "💥", 5, 4 * 60_000, OPEN_LIMIT_5M, FREEZE_5M,
                    confirm=2, all_done=("key53_done", "key53_done_v2", "key53_done_v3", "key53_done_v4"), ban_stopped=True)
@@ -341,6 +340,20 @@ def situation(k: np.ndarray, h1: np.ndarray, h4: np.ndarray, d1: np.ndarray, btc
     return codes, (any(fired[0]), any(fired[1]))
 
 
+# the signals of a key, in the order of its first bits (situation)
+SIGNAL_NAMES = ("RSI 20", "RSI 30", "стохастик 20", "стохастик 30", "пересечение MACD", "разворот гистограммы MACD",
+                "EMA 9/21", "EMA 21/50", "EMA 50/200", "Боллинджер", "отскок от EMA 50", "отскок от EMA 200",
+                "пробой 20 свечей", "ложный пробой 20 свечей", "пробой 96 свечей", "ложный пробой 96 свечей",
+                "пробой 288 свечей", "ложный пробой 288 свечей", "молот", "поглощение", "дивергенция",
+                "дивергенция по 3 индикаторам", "дивергенция по 5 индикаторам", "резкий ход 2 ATR", "резкий ход 3 ATR",
+                "объём по ходу", "объём против хода", "CCI 100", "MFI 20")
+
+
+def key_words(key: int) -> str:
+    """What a key is made of, in words: its signals. The rest of the key is the state of the market."""
+    return ", ".join(name for i, name in enumerate(SIGNAL_NAMES) if key >> i & 1) or "без сигналов"
+
+
 def btc_allows(rsi: float, long: float = RSI_LONG, short: float = RSI_SHORT) -> Tuple[bool, bool]:
     """(longs allowed, shorts allowed) by Bitcoin's RSI."""
     return rsi > long, rsi < short
@@ -391,11 +404,12 @@ def first_candle(rsi: float, prev: Any, variant: Variant) -> bool:
 def btc_words(rsi: float, variant: Variant = STRONG, blocked: Any = (False, False)) -> str:
     longs, shorts = btc_allows(rsi, variant.rsi_long, variant.rsi_short)
     head = f"RSI биткоина за {variant.rsi_tf} минут {rsi:.0f}: "
-    if longs and blocked[0]:
-        return head + "лонги остановлены, биткоин был на потолке (RSI 9 выше 80)"
-    if shorts and blocked[1]:
-        return head + "шорты остановлены, биткоин был на дне (RSI 9 ниже 20)"
-    return head + ("только лонги" if longs else "только шорты" if shorts else "новых сделок нет")
+    top, bottom = longs and blocked[0], shorts and blocked[1]
+    on_long, on_short = longs and not blocked[0], shorts and not blocked[1]
+    now = "лонги и шорты" if on_long and on_short else "только лонги" if on_long else "только шорты" if on_short else "новых сделок нет"
+    why = ["лонги остановлены, биткоин был на потолке (RSI 9 выше 80)"] if top else []
+    why += ["шорты остановлены, биткоин был на дне (RSI 9 ниже 20)"] if bottom else []
+    return head + "; ".join(why + ([now] if on_long or on_short or not why else []))
 
 
 def extra_bits(funding: float, long_share: float, oi_change: float) -> int:
@@ -643,7 +657,20 @@ class KeyBot:
         new = old | {(t["side"], t["key"]) for t in self.book.done() if not t["win"] and not t.get("manual") and "key" in t}
         if new != old:
             self.journal.set_kv(name, json.dumps(sorted(new)))
+        log = self.banned_log()
+        known = {(side, key) for side, key, _s, _end in log}
+        add = []
+        for t in sorted((t for t in self.book.done() if not t["win"] and not t.get("manual") and "key" in t), key=lambda t: t["end"]):
+            if (t["side"], t["key"]) not in known:
+                known.add((t["side"], t["key"]))
+                add.append([t["side"], t["key"], t["s"], t["end"]])
+        if add:
+            self.journal.set_kv(name + "_log", json.dumps(log + add))
         return new
+
+    def banned_log(self) -> List[List[Any]]:
+        """Every thrown-out key: side, key, the coin and the time of the stop that threw it out. Never cleared."""
+        return json.loads(self.journal.get_kv(self.variant.on + "_banned_log", "") or "[]")
 
     def _watch_btc(self, k15: np.ndarray, corridor: Optional[float] = None, allow: Optional[Tuple[bool, bool]] = None,
                    stop: Tuple[bool, bool] = (False, False), api: Any = None, slot: int = 0) -> None:
@@ -657,14 +684,15 @@ class KeyBot:
                 return
             rsi = _rsi(k15[:, 4])
             longs, shorts = allow if allow is not None else btc_allows(float(rsi[-1]))
-            side = 1 if longs else -1 if shorts else 0
+            side = 2 if longs and shorts else 1 if longs else -1 if shorts else 0
             out = []
             # owner, 2026-12-29: the 15m bots tell a new mode at once. The 5m bots (confirm=2) do not tell every crossing of the
             # level: a side already has two candles behind it, "both off" is told when it has lasted two candles.
             told = "side" not in seen or self.variant.confirm < 2 or side != 0 or side == seen.get("cand")
             change = told and side != seen.get("side")
             if change:
-                out.append({1: "🟢 <b>Включены лонги</b>, шорты отключены",
+                out.append({2: "🟢🔴 <b>Включены лонги и шорты</b>",
+                            1: "🟢 <b>Включены лонги</b>, шорты отключены",
                             -1: "🔴 <b>Включены шорты</b>, лонги отключены",
                             0: "⏸ <b>Шорты и лонги отключены</b>, бот ждёт"}[side])
             if change and side == 0 and (stop[0] or stop[1]):
@@ -693,7 +721,7 @@ class KeyBot:
             logger.warning("Key bot, BTC messages (no trading impact): %s", exc)
 
     def held(self) -> bool:
-        return self.journal.get_kv(self.variant.on + "_held", "") == "1"
+        return bool(self.variant.open_limit) and self.journal.get_kv(self.variant.on + "_held", "") == "1"
 
     def _hold(self, total: float) -> bool:
         """The open-loss limit. Once reached it holds until the owner presses the button (owner, 2026-12-28): stops
@@ -762,15 +790,19 @@ class KeyBot:
         return [t for t in self.book.done() if self._hidden(t) and t["s"] not in REMOVED
                 and t.get("t", self.variant.since) >= self.variant.since]
 
-    def banned_text(self) -> str:
-        """The button: how many keys were thrown out and which stops did it."""
+    def banned_text(self) -> List[str]:
+        """The button: how many keys were thrown out, which ones and by which stop. In parts Telegram takes."""
         banned = self.ban_stopped()
         longs = sum(side > 0 for side, _k in banned)
-        out = [f"🗑 <b>ВЫКИНУТО КЛЮЧЕЙ: {len(banned)}</b>\nЛонг: {longs}, шорт: {len(banned) - longs}"]
-        stops = sorted((t for t in self.book.done() if not t["win"] and not t.get("manual") and "key" in t), key=lambda t: t["end"])
-        for t in stops[-40:]:
-            out.append(f"❌ {t['s'].removesuffix('USDT')} {'лонг' if t['side'] > 0 else 'шорт'} · стоп {PB._when(t['end'])}")
-        return "\n".join(out)
+        parts = [f"🗑 <b>ВЫКИНУТО КЛЮЧЕЙ: {len(banned)}</b>\nЛонг: {longs}, шорт: {len(banned) - longs}"]
+        for n, (side, key, sym, end) in enumerate(self.banned_log(), 1):
+            line = (f"\n{n}) {sym.removesuffix('USDT')} {'лонг' if side > 0 else 'шорт'} · стоп {PB._when(end)}\n"
+                    f"{key_words(key)}")
+            if len(parts[-1]) + len(line) + 1 > PB.PART:
+                parts.append(line.lstrip())
+            else:
+                parts[-1] += "\n" + line
+        return parts
 
     def money(self, prices: Optional[Dict[str, float]] = None) -> str:
         """The paper deposit under the lists and totals."""
@@ -843,13 +875,13 @@ class KeyBot:
             return f"⏸ <b>ПАУЗА</b>: {now}, это первая свеча за уровнем, ждёт вторую"
         if not (longs or shorts):
             return f"⏸ <b>ПАУЗА</b>: {now}, ждёт выше {v.rsi_long:g} (лонги) или ниже {v.rsi_short:g} (шорты)"
-        if longs and stop[0]:
-            return "⏸ <b>ПАУЗА</b>: биткоин был на потолке, лонги остановлены"
-        if shorts and stop[1]:
-            return "⏸ <b>ПАУЗА</b>: биткоин был на дне, шорты остановлены"
+        on_long, on_short = longs and not stop[0], shorts and not stop[1]
+        if not (on_long or on_short):
+            return "⏸ <b>ПАУЗА</b>: биткоин был " + ("на потолке, лонги остановлены" if longs and stop[0] else "на дне, шорты остановлены")
         if len(self.paper()[0]) >= self.most_open():
             return "⏸ <b>ПАУЗА</b>: все деньги в открытых сделках"
-        return f"▶️ <b>РАБОТАЕТ</b>: берёт только {'лонги' if longs else 'шорты'} ({now})"
+        side = "лонги и шорты" if on_long and on_short else "только лонги" if on_long else "только шорты"
+        return f"▶️ <b>РАБОТАЕТ</b>: берёт {side} ({now})"
 
     def status(self) -> str:
         out = [self.state_line(), "", "<b>БУМАЖНЫЙ БОТ НА КЛЮЧАХ</b>" + ("" if self.is_on() else ": выключен")]

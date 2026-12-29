@@ -1,6 +1,7 @@
 """Paper bot on per-coin keys (information only)."""
 import json
 import threading
+from dataclasses import replace
 
 import numpy as np
 
@@ -8,6 +9,11 @@ from ai_trader_v2 import key_bot as KB
 from ai_trader_v2 import telegram_ui as TG
 
 M15 = KB.M15_MS
+
+
+def limited(v):
+    """A bot with the corridor and the open-loss limit: none of the four has them since 2026-12-29, the code still does."""
+    return replace(v, rsi_long=60.0, rsi_short=40.0, open_limit=1.5)
 SLOT = 2_000_000 * M15
 
 
@@ -210,13 +216,16 @@ def test_5m_bot_takes_nothing_new_while_the_open_trades_are_down_to_the_limit():
         b.book.advance = lambda *a: None
         return b
 
-    down = bot(KB.FIVE, price / 0.984)     # two longs, -1.6% each
+    down = bot(limited(KB.FIVE), price / 0.984)     # two longs, -1.6% each
     assert down.open_sum(api, SLOT) == -3.2
     assert down.run(SLOT) == [] and "новые не берутся" in down.status()
-    small = bot(KB.FIVE_ALL, price / 0.995)  # -0.5% each
+    small = bot(limited(KB.FIVE_ALL), price / 0.995)  # -0.5% each
     small.run(SLOT)
     assert "новые не берутся" not in small.status()
-    assert KB.STRONG.open_limit == KB.ALL.open_limit == KB.FIVE.open_limit == KB.FIVE_ALL.open_limit == 1.5
+    assert KB.STRONG.open_limit == KB.ALL.open_limit == KB.FIVE.open_limit == KB.FIVE_ALL.open_limit == 0
+    free = bot(KB.FIVE, price / 0.9)  # -20% and nothing stops it
+    free.run(SLOT)
+    assert not free.held() and "новые не берутся" not in free.status()
 
 
 def test_5m_bot_leaves_a_coin_alone_for_2_hours_after_its_stop():
@@ -277,7 +286,7 @@ def test_every_bot_puts_10_dollars_at_leverage_20():
 
 
 def test_open_result_is_shown_in_percent():
-    bot = KB.KeyBot(KB.KeyConfig(enabled=True), Journal(), lambda t: None, packs={}, variant=KB.FIVE)
+    bot = KB.KeyBot(KB.KeyConfig(enabled=True), Journal(), lambda t: None, packs={}, variant=limited(KB.FIVE))
     bot.book.add([KB.PB.trade(f"{c}USDT", 1, 5, "k", KB.PB.SINCE_MS + M5, 100.0, 102.0, 98.0) for c in "AB"])
     assert "По открытым сейчас: -1.50% (новые не берутся с −1.5%)" in bot.money({"AUSDT": 99.5, "BUSDT": 99.0})
 
@@ -292,7 +301,7 @@ def test_limit_holds_until_the_owner_lifts_it():
             return {"AUSDT": self.now}
 
     journal, api = Journal(), Prices()
-    bot = KB.KeyBot(KB.KeyConfig(enabled=True), journal, sent.append, packs={}, variant=KB.FIVE, api=api)
+    bot = KB.KeyBot(KB.KeyConfig(enabled=True), journal, sent.append, packs={}, variant=limited(KB.FIVE), api=api)
     assert not bot._hold(-1.0) and "не включена" in bot.release()
     assert TG._hold_row(bot)[0]["text"].startswith("🟢")
     assert bot._hold(-3.2) and bot._hold(-0.5) and len(sent) == 1 and "красную кнопку" in sent[0]
@@ -301,6 +310,9 @@ def test_limit_holds_until_the_owner_lifts_it():
     assert "Пока не снимаю" in bot.release() and bot.held()
     api.now = 100.0
     assert "Защита снята" in bot.release() and not bot.held()
+    free = KB.KeyBot(KB.KeyConfig(enabled=True), journal, sent.append, packs={}, variant=KB.FIVE, api=api)
+    journal.set_kv(KB.FIVE.on + "_held", "1")  # left from the days of the limit
+    assert not free.held() and TG._hold_row(free) == []
 
 
 def test_5m_trade_list_says_it_looks_every_5_minutes():
@@ -362,9 +374,12 @@ def test_every_bot_takes_the_corridor_from_15m_bitcoin():
         assert json.loads(journal.kv[variant.report])["rsi"] == float(KB._rsi(k15[:, 4])[-1])
 
 
-def test_all_four_bots_have_the_same_corridor_and_guard():
+def test_all_four_bots_have_no_corridor_but_keep_the_guard():
     for v in (KB.STRONG, KB.ALL, KB.FIVE, KB.FIVE_ALL):
-        assert (v.rsi_tf, v.rsi_long, v.rsi_short, v.guard) == (15, 60.0, 40.0, True)
+        assert (v.rsi_tf, v.rsi_long, v.rsi_short, v.guard, v.ban_stopped) == (15, 0.0, 100.0, True, True)
+        assert KB.btc_allows(50, v.rsi_long, v.rsi_short) == (True, True) and not KB.first_candle(62, 55, v)
+    assert "лонги и шорты" in KB.btc_words(50, KB.FIVE_ALL)
+    assert "только лонги" in KB.btc_words(30, KB.FIVE_ALL, (False, True))
     assert KB.btc_allows(58, 60, 40) == (False, False) and KB.btc_allows(39, 60, 40) == (False, True)
     fall = np.linspace(1000, 900, 100)
     assert KB.guard_blocks(fall) == (False, True) and KB.guard_blocks(fall[::-1]) == (True, False)
@@ -385,7 +400,7 @@ def test_five_weak_trades_10_dollars_with_leverage_20():
 
 def test_state_line_says_working_or_paused():
     journal = Journal()
-    bot = KB.KeyBot(KB.KeyConfig(enabled=True), journal, lambda t: None, packs={}, variant=KB.FIVE_ALL)
+    bot = KB.KeyBot(KB.KeyConfig(enabled=True), journal, lambda t: None, packs={}, variant=limited(KB.FIVE_ALL))
     assert "ЖДЁТ" in bot.state_line()
     say = lambda rsi, stop=(False, False): journal.set_kv(KB.FIVE_ALL.report, json.dumps({"rsi": rsi, "stop": stop}))
     say(55)
@@ -428,10 +443,11 @@ def test_divergence_says_its_direction_and_each_candle_once():
 
 def test_five_minute_bots_wait_for_the_second_candle(monkeypatch):
     assert [v.confirm for v in (KB.STRONG, KB.ALL, KB.FIVE, KB.FIVE_ALL)] == [1, 1, 2, 2]
-    assert KB.first_candle(62, 55, KB.FIVE) and not KB.first_candle(62, 61, KB.FIVE) and not KB.first_candle(38, 45, KB.ALL)
+    five = limited(KB.FIVE)
+    assert KB.first_candle(62, 55, five) and not KB.first_candle(62, 61, five) and not KB.first_candle(38, 45, limited(KB.ALL))
     for line, waits in (([50.0, 55.0, 62.0], True), ([50.0, 61.0, 62.0], False), ([50.0, 45.0, 38.0], True)):
         journal, sent = Journal(), []
-        bot = KB.KeyBot(KB.KeyConfig(enabled=True, workers=1), journal, sent.append, api=Api5(), packs={}, variant=KB.FIVE)
+        bot = KB.KeyBot(KB.KeyConfig(enabled=True, workers=1), journal, sent.append, api=Api5(), packs={}, variant=five)
         real = KB._rsi
         monkeypatch.setattr(KB, "_rsi", lambda c, n=14: np.r_[real(c, n)[:-3], line] if n == 14 else real(c, n))
         bot.run(SLOT)
@@ -516,4 +532,7 @@ def test_15m_weak_bot_throws_out_the_key_and_tells_the_stop_apart():
     assert [r["s"] for r in bot.paper()[1]] == ["BUSDT"]
     text = bot.money()
     assert "Стопов убрано из статистики: 1, на −$2.50" in text and "С ними депозит: $399.13" in text
-    assert "ВЫКИНУТО КЛЮЧЕЙ: 1" in bot.banned_text() and "❌ A лонг" in bot.banned_text()
+    told = "".join(bot.banned_text())
+    assert "ВЫКИНУТО КЛЮЧЕЙ: 1" in told and "1) A лонг · стоп" in told and "RSI 20, стохастик 20" in told
+    journal.set_kv(KB.ALL.done, "[]")  # the record stays when the statistics are cleared
+    assert "1) A лонг" in "".join(bot.banned_text())
