@@ -586,3 +586,12 @@ def test_the_second_order_book_bot_differs_only_by_the_stop_and_its_records():
     for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
         cfg = json.loads((KB.PACKS_FILE.with_name(name)).read_text())["key_bot_stakan2"]
         assert (cfg["take_pct"], cfg["stop_pct"], cfg["enabled"]) == (0.5, 0.5, True)
+
+
+def test_the_15m_order_book_bot_is_15_weak_with_the_book():
+    a, b = KB.ALL_HALF, KB.STAKAN15
+    assert (a.packs_file, a.tf, a.guard) == (b.packs_file, b.tf, b.guard) and b.book_filter and a.open != b.open and a.done != b.done
+    assert ("/stakan15", "stakan15_chat_id", "key_bot_stakan15") in TG.KEY_GROUPS
+    for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
+        cfg = json.loads((KB.PACKS_FILE.with_name(name)).read_text())["key_bot_stakan15"]
+        assert (cfg["take_pct"], cfg["stop_pct"], cfg["enabled"]) == (0.5, 1.0, True)
