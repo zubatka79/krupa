@@ -550,3 +550,15 @@ def test_the_short_take_bot_is_15_weak_with_its_own_group_and_records():
     for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
         cfg = json.loads((KB.PACKS_FILE.with_name(name)).read_text())["key_bot_half"]
         assert (cfg["take_pct"], cfg["stop_pct"], cfg["enabled"]) == (0.5, 1.5, True)
+
+
+def test_the_5m_short_take_bot_is_5_weak_with_its_own_group_and_records():
+    a, h = KB.FIVE_ALL, KB.FIVE_HALF
+    same = lambda v: (v.packs_file, v.tf, v.confirm, v.stake, v.leverage, v.guard, v.ban_stopped, v.hide_stops, v.freeze_ms, v.open_limit, v.rsi_long)
+    assert same(h) == same(a)
+    own = lambda v: {v.on, v.slot, v.open, v.done, v.report, v.error}
+    assert not own(h) & (own(a) | own(KB.ALL_HALF)) and h.all_done == ("key8_done",)
+    assert ("/klyuchi505", "keys505_chat_id", "key_bot_5_half") in TG.KEY_GROUPS
+    for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
+        cfg = json.loads((KB.PACKS_FILE.with_name(name)).read_text())["key_bot_5_half"]
+        assert (cfg["take_pct"], cfg["stop_pct"], cfg["enabled"]) == (0.5, 1.0, True)

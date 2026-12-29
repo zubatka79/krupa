@@ -78,7 +78,8 @@ KEYS3_CMD = "/klyuchi3"
 KV_KEYS3_CHAT = "keys3_chat_id"
 KEY_GROUPS = ((KEYS_CMD, KV_KEYS_CHAT, "key_bot"), (KEYS3_CMD, KV_KEYS3_CHAT, "key_bot_all"),
               ("/klyuchi5", "keys5_chat_id", "key_bot_5"), ("/klyuchi53", "keys53_chat_id", "key_bot_5_all"),
-              ("/klyuchi05", "keys05_chat_id", "key_bot_half"))
+              ("/klyuchi05", "keys05_chat_id", "key_bot_half"),
+              ("/klyuchi505", "keys505_chat_id", "key_bot_5_half"))
 KEYS_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки", "callback_data": "key_panel"}, {"text": "📋 Сделки", "callback_data": "key_trades"}, {"text": "📊 Итоги", "callback_data": "key_stats"}],
                                                    [{"text": "⏹ Остановить бота", "callback_data": "key_stop"}, {"text": "❌ Закрыть все", "callback_data": "key_close"}]]}
 
@@ -146,6 +147,7 @@ class VikaTelegramUI:
         self.key_bot_all: Any = None  # the same on every key from 3 cases
         self.key_bot_5: Any = None  # the same two on 5m candles
         self.key_bot_5_all: Any = None
+        self.key_bot_5_half: Any = None  # "5 weak" with take 0.5%
         self.key_bot_half: Any = None  # "15 weak" with take 0.5%
         self.pattern_scanner: Any = None  # PatternScanner (4h doji/hammer, 1d engulfing)
         self.rev_big: Dict[str, Any] = {}  # day / week / month scanners by "1d", "1w", "1mo"
@@ -365,7 +367,8 @@ class VikaTelegramUI:
             send = {"scanner": self.send_scanner, "rules": self.send_rules, "patterns": self.send_patterns,
                     "keys": self.send_keys, "keys3": self.send_keys_all,
                     "keys5": lambda t: self.send_keys(t, "keys5_chat_id"), "keys53": lambda t: self.send_keys(t, "keys53_chat_id"),
-                    "keys05": lambda t: self.send_keys(t, "keys05_chat_id")}.get(kind, self.send_message)
+                    "keys05": lambda t: self.send_keys(t, "keys05_chat_id"),
+                    "keys505": lambda t: self.send_keys(t, "keys505_chat_id")}.get(kind, self.send_message)
             try:
                 if not send(text):
                     self._note_send_error(text)
@@ -701,6 +704,9 @@ class VikaTelegramUI:
 
     def enqueue_keys_half(self, text: str) -> None:
         self.enqueue_keys(text, "keys05")
+
+    def enqueue_keys_5_half(self, text: str) -> None:
+        self.enqueue_keys(text, "keys505")
 
     def _handle_keys_chat(self, upd: Dict[str, Any]) -> bool:
         """Linking the groups of the paper bots and everything typed or pressed there."""
