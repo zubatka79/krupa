@@ -192,7 +192,7 @@ def test_removed_coins_are_not_in_lists_or_packs():
             return [{"s": "AKEUSDT"}, {"s": "XRPUSDT"}]
 
     bot = KB.KeyBot.__new__(KB.KeyBot)
-    bot.book = Book()
+    bot.book, bot.variant = Book(), KB.STRONG
     assert bot.paper() == ([{"s": "ETHUSDT"}], [{"s": "XRPUSDT"}])
     for variant in (KB.FIVE, KB.FIVE_ALL):
         assert not KB.REMOVED & set(KB.load_packs(variant.packs_file))
@@ -248,7 +248,7 @@ def test_deposit_close_all_and_stop_buttons():
     start = KB.PB.SINCE_MS + M5
     row = {"side": 1, "tf": 5, "name": "k", "entry": 100.0}
     journal.set_kv(KB.FIVE.done, json.dumps([{**row, "s": "AUSDT", "t": start, "end": start + M5, "win": 1, "tp": 1.0, "sl": 1.0}]))
-    assert "Депозит: $400.81" in bot.money()      # 100 $ position, +1% less 0.186%
+    assert "Депозит: $401.63" in bot.money()      # 200 $ position, +1% less 0.186%
     bot.book.add([KB.PB.trade(f"{c}USDT", 1, 5, "k", start + 2 * M5, 100.0, 102.0, 98.0) for c in "ABC"])
     ui = TG.VikaTelegramUI.__new__(TG.VikaTelegramUI)
     ui.journal, ui.chat_id, ui.allowed_users, ui.enabled, ui.key_bot_5 = journal, "1", {"1"}, False, bot
@@ -272,8 +272,8 @@ def test_deposit_close_all_and_stop_buttons():
     assert not bot.is_on()
 
 
-def test_stake_is_10_dollars_on_5m_and_15_on_15m():
-    assert [v.stake for v in (KB.FIVE, KB.FIVE_ALL, KB.STRONG, KB.ALL)] == [10, 10, 15, 15]
+def test_every_bot_puts_10_dollars_at_leverage_20():
+    assert {(v.stake, v.leverage) for v in (KB.FIVE, KB.FIVE_ALL, KB.STRONG, KB.ALL)} == {(10, 20)}
 
 
 def test_open_result_is_shown_in_percent():
@@ -322,8 +322,10 @@ def test_btc_messages_on_side_change_and_once_per_candle():
     assert len(sent) == 1 and "Включены шорты" in sent[0]
     bot._watch_btc(_btc15(down + [820]))
     assert len(sent) == 2 and "выше 30" in sent[1]
-    bot._watch_btc(_btc15(down + [820, 1100]))
-    assert "Включены лонги" in sent[2]
+    bot._watch_btc(_btc15(down + [820, 1100]))  # the first candle of the new mode is not told yet
+    assert not any("Включены лонги" in x for x in sent)
+    bot._watch_btc(_btc15(down + [820, 1100, 1110]))
+    assert "Включены лонги" in sent[-1]
 
 
 def test_bull_divergence_lower_bottom_higher_rsi():
@@ -437,3 +439,20 @@ def test_five_minute_bots_wait_for_the_second_candle(monkeypatch):
         bot.run(SLOT)
         monkeypatch.setattr(KB, "_rsi", real)
         assert ("ждёт вторую" in bot.state_line()) is waits and ("ждём вторую" in bot.status()) is waits
+
+
+def test_dropped_trade_is_out_of_statistics_only_for_its_bot():
+    rows = [{"s": "TAOUSDT", "side": 1, "end": 1798485300000, "win": 0},
+            {"s": "TAOUSDT", "side": 1, "end": 1798486200000, "win": 0}]
+
+    class Book:
+        def open(self):
+            return []
+
+        def done(self):
+            return list(rows)
+
+    for variant, left in ((KB.STRONG, rows[1:]), (KB.ALL, rows)):
+        bot = KB.KeyBot.__new__(KB.KeyBot)
+        bot.variant, bot.book = variant, Book()
+        assert bot.paper()[1] == left
