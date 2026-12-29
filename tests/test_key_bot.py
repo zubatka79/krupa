@@ -462,6 +462,6 @@ def test_5m_bot_tells_both_off_only_when_it_lasts_two_candles():
     down = list(np.linspace(1000, 800, 100))
     bot._watch_btc(_btc15(down), allow=(False, True))
     bot._watch_btc(_btc15(down + [801]), allow=(False, False))
-    assert not any("отключены, бот ждёт" in x for x in sent)
+    assert not any("бот ждёт" in x for x in sent)
     bot._watch_btc(_btc15(down + [801, 802]), allow=(False, False))
-    assert "отключены, бот ждёт" in sent[-1]
+    assert "бот ждёт" in sent[-1]
