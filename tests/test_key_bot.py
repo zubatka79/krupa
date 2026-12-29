@@ -527,8 +527,11 @@ def test_a_key_that_ended_in_a_stop_is_not_used_again_on_any_coin():
 
 
 def test_15m_weak_bot_throws_out_the_key_and_tells_the_stop_apart():
+    from dataclasses import replace
+
+    assert not any(v.hide_stops for v in (KB.ALL, KB.ALL_HALF))  # owner, 2026-12-29 19:55
     journal = Journal()
-    bot = KB.KeyBot(KB.KeyConfig(enabled=True), journal, [].append, variant=KB.ALL)
+    bot = KB.KeyBot(KB.KeyConfig(enabled=True), journal, [].append, variant=replace(KB.ALL, hide_stops=True))  # no bot hides stops now
     t = 1_798_506_481_000
     base = {"s": "AUSDT", "side": 1, "tf": 15, "t": t, "end": t + M15, "tp": 1.0, "sl": 1.0}
     journal.set_kv(KB.ALL.done, KB.json.dumps([dict(base, win=0, key=5), dict(base, s="BUSDT", win=1, key=6)]))
