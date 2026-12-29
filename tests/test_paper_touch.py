@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 
 from ai_trader_v2 import paper_book as PB
@@ -29,3 +31,27 @@ def test_what_happened_before_the_entry_is_not_counted():
     stop_then_take = [candle(STEP, 100.0, 99.4), candle(STEP + 180_000, 100.6, 100.0)]
     assert run(1, 100.5, 99.5, candle(STEP, 100.6, 99.4), stop_then_take, at=STEP + 150_000) == 1
     assert run(1, 100.5, 99.5, candle(STEP, 100.0, 99.4), stop_then_take[:1], at=STEP + 150_000) is None
+
+
+def test_old_trades_are_counted_again():
+    class Journal(dict):
+        def get_kv(self, k, d=None):
+            return self.get(k, d)
+
+        def set_kv(self, k, v):
+            self[k] = v
+
+    class Api:
+        def klines(self, sym, minutes, end_ms, limit):
+            if sym == "CUSDT":
+                return np.array([candle(STEP, 100.1, 99.9)])   # neither level was touched
+            if minutes == 1:
+                return np.array([candle(STEP, 100.6, 100.0), candle(STEP + 60_000, 100.0, 99.4)])
+            return np.array([candle(STEP, 100.6, 99.4)])
+
+    row = lambda s: {**PB.trade(s, 1, 5, "k", STEP, 100.0, 100.5, 99.5), "win": 0, "end": 2 * STEP}
+    j = Journal(done=json.dumps([row("AUSDT"), row("CUSDT")]))
+    changed = PB.recount(j, Api(), "done", "open")
+    assert [new.get("win") for _old, new in changed] == [1, None]
+    assert [t["s"] for t in json.loads(j["done"])] == ["AUSDT"] and json.loads(j["open"])[0]["next"] == 2 * STEP
+    assert len(json.loads(j["done_before_touch"])) == 2 and PB.recount(j, Api(), "done", "open") == []

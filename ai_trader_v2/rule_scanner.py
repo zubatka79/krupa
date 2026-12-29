@@ -536,6 +536,7 @@ class RuleScanner:
         return dropped
 
     def _update_open(self, api: Any, slot: int, k15: Dict[str, Optional[np.ndarray]]) -> List[Dict[str, Any]]:
+        PB.recount(self.journal, api, KV_DONE, KV_OPEN)  # the old trades, by the touch too
         still, done = [], self._json(KV_DONE, [])
         before = len(done)
         for t in self._json(KV_OPEN, []):
