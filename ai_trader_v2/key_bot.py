@@ -145,6 +145,11 @@ STAKAN15 = replace(ALL_HALF, on="key11_on", slot="key11_slot", open="key11_open_
 STAKAN152 = replace(STAKAN15, on="key12_on", slot="key12_slot", open="key12_open_v3", records="_v3", done="key12_done_v3", report="key12_report", error="key12_error",
                     about="15 минут, все ключи, вход решает стакан, стоп 0,5%", mark="📙", all_done=("key12_done_v3",),
                    hide_stops=False)  # owner, 2026-12-29 19:38: the stops count in the statistics, as on /stakan
+# owner, 2026-12-29 19:46: the rule of the order book for the six key bots too (the order book bots are made from them above)
+# and they start from nothing (owner, the same hour): the _r2 names; the old records stay in the journal and are shown nowhere
+STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF = (
+    replace(v, book_filter=True, open=v.on + "_open_r2", done=v.on + "_done_r2", records="_r2", all_done=(v.on + "_done_r2",), since=0)
+    for v in (STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF))
 
 
 @dataclass(frozen=True)
@@ -688,7 +693,7 @@ class KeyBot:
 
     def _entered_at(self, t: Dict[str, Any]) -> Optional[int]:
         """When an order book bot got into an old trade that does not say it: after the delay, and after the wait in the queue."""
-        if not self.variant.book_filter:
+        if "ob" not in t:   # got in without the book: at the close of the signal's candle
             return None
         return int(t["t"] + (self.cfg.delay_sec + t.get("waited", 0)) * 1000)
 
