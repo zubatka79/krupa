@@ -157,6 +157,7 @@ class PaperBook:
         self._lock = threading.Lock()   # the lists in the journal
         self._busy = threading.Lock()   # one update at a time
         self._slot = 0
+        self.keep = KEEP_DONE  # closed trades kept
 
     def _load(self, key: str) -> List[Dict[str, Any]]:
         try:
@@ -198,7 +199,7 @@ class PaperBook:
                 done.append({**{a: b for a, b in t.items() if a != "next"}, "win": int(move > 0), "tp": max(move, 0.0),
                              "sl": max(-move, 0.0), "end": now_ms, "manual": True})
                 closed += 1
-            self.journal.set_kv(self.kv_done, json.dumps(done[-KEEP_DONE:]))
+            self.journal.set_kv(self.kv_done, json.dumps(done[-self.keep:]))
             self.journal.set_kv(self.kv_open, json.dumps(still))
         return closed, len(still)
 
@@ -230,7 +231,7 @@ class PaperBook:
                         done.append(row)
                     elif slot - t["t"] <= KEEP_DAYS * DAY_MS:
                         still.append({**t, "next": nxt})
-                self.journal.set_kv(self.kv_done, json.dumps(done[-KEEP_DONE:]))
+                self.journal.set_kv(self.kv_done, json.dumps(done[-self.keep:]))
                 self.journal.set_kv(self.kv_open, json.dumps(still))
         return changed
 
@@ -282,7 +283,8 @@ def _when(ms: int) -> str:
 
 
 def _row(t: Dict[str, Any]) -> str:
-    return f"{'лонг' if t['side'] > 0 else 'шорт'} <b>{t['s'].removesuffix('USDT')}</b> · {TF_NAME.get(t['tf'], t['tf'])}"
+    what = t["name"] if "leg" in t else TF_NAME.get(t['tf'], t['tf'])  # "Микс": the take tells its three trades apart
+    return f"{'лонг' if t['side'] > 0 else 'шорт'} <b>{t['s'].removesuffix('USDT')}</b> · {what}"
 
 
 def trades_text(open_: List[Dict[str, Any]], done: List[Dict[str, Any]], prices: Dict[str, float], every: int = 15,
