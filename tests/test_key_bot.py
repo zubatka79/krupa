@@ -75,7 +75,8 @@ def test_signal_is_sent_once_and_followed_on_paper(monkeypatch):
     rsi = [50.0]
     monkeypatch.setattr(KB, "btc_allows", lambda *_: real(rsi[0]))
     sent = []
-    bot = KB.KeyBot(KB.KeyConfig(enabled=True, workers=1), Journal(), sent.append, api=Api(), packs={"AUSDT": tuple(pack)})
+    bot = KB.KeyBot(KB.KeyConfig(enabled=True, workers=1), Journal(), sent.append, api=Api(), packs={"AUSDT": tuple(pack)},
+                    variant=replace(KB.STRONG, book_filter=False))
     assert bot.run(SLOT) == [] and "новых сделок нет" in bot.status()  # inside the corridor
     rsi[0] = 40.0 if side > 0 else 60.0
     assert bot.run(SLOT) == []  # Bitcoin is on the other side
@@ -179,7 +180,7 @@ def test_5m_bot_sends_a_known_key_and_follows_it_on_5m_candles(monkeypatch):
     monkeypatch.setattr(KB, "btc_allows", lambda *_: (s == 0, s == 1))
     sent = []
     bot = KB.KeyBot(KB.KeyConfig(enabled=True, take_pct=1.0, stop_pct=1.0, workers=1), Journal(), sent.append, api=api,
-                    packs={"AUSDT": tuple(pack)}, variant=KB.FIVE)
+                    packs={"AUSDT": tuple(pack)}, variant=replace(KB.FIVE, book_filter=False))
     found = bot.run(SLOT)
     assert [x["tf"] for x in found] == [5] and found[0]["tp"] == 1.0 and "5 минут" in sent[0]
     asked = []
@@ -467,7 +468,7 @@ def test_dropped_trade_is_out_of_statistics_only_for_its_bot():
         def done(self):
             return list(rows)
 
-    for variant, left in ((KB.STRONG, rows[1:]), (KB.ALL, rows)):
+    for variant, left in ((replace(KB.STRONG, done="key_bot_done_strong_v2"), rows[1:]), (KB.ALL, rows)):
         bot = KB.KeyBot.__new__(KB.KeyBot)
         bot.variant, bot.book = variant, Book()
         assert bot.paper()[1] == left
@@ -485,7 +486,8 @@ def test_5m_bot_tells_both_off_only_when_it_lasts_two_candles():
 
 
 def test_15m_weak_bot_statistics_count_from_the_restart_on():
-    rows = [{"s": "AUSDT", "t": KB.ALL.since - M15, "win": 0}, {"s": "BUSDT", "t": KB.ALL.since, "win": 1}]
+    old = replace(KB.ALL, since=1_798_506_481_000)
+    rows = [{"s": "AUSDT", "t": old.since - M15, "win": 0}, {"s": "BUSDT", "t": old.since, "win": 1}]
 
     class Book:
         def open(self):
@@ -494,7 +496,7 @@ def test_15m_weak_bot_statistics_count_from_the_restart_on():
         def done(self):
             return list(rows)
 
-    for variant, done in ((KB.ALL, rows[1:]), (KB.STRONG, rows)):
+    for variant, done in ((old, rows[1:]), (KB.STRONG, rows)):
         bot = KB.KeyBot.__new__(KB.KeyBot)
         bot.variant, bot.book = variant, Book()
         assert bot.paper() == (rows, done)
@@ -505,7 +507,8 @@ def test_every_stop_since_the_launch_is_listed_with_its_entry_time():
     row = {"s": "XMRUSDT", "side": 1, "tf": 5, "t": 1_798_503_300_000, "end": 1_798_511_100_000, "win": 0}
     journal.set_kv("key53_done", json.dumps([row, {**row, "s": "AUSDT", "win": 1}]))
     journal.set_kv("key53_done_v4", json.dumps([row, {**row, "s": "JUPUSDT", "manual": True}, {**row, "s": "HUSDT", "t": row["t"] + 300_000}]))
-    bot = KB.KeyBot(KB.KeyConfig(enabled=True), journal, lambda t: None, packs={}, variant=KB.FIVE_ALL)
+    bot = KB.KeyBot(KB.KeyConfig(enabled=True), journal, lambda t: None, packs={},
+                    variant=replace(KB.FIVE_ALL, done="key53_done_v4", all_done=("key53_done", "key53_done_v4")))
     text = "\n".join(bot.stops_text())
     assert "С ЗАПУСКА: 3" in text and "по стопу: 2" in text and "❌ XMR лонг · вход 29.12 01:15 · стоп 29.12 03:25" in text
     assert "✅ A лонг" in text and "· тейк" in text and "JUP" not in text
@@ -526,7 +529,7 @@ def test_a_key_that_ended_in_a_stop_is_not_used_again_on_any_coin():
 def test_15m_weak_bot_throws_out_the_key_and_tells_the_stop_apart():
     journal = Journal()
     bot = KB.KeyBot(KB.KeyConfig(enabled=True), journal, [].append, variant=KB.ALL)
-    t = KB.ALL.since
+    t = 1_798_506_481_000
     base = {"s": "AUSDT", "side": 1, "tf": 15, "t": t, "end": t + M15, "tp": 1.0, "sl": 1.0}
     journal.set_kv(KB.ALL.done, KB.json.dumps([dict(base, win=0, key=5), dict(base, s="BUSDT", win=1, key=6)]))
     assert bot.ban_stopped() == {(1, 5)}
@@ -557,7 +560,7 @@ def test_the_5m_short_take_bot_is_5_weak_with_its_own_group_and_records():
     same = lambda v: (v.packs_file, v.tf, v.confirm, v.stake, v.leverage, v.guard, v.ban_stopped, v.hide_stops, v.freeze_ms, v.open_limit, v.rsi_long)
     assert same(h) == same(a)
     own = lambda v: {v.on, v.slot, v.open, v.done, v.report, v.error}
-    assert not own(h) & (own(a) | own(KB.ALL_HALF)) and h.all_done == ("key8_done",)
+    assert not own(h) & (own(a) | own(KB.ALL_HALF)) and h.all_done == (h.done,)
     assert ("/klyuchi505", "keys505_chat_id", "key_bot_5_half") in TG.KEY_GROUPS
     for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
         cfg = json.loads((KB.PACKS_FILE.with_name(name)).read_text())["key_bot_5_half"]
@@ -581,7 +584,7 @@ def test_the_order_book_leans_to_the_side_with_more_money_near_the_price():
 
     over, under = KB.book_lean(Book(), "X")[2]   # one big sell order above the price: in the way of a long only
     assert over >= KB.WALL_TIMES > under
-    assert KB.STAKAN.book_filter and not KB.FIVE_HALF.book_filter and ("/stakan", "stakan_chat_id", "key_bot_stakan") in TG.KEY_GROUPS
+    assert KB.STAKAN.book_filter and KB.FIVE_HALF.book_filter and ("/stakan", "stakan_chat_id", "key_bot_stakan") in TG.KEY_GROUPS
     assert (KB.STAKAN.packs_file, KB.STAKAN.tf) == (KB.FIVE_ALL.packs_file, 5) and KB.STAKAN.open != KB.FIVE_HALF.open
 
 

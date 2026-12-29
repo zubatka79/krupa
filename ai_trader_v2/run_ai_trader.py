@@ -1204,6 +1204,17 @@ class VikaRunner:
         )
         stall_guard.start()
 
+        # owner, 2026-12-29 19:46: tell every key bot's group once that it was updated
+        for bot in (self.key_bot, self.key_bot_all, self.key_bot_5, self.key_bot_5_all, self.key_bot_half, self.key_bot_5_half,
+                    self.key_bot_stakan, self.key_bot_stakan2, self.key_bot_stakan15, self.key_bot_stakan152):
+            try:
+                flag = bot.variant.on + "_notice_r2"
+                if bot.linked and bot.linked() and not self.journal.get_kv(flag, ""):
+                    bot.send_fn("🔄 Бот обновлён")
+                    self.journal.set_kv(flag, "1")
+            except Exception as exc:
+                logger.warning("Key bot notice failed (no trading impact): %s", exc)
+
         threading.Thread(target=RS.run_scheduler, name="reversal-clock", daemon=True,
                          args=([self.rev_scanner, self.rev_scanner_1h, *self.rev_big.values(), self.rule_scanner, self.pattern_scanner, self.key_bot, self.key_bot_all, self.key_bot_5, self.key_bot_5_all, self.key_bot_half, self.key_bot_5_half, self.key_bot_stakan, self.key_bot_stakan2, self.key_bot_stakan15, self.key_bot_stakan152], self._stop_evt)).start()
 
