@@ -31,6 +31,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import numpy as np
 
 from ai_trader_v2 import paper_book as PB
+from ai_trader_v2 import pattern_rules as PR
 from ai_trader_v2 import reversal_scanner as RS
 
 logger = logging.getLogger(__name__)
@@ -46,6 +47,7 @@ HISTORY = {DOJI: (62.6, 1159), HAMMER: (61.0, 1046), ENGULF: (63.0, 1981)}
 HISTORY_AGAINST = {DOJI: (55.6, 2577), HAMMER: (54.7, 2711), ENGULF: (58.1, 2245)}
 DIV_FRAMES = RS.ALL_DIV  # doji and hammer: where the coin is checked for a divergence (a remark on the card)
 MAX_DAY_SHADOW = 20.0   # % of price, day doji
+RULES_SINCE_MS = 1_798_508_400_000  # owner, 2026-12-29: the rules, $400 on paper, counted from here
 STALE_MS = 20 * 60_000  # the bot was down: an older candle is not a fresh signal
 KV_ONLY_DIV = "pat_scan_only_div"
 KV_ON, KV_SLOT, KV_OPEN, KV_DONE, KV_REPORT, KV_ERROR = (
@@ -64,6 +66,7 @@ class PatternConfig:
     max_cards: int = 12
     engulfing: bool = False
     daily: bool = True      # doji and hammer on day candles too
+    rules: bool = False     # only signals that pass pattern_rules.npz (owner, 2026-12-29)
 
     @staticmethod
     def from_cfg(cfg: Optional[Dict[str, Any]]) -> "PatternConfig":
@@ -360,12 +363,15 @@ def messages(signals: List[PatSignal], cfg: PatternConfig) -> List[str]:
 
 # ---------------------------------------------------------------- background job
 class PatternScanner:
+    shows_money = True  # its trade list ends with the paper deposit
+
     def __init__(self, cfg: PatternConfig, journal: Any, send_fn: Callable[[str], None],
                  news_pause: Optional[Callable[[datetime], bool]] = None, api: Any = None,
                  linked: Optional[Callable[[], bool]] = None) -> None:
         self.cfg, self.journal, self.send_fn, self.news_pause, self.api = cfg, journal, send_fn, news_pause, api
         self.linked = linked  # is there a Telegram group for the signals; without one nothing is scanned
         self.book = PB.PaperBook(journal, KV_OPEN, KV_DONE)
+        self.rules = PR.Rules() if cfg.rules else None
         self._lock = threading.Lock()
         self._running = False
         self._fails: Dict[int, int] = {}
@@ -437,6 +443,7 @@ class PatternScanner:
         api = self.api or RS.BybitPublic(self.cfg.requests_per_sec)
         res = scan(api, slot, self.cfg)
         nodiv = self._drop_without_div(res)
+        self._keep_rules(res, api, slot)
         paused = bool(self.news_pause and self.news_pause(datetime.fromtimestamp(slot / 1000, tz=timezone.utc)))
         fresh: List[PatSignal] = [] if paused else res["signals"]
         # state first: a restart in the middle must not send the same signals twice
@@ -445,7 +452,7 @@ class PatternScanner:
         for text in messages(fresh, self.cfg):
             self.send_fn(text)
         self.journal.set_kv(KV_REPORT, json.dumps({"slot": slot, "done": int(time.time() * 1000), "checked": res["checked"], "errors": res["errors"],
-                                                   "signals": len(fresh), "nodiv": nodiv, "paused": len(res["signals"]) if paused else 0}))
+                                                   "signals": len(fresh), "nodiv": nodiv, "norules": len(res["norules"]), "paused": len(res["signals"]) if paused else 0}))
         self.journal.set_kv(KV_ERROR, "")
         logger.info("Pattern scan done: %d coins, %d signals", res["checked"], len(fresh))
         return fresh
@@ -482,6 +489,7 @@ class PatternScanner:
         api = self.api or RS.BybitPublic(self.cfg.requests_per_sec)
         res = scan(api, slot, self.cfg)
         nodiv = self._drop_without_div(res)
+        self._keep_rules(res, api, slot)
         paused = bool(self.news_pause and self.news_pause(datetime.fromtimestamp(slot / 1000, tz=timezone.utc)))
         fresh: List[PatSignal] = [] if paused else res["signals"]
         t = datetime.fromtimestamp(slot / 1000, tz=RS.WARSAW).strftime("%d.%m %H:%M")
@@ -496,7 +504,7 @@ class PatternScanner:
             self.send_fn(f"🔎 <b>Проверка свечи {t}</b>\nМонет: {res['checked']} · BTC 4ч {btc_dir}\n"
                          "Сигналов по правилам на этой свече нет." + (f"\nБез дивергенции, не показаны: {RS._names(nodiv)}" if nodiv else ""))
         self.journal.set_kv(KV_REPORT, json.dumps({"slot": slot, "done": int(time.time() * 1000), "checked": res["checked"], "errors": res["errors"],
-                                                   "signals": len(fresh), "nodiv": nodiv, "paused": len(res["signals"]) if paused else 0}))
+                                                   "signals": len(fresh), "nodiv": nodiv, "norules": len(res["norules"]), "paused": len(res["signals"]) if paused else 0}))
         self.journal.set_kv(KV_ERROR, "")
         logger.info("Manual pattern scan done: %d coins, %d signals", res["checked"], len(fresh))
         return fresh
@@ -510,10 +518,40 @@ class PatternScanner:
         res["signals"] = keep
         return dropped
 
+    def _keep_rules(self, res: Dict[str, Any], api: Any, slot: int) -> None:
+        """Leaves only the signals that pass the rules. They were fitted on signals with a divergence, so without one
+        a signal never passes, whatever the button says."""
+        res["norules"] = []
+        if self.rules is None or not res["signals"]:
+            return
+        need = lambda symbol, tf: closed(api, symbol, tf, slot)
+        btc = {tf: need("BTCUSDT", tf) for tf in PR.BTC_FRAMES}
+        if any(k is None for k in btc.values()):
+            raise RuntimeError("нет закрытой свечи BTC")
+        turn = api.turnovers()
+        keep = []
+        for x in res["signals"]:
+            nd, bm, ba = len(x.div or ()), len((x.btc_div or {}).get(x.side, ())), len((x.btc_div or {}).get(-x.side, ()))
+            try:
+                own, m15, h1 = need(x.symbol, x.tf), need(x.symbol, 15), need(x.symbol, 60)
+                ok = (nd or bm) and x.pattern in (DOJI, HAMMER) and self.rules.passes(PR.features(
+                    x.side, x.tf, x.pattern == HAMMER, x.stop_pct, x.volume, turn.get(x.symbol, 0.0), slot, own, m15, h1, btc,
+                    nd, bm, ba, ema_last))
+            except Exception as exc:  # a coin whose candles did not load is not sent
+                logger.info("Pattern scan, rules %s: %s", x.symbol, exc)
+                ok = False
+            if ok:
+                keep.append(x)
+            else:
+                res["norules"].append(x.symbol)
+        res["signals"] = keep
+
     # ---- texts for the buttons
     def status(self) -> str:
         r, err = self._json(KV_REPORT, {}), self.journal.get_kv(KV_ERROR, "") or ""
         out = ["<b>СИГНАЛЫ: ДОДЖИ, МОЛОТ</b>" + ("" if self.is_on() else ": выключен")]
+        if self.rules is not None:
+            out.append(f"Присылает только то, что прошло одно из {len(self.rules)} правил.")
         if err:
             out.append("⚠️ " + html.escape(err))
         if r:
@@ -521,6 +559,8 @@ class PatternScanner:
             out.append(f"свеча {t}, готово через {max(0, (r['done'] - r['slot']) // 1000)} с: монет {r['checked']}, сигналов {r['signals']}")
             if r["paused"]:
                 out.append(f"• пауза на новости, не отправлено: {r['paused']}")
+            if r.get("norules"):
+                out.append(f"• не прошли правила: {r['norules']}")
             if r.get("nodiv"):
                 out.append(f"• нет дивергенции, не отправлены: {RS._names(r['nodiv'])}")
             if r["errors"]:
@@ -530,7 +570,9 @@ class PatternScanner:
         return "\n".join(out)
 
     def paper(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-        return PB.current(self.book.open()), PB.current(self.book.done())
+        since = RULES_SINCE_MS if self.rules is not None else 0
+        keep = lambda rows: [r for r in PB.current(rows) if r.get("t", since) >= since]
+        return keep(self.book.open()), keep(self.book.done())
 
     def stats(self) -> str:
         """How the signals really ended: take before stop."""
@@ -547,4 +589,5 @@ class PatternScanner:
                         out.append(f"{PATTERN_NAME[pat]}, {PB.TF_NAME[tf]}: {PB.of_ten(rows)}")
         else:
             out.append(f"Закрытых сигналов пока нет, открытых {len(still)}.")
-        return "\n".join(out + (["", f"Раньше, с другим тейком: {PB.of_ten(old)}"] if old else []))
+        money = ["", PB.money_text(done)]
+        return "\n".join(out + (["", f"Раньше, с другим тейком: {PB.of_ten(old)}"] if old else []) + money)
