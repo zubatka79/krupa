@@ -38,7 +38,7 @@ M5_MS = 300_000
 DAY_PURGE = "miks_day_purge_1"
 TAKES = (0.5, 1.0, 1.5)    # % of the price; the largest clear one is taken
 # owner, 2026-12-29 21:14: no entries on these and nothing of them in the lists and totals of Микс ("банана"; two tickers carry it)
-BANNED = frozenset({"BANANAUSDT", "BANANAS31USDT", "HAEDALUSDT", "METISUSDT", "YBUSDT", "UBUSDT", "ELSAUSDT", "FHEUSDT"})  # FHE: 21:47; HAEDAL: owner, 21:34; METIS: 21:37; YB: 21:40; UB: 21:41; ELSA: 21:46
+BANNED = frozenset({"BANANAUSDT", "BANANAS31USDT", "HAEDALUSDT", "METISUSDT", "YBUSDT", "UBUSDT", "ELSAUSDT", "FHEUSDT", "ARCUSDT"})  # ARC: 21:59; FHE: 21:47; HAEDAL: owner, 21:34; METIS: 21:37; YB: 21:40; UB: 21:41; ELSA: 21:46
 # owner, 20:59: with one trade a coin the statistics and the trades start from nothing (the _r3 lists; the old ones stay in the journal)
 MIKS = KB.Variant(KB.PACKS_FILE, "miks_on", "miks_slot", "miks_open_r3", "miks_done_r3", "miks_report", "miks_error",
                   "Только стакан, тейки 0,5 / 1 / 1,5%", "📕", tf=5)
