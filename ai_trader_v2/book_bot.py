@@ -3,7 +3,7 @@ the book of every altcoin perpetual with enough turnover is read; a coin is ente
 and 1.5% (stop 1.5% for all), each on its own deposit. Since 20:59 the same day one coin gets one trade only, with the
 largest take whose way is clear. Its group: /miks. Paper only, public Bybit data, never touches trades.
 
-The rule (the one of the /stakan bots):
+The rule (the one of the order book bots):
   * the money waiting within 0.5% of the price leans to the side of the trade;
   * no order WALL_TIMES the usual one stands ahead as far as the take of the trade, and the book reaches that far;
   * an order SHELF_TIMES (3) the usual one stands within 0.5% behind.

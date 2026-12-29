@@ -246,7 +246,7 @@ def test_a_coin_is_left_alone_for_a_while_after_its_stop():
                                              {"s": "CUSDT", "win": 1, "end": SLOT - M5}]]))
     bot.run(SLOT)
     assert "AUSDT" not in asked and "BUSDT" in asked and "CUSDT" in asked
-    assert {v.freeze_ms for v in (KB.STRONG, KB.ALL, KB.ALL_HALF, KB.FIVE, KB.FIVE_ALL, KB.FIVE_HALF, KB.STAKAN, KB.STAKAN15, KB.STAKAN152)} == {4 * 3_600_000}
+    assert {v.freeze_ms for v in (KB.STRONG, KB.ALL, KB.ALL_HALF, KB.FIVE, KB.FIVE_ALL, KB.FIVE_HALF, KB.STAKAN15, KB.STAKAN152)} == {4 * 3_600_000}
 
 
 def test_deposit_close_all_and_stop_buttons():
@@ -587,8 +587,7 @@ def test_the_order_book_leans_to_the_side_with_more_money_near_the_price():
 
     over, under = KB.book_lean(Book(), "X")[2]   # one big sell order above the price: in the way of a long only
     assert over >= KB.WALL_TIMES > under
-    assert KB.STAKAN.book_filter and KB.FIVE_HALF.book_filter and ("/stakan", "stakan_chat_id", "key_bot_stakan") in TG.KEY_GROUPS
-    assert (KB.STAKAN.packs_file, KB.STAKAN.tf) == (KB.FIVE_ALL.packs_file, 5) and KB.STAKAN.open != KB.FIVE_HALF.open
+    assert KB.FIVE_HALF.book_filter
 
 
 def test_the_15m_order_book_bot_is_15_weak_with_the_book():
@@ -648,7 +647,7 @@ def test_a_signal_turned_down_by_the_book_waits_and_enters_when_the_way_is_clear
             return {"b": [[str(self.price - 0.01), str(self.buy)]] + far, "a": [[str(self.price + 0.01), "1"]] + [[str(self.price * 1.1), "0.5"]] * 4}
 
     cfg = KB.KeyConfig.from_cfg({"enabled": True, "take_pct": 0.5, "stop_pct": 1.0})
-    bot = KB.KeyBot(cfg, Journal(), send_fn=lambda t: None, variant=KB.STAKAN)
+    bot = KB.KeyBot(cfg, Journal(), send_fn=lambda t: None, variant=KB.FIVE_HALF)
     wait = lambda sym: {**KB.PB.trade(sym, 1, 5, "k", 600_000, 100.0, 100.5, 99.0, key=7, ob=-0.1, wall=3.0, skip=True), "until": 600_000 + KB.QUEUE_MS}
     bot._queue_change(add=[wait("AUSDT")])
     api = Api()
@@ -698,7 +697,7 @@ def test_after_waiting_the_take_goes_to_the_next_wall_or_the_first_take_whicheve
 
     cfg = KB.KeyConfig.from_cfg({"enabled": True, "take_pct": 0.5, "stop_pct": 1.0})
     for wall, take in ((None, 1.208), (100.1, 0.806), (101.0, 1.208)):   # entry 99.30, the first take 100.50
-        bot = KB.KeyBot(cfg, Journal(), send_fn=lambda t: None, variant=KB.STAKAN)
+        bot = KB.KeyBot(cfg, Journal(), send_fn=lambda t: None, variant=KB.FIVE_HALF)
         row = {**KB.PB.trade("AUSDT", 1, 5, "k", 600_000, 100.0, 100.5, 99.0, key=7, ob=-0.1, wall=3.0, skip=True),
                "until": 600_000 + KB.QUEUE_MS, "worst": 99.0}
         bot._queue_change(add=[row])
@@ -707,6 +706,6 @@ def test_after_waiting_the_take_goes_to_the_next_wall_or_the_first_take_whicheve
 
 
 def test_the_15m_bots_wait_45_minutes_in_the_queue_and_the_5m_bots_25():
-    for variant in (KB.STRONG, KB.ALL, KB.ALL_HALF, KB.FIVE, KB.FIVE_ALL, KB.FIVE_HALF, KB.STAKAN, KB.STAKAN15, KB.STAKAN152):
+    for variant in (KB.STRONG, KB.ALL, KB.ALL_HALF, KB.FIVE, KB.FIVE_ALL, KB.FIVE_HALF, KB.STAKAN15, KB.STAKAN152):
         bot = KB.KeyBot(KB.KeyConfig(), Journal(), [].append, variant=variant)
         assert bot.queue_ms() == (45 if variant.tf == 15 else 25) * 60_000 and variant.book_filter and variant.done.endswith("_done_r3")

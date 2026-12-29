@@ -545,11 +545,6 @@ class VikaRunner:
                                           variant=KEYS.FIVE_HALF, candles=self.key_bot.candles)
         self.tg.key_bot_5_half = self.key_bot_5_half
         # all the 5m keys, an entry only when the order book leans its way; paper
-        self.key_bot_stakan = KEYS.KeyBot(KEYS.KeyConfig.from_cfg(cfg.get("key_bot_stakan")), self.journal, send_fn=self.tg.enqueue_stakan,
-                                          news_pause=lambda t: self.macro_guard.evaluate(t).in_blackout,
-                                          linked=lambda: bool(self.tg.keys_chat("stakan_chat_id")),
-                                          variant=KEYS.STAKAN, candles=self.key_bot.candles)
-        self.tg.key_bot_stakan = self.key_bot_stakan
         self.key_bot_stakan15 = KEYS.KeyBot(KEYS.KeyConfig.from_cfg(cfg.get("key_bot_stakan15")), self.journal, send_fn=self.tg.enqueue_stakan15,
                                             news_pause=lambda t: self.macro_guard.evaluate(t).in_blackout,
                                             linked=lambda: bool(self.tg.keys_chat("stakan15_chat_id")),
@@ -1207,7 +1202,7 @@ class VikaRunner:
 
         # owner, 2026-12-29 19:46: tell every key bot's group once that it was updated
         for bot in (self.key_bot, self.key_bot_all, self.key_bot_5, self.key_bot_5_all, self.key_bot_half, self.key_bot_5_half,
-                    self.key_bot_stakan, self.key_bot_stakan15, self.key_bot_stakan152):
+                    self.key_bot_stakan15, self.key_bot_stakan152):
             try:
                 flag = bot.variant.on + "_notice_r3"
                 if bot.linked and bot.linked() and not self.journal.get_kv(flag, ""):
@@ -1217,7 +1212,7 @@ class VikaRunner:
                 logger.warning("Key bot notice failed (no trading impact): %s", exc)
 
         threading.Thread(target=RS.run_scheduler, name="reversal-clock", daemon=True,
-                         args=([self.rev_scanner, self.rev_scanner_1h, *self.rev_big.values(), self.rule_scanner, self.pattern_scanner, self.key_bot, self.key_bot_all, self.key_bot_5, self.key_bot_5_all, self.key_bot_half, self.key_bot_5_half, self.key_bot_stakan, self.key_bot_stakan15, self.key_bot_stakan152, self.key_bot_miks], self._stop_evt)).start()
+                         args=([self.rev_scanner, self.rev_scanner_1h, *self.rev_big.values(), self.rule_scanner, self.pattern_scanner, self.key_bot, self.key_bot_all, self.key_bot_5, self.key_bot_5_all, self.key_bot_half, self.key_bot_5_half, self.key_bot_stakan15, self.key_bot_stakan152, self.key_bot_miks], self._stop_evt)).start()
 
         while not self._stop_evt.is_set():
             stall_guard.beat()

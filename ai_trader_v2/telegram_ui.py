@@ -80,7 +80,6 @@ KEY_GROUPS = ((KEYS_CMD, KV_KEYS_CHAT, "key_bot"), (KEYS3_CMD, KV_KEYS3_CHAT, "k
               ("/klyuchi5", "keys5_chat_id", "key_bot_5"), ("/klyuchi53", "keys53_chat_id", "key_bot_5_all"),
               ("/klyuchi05", "keys05_chat_id", "key_bot_half"),
               ("/klyuchi505", "keys505_chat_id", "key_bot_5_half"),
-              ("/stakan", "stakan_chat_id", "key_bot_stakan"),
               ("/stakan15", "stakan15_chat_id", "key_bot_stakan15"),
               ("/stakan152", "stakan152_chat_id", "key_bot_stakan152"),
               ("/miks", "miks_chat_id", "key_bot_miks"))
@@ -153,7 +152,6 @@ class VikaTelegramUI:
         self.key_bot_5_all: Any = None
         self.key_bot_5_half: Any = None  # "5 weak" with take 0.5%
         self.key_bot_half: Any = None  # "15 weak" with take 0.5%
-        self.key_bot_stakan: Any = None  # all 5m keys, the order book decides
         self.key_bot_stakan15: Any = None  # the order book on the 15m keys
         self.key_bot_stakan152: Any = None  # the same with the stop 0.5%
         self.key_bot_miks: Any = None  # the order book alone, three takes
@@ -377,7 +375,6 @@ class VikaTelegramUI:
                     "keys5": lambda t: self.send_keys(t, "keys5_chat_id"), "keys53": lambda t: self.send_keys(t, "keys53_chat_id"),
                     "keys05": lambda t: self.send_keys(t, "keys05_chat_id"),
                     "keys505": lambda t: self.send_keys(t, "keys505_chat_id"),
-                    "stakan": lambda t: self.send_keys(t, "stakan_chat_id"),
                     "stakan15": lambda t: self.send_keys(t, "stakan15_chat_id"),
                     "stakan152": lambda t: self.send_keys(t, "stakan152_chat_id"),
                     "miks": lambda t: self.send_keys(t, "miks_chat_id")}.get(kind, self.send_message)
@@ -721,9 +718,6 @@ class VikaTelegramUI:
 
     def enqueue_keys_5_half(self, text: str) -> None:
         self.enqueue_keys(text, "keys505")
-
-    def enqueue_stakan(self, text: str) -> None:
-        self.enqueue_keys(text, "stakan")
 
     def enqueue_stakan15(self, text: str) -> None:
         self.enqueue_keys(text, "stakan15")
