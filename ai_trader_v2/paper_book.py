@@ -150,6 +150,19 @@ def of_ten(rows: List[Dict[str, Any]]) -> str:
     return f"{int(sum(r['win'] for r in rows) / len(rows) * 100) / 10:.1f} из 10, сделок {len(rows)}" if rows else "пока нет"
 
 
+# the money of /skaner on paper (owner, 2026-12-29: the same as on the key bots): deposit 400 $, one trade 10 $ with leverage 20,
+# his Bybit costs in % of the position: market entry 0.1 and execution 0.05 worse, then a limit take 0.036 or a market exit 0.1
+DEPOSIT, STAKE, LEVERAGE = 400.0, 10.0, 20
+COST_TAKE, COST_OTHER = 0.186, 0.25
+
+
+def money_text(done: List[Dict[str, Any]], in_entry: float = 0.0) -> str:
+    """The paper deposit after the closed trades. in_entry: the part of the costs already taken into the entry price, %."""
+    dep = DEPOSIT + sum(STAKE * LEVERAGE * (r["tp"] - COST_TAKE + in_entry if r["win"] else -r["sl"] - COST_OTHER + in_entry) / 100 for r in done)
+    return (f"💰 <b>Депозит: ${dep:.2f}</b> (старт ${DEPOSIT:.0f}, {(dep / DEPOSIT - 1) * 100:+.2f}%)\n"
+            f"Сделка: ${STAKE:.0f}, плечо {LEVERAGE}")
+
+
 def net(rows: List[Dict[str, Any]], cost: float = COST_PCT) -> float:
     return sum((r["tp"] if r["win"] else -r["sl"]) - cost for r in rows) / len(rows)
 

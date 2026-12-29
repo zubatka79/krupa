@@ -495,6 +495,8 @@ class VikaTelegramUI:
                 texts = PB.trades_text(open_, done, prices, every, full)
                 if len(scanners) == 1 and hasattr(scanners[0], "money"):
                     texts[-1] += "\n\n" + scanners[0].money(prices)
+                elif all(getattr(x, "shows_money", False) for x in scanners):
+                    texts[-1] += "\n\n" + PB.money_text(done, getattr(scanners[0], "entry_worse", 0.0))
                 for i, text in enumerate(texts):
                     if i and len(texts) > 10:
                         time.sleep(3)  # Telegram takes about 20 messages a minute in a group
