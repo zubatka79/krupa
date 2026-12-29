@@ -577,3 +577,12 @@ def test_the_order_book_leans_to_the_side_with_more_money_near_the_price():
     assert KB.book_lean(Api(1, 1), "X")[1] == 100.0
     assert KB.STAKAN.book_filter and not KB.FIVE_HALF.book_filter and ("/stakan", "stakan_chat_id", "key_bot_stakan") in TG.KEY_GROUPS
     assert (KB.STAKAN.packs_file, KB.STAKAN.tf) == (KB.FIVE_ALL.packs_file, 5) and KB.STAKAN.open != KB.FIVE_HALF.open
+
+
+def test_the_second_order_book_bot_differs_only_by_the_stop_and_its_records():
+    a, b = KB.STAKAN, KB.STAKAN2
+    assert (a.packs_file, a.tf, a.book_filter) == (b.packs_file, b.tf, b.book_filter) and a.open != b.open and a.done != b.done
+    assert ("/stakan2", "stakan2_chat_id", "key_bot_stakan2") in TG.KEY_GROUPS
+    for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
+        cfg = json.loads((KB.PACKS_FILE.with_name(name)).read_text())["key_bot_stakan2"]
+        assert (cfg["take_pct"], cfg["stop_pct"], cfg["enabled"]) == (0.5, 0.5, True)
