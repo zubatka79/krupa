@@ -481,3 +481,14 @@ def test_15m_weak_bot_statistics_count_from_the_restart_on():
         bot = KB.KeyBot.__new__(KB.KeyBot)
         bot.variant, bot.book = variant, Book()
         assert bot.paper() == (rows, done)
+
+
+def test_every_stop_since_the_launch_is_listed_with_its_entry_time():
+    journal = Journal()
+    row = {"s": "XMRUSDT", "side": 1, "tf": 5, "t": 1_798_503_300_000, "end": 1_798_511_100_000, "win": 0}
+    journal.set_kv("key53_done", json.dumps([row, {**row, "s": "AUSDT", "win": 1}]))
+    journal.set_kv("key53_done_v4", json.dumps([row, {**row, "s": "JUPUSDT", "manual": True}, {**row, "s": "HUSDT", "t": row["t"] + 300_000}]))
+    bot = KB.KeyBot(KB.KeyConfig(enabled=True), journal, lambda t: None, packs={}, variant=KB.FIVE_ALL)
+    text = "\n".join(bot.stops_text())
+    assert "С ЗАПУСКА: 2" in text and "XMR лонг · вход 29.12 01:15 · стоп 29.12 03:25" in text
+    assert "AUSDT" not in text and "JUP" not in text

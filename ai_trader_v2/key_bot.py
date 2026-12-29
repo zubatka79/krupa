@@ -82,6 +82,7 @@ class Variant:
     confirm: int = 1            # closed candles in a row the RSI has to stay beyond the level before a side is taken
     since: int = 0             # closed trades opened before this are left out of the statistics (the records stay)
     guard: bool = True         # no shorts after a bottom and no longs after a top of Bitcoin (guard_blocks)
+    all_done: Tuple[str, ...] = ()   # every journal list of closed trades since the launch, for the list of stops
 
 
 STRONG = Variant(PACKS_FILE, "key_bot_on", "key_bot_slot", "key_bot_open_strong_v2", "key_bot_done_strong_v2",
@@ -111,7 +112,7 @@ FIVE = Variant(PACKS_FILE.with_name("key_packs_5m.npz"), "key5_on", "key5_slot",
                "key5_report", "key5_error", "Пять минут, сильные ключи (от 8 случаев)", "⚡", 5, 4 * 60_000, OPEN_LIMIT_5M, FREEZE_5M, confirm=2)
 FIVE_ALL = Variant(PACKS_FILE.with_name("key_packs_5m_all.npz"), "key53_on", "key53_slot", "key53_open_v4", "key53_done_v4",  # started anew (owner, 2026-12-28 18:39); the old records stay in the journal
                    "key53_report", "key53_error", "Пять минут, все ключи (от 3 случаев)", "💥", 5, 4 * 60_000, OPEN_LIMIT_5M, FREEZE_5M,
-                   confirm=2)
+                   confirm=2, all_done=("key53_done", "key53_done_v2", "key53_done_v3", "key53_done_v4"))
 
 
 @dataclass(frozen=True)
@@ -749,6 +750,24 @@ class KeyBot:
                 if (self.variant.done, t["s"], t.get("side"), t.get("end")) not in DROPPED
                 and t.get("t", self.variant.since) >= self.variant.since]
         return keep(self.book.open()), done
+
+    def stops_text(self) -> List[str]:
+        """Every stop since the launch of the bot, the cleared statistics too (owner, 2026-12-29), with the entry time:
+        the key of a trade is not recorded and is found again from the candles of that moment. In parts Telegram takes."""
+        rows: Dict[Tuple[str, int, int], Dict[str, Any]] = {}
+        for name in self.variant.all_done:
+            for t in PB.PaperBook(self.journal, "", name).done():
+                if not t["win"] and not t.get("manual"):
+                    rows[(t["s"], t["side"], t["t"])] = t
+        parts = [f"🧾 <b>ВСЕ СТОПЫ С ЗАПУСКА: {len(rows)}</b>"]
+        for t in sorted(rows.values(), key=lambda t: t["t"]):
+            line = (f"{t['s'].removesuffix('USDT')} {'лонг' if t['side'] > 0 else 'шорт'} · вход {PB._when(t['t'])}"
+                    f" · стоп {PB._when(t['end'])}")
+            if len(parts[-1]) + len(line) + 1 > PB.PART:
+                parts.append(line)
+            else:
+                parts[-1] += "\n" + line
+        return parts
 
     def state_line(self) -> str:
         """Working or paused and why, in one line: the first thing the owner sees (owner, 2026-12-28)."""
