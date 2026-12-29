@@ -83,7 +83,9 @@ KEYS_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Наст�
 
 
 def _hold_row(bot: Any) -> List[Dict[str, str]]:
-    """The open-loss limit's button shows whether it is on (owner, 2026-12-28)."""
+    """The open-loss limit's button shows whether it is on (owner, 2026-12-28). No button on a bot without the limit."""
+    if bot is not None and not bot.variant.open_limit:
+        return []
     held = bot is not None and bot.held()
     return [{"text": "🔴 ЗАЩИТА ВКЛЮЧЕНА, снять" if held else "🟢 Защита не сработала", "callback_data": "key_release"}]
 KV_PATTERNS_CHAT = "patterns_chat_id"
@@ -262,7 +264,7 @@ class VikaTelegramUI:
         if reply_markup is None:
             for _cmd, kv, attr in KEY_GROUPS:
                 if target_chat == VikaTelegramUI.keys_chat(self, kv):
-                    reply_markup = {"inline_keyboard": KEYS_PANEL_KB["inline_keyboard"] + [_hold_row(getattr(self, attr, None))]}
+                    reply_markup = {"inline_keyboard": KEYS_PANEL_KB["inline_keyboard"] + [r for r in [_hold_row(getattr(self, attr, None))] if r]}
                     break
         payload: Dict[str, Any] = {
             "chat_id": target_chat,
@@ -633,14 +635,15 @@ class VikaTelegramUI:
     def _keys_kb(self, bot: Any = None) -> Dict[str, Any]:
         on = (bot or self.key_bot).is_on()
         stops = [[{"text": "🧾 Вся история", "callback_data": "key_stops"}]] if (bot or self.key_bot).variant.all_done else []
-        return {"inline_keyboard": [[{"text": "⏹ Остановить бота" if on else "▶️ Запустить бота", "callback_data": "key_toggle"}],
+        rows = [[{"text": "⏹ Остановить бота" if on else "▶️ Запустить бота", "callback_data": "key_toggle"}],
                                     [{"text": "❌ Закрыть все сделки", "callback_data": "key_close"}],
                                     _hold_row(bot or self.key_bot),
                                     [{"text": "📋 Сделки", "callback_data": "key_trades"}, {"text": "📊 Итоги", "callback_data": "key_stats"}],
                                     *stops,
                                     *([[{"text": "🗑 Выкинутые ключи", "callback_data": "key_banned"}]]
                                       if (bot or self.key_bot).variant.ban_stopped else []),
-                                    [{"text": "🛠 Проверка", "callback_data": "key_check"}]]}
+                                    [{"text": "🛠 Проверка", "callback_data": "key_check"}]]
+        return {"inline_keyboard": [r for r in rows if r]}
 
     def format_keys_panel(self, bot: Any = None) -> str:
         bot = bot or self.key_bot
@@ -752,7 +755,8 @@ class VikaTelegramUI:
                     self.send_message(part, chat_id=cid)
             elif cdata == "key_banned":
                 self._answer_callback(cq["id"])
-                self.send_message(bot.banned_text(), chat_id=cid)
+                for part in bot.banned_text():
+                    self.send_message(part, chat_id=cid)
             elif cdata in ("key_panel", "key_stats", "key_check"):
                 self._answer_callback(cq["id"])
                 if cdata == "key_panel":
