@@ -78,27 +78,30 @@ class Variant:
     rsi_tf: int = 15            # the Bitcoin candle of the corridor, minutes
     rsi_long: float = 60.0      # longs only above it
     rsi_short: float = 40.0     # shorts only below it
-    leverage: int = 10
+    leverage: int = 20          # owner, 2026-12-29: $10 with leverage 20 on all four bots
     confirm: int = 1            # closed candles in a row the RSI has to stay beyond the level before a side is taken
     guard: bool = True         # no shorts after a bottom and no longs after a top of Bitcoin (guard_blocks)
 
 
 STRONG = Variant(PACKS_FILE, "key_bot_on", "key_bot_slot", "key_bot_open_strong_v2", "key_bot_done_strong_v2",
                  "key_bot_report", "key_bot_error", "Только сильные ключи (от 8 случаев)", "🔑",
-                 open_limit=1.5, freeze_ms=2 * 3_600_000, stake=15.0)
+                 open_limit=1.5, freeze_ms=2 * 3_600_000, stake=10.0)
 # every key with 3 cases or more (owner, 2026-12-27: "I want to watch that one too"). It takes over the paper trades of the
 # first hours of /klyuchi, which were opened on these keys.
 # Both paper books were started anew on 2026-12-28 (owner: "clear all the statistics"): the _v2 names; the old records stay in the journal.
 ALL = Variant(PACKS_ALL_FILE, "key3_on", "key3_slot", "key_bot_open_v2", "key_bot_done_v2",
               "key3_report", "key3_error", "Все ключи (от 3 случаев)", "🗝",
-              open_limit=1.5, freeze_ms=2 * 3_600_000, stake=15.0)
+              open_limit=1.5, freeze_ms=2 * 3_600_000, stake=10.0)
 RSI_LONG, RSI_SHORT = 55.0, 45.0  # the usual corridor of Bitcoin's RSI; a Variant may have its own
 GUARD_PERIOD, GUARD_BARS, GUARD_LOW, GUARD_HIGH = 9, 8, 20.0, 80.0  # RSI(9) of the closed 15m candles, the last 2 hours
 # owner, 2026-12-28: the "now" percents of all open trades added up; at -1.5 and lower every paper bot takes nothing new
 OPEN_LIMIT_5M = 1.5
-# the paper deposit (owner, 2026-12-28): 400 $, leverage 10, profit stays in the deposit;
-# one trade is 10 $ on 5m and 15 $ on 15m (Variant.stake); /klyuchi53: leverage 20
-DEPOSIT, LEVERAGE = 400.0, 10
+# the paper deposit (owner, 2026-12-28): 400 $, profit stays in the deposit; one trade is Variant.stake $ with
+# Variant.leverage, the same for all four bots since 2026-12-29 (the closed trades are counted with the current money)
+DEPOSIT = 400.0
+# Trades the owner took out of a bot's statistics: (kv of the closed trades, coin, side, time it closed).
+# The record itself stays in the journal. TAO long, stopped 28.12 20:15, opened before the BTC corridor (owner, 2026-12-29).
+DROPPED = frozenset({("key_bot_done_strong_v2", "TAOUSDT", 1, 1798485300000)})
 # his Bybit costs, % of the position: market entry 0.1 and execution 0.05 worse, then a limit take 0.036 or a market exit 0.1
 COST_TAKE, COST_OTHER = 0.186, 0.25
 FREEZE_5M = 2 * 3_600_000  # owner, 2026-12-28: after a stop the coin waits 2 hours
@@ -106,7 +109,7 @@ FIVE = Variant(PACKS_FILE.with_name("key_packs_5m.npz"), "key5_on", "key5_slot",
                "key5_report", "key5_error", "Пять минут, сильные ключи (от 8 случаев)", "⚡", 5, 4 * 60_000, OPEN_LIMIT_5M, FREEZE_5M, confirm=2)
 FIVE_ALL = Variant(PACKS_FILE.with_name("key_packs_5m_all.npz"), "key53_on", "key53_slot", "key53_open_v4", "key53_done_v4",  # started anew (owner, 2026-12-28 18:39); the old records stay in the journal
                    "key53_report", "key53_error", "Пять минут, все ключи (от 3 случаев)", "💥", 5, 4 * 60_000, OPEN_LIMIT_5M, FREEZE_5M,
-                   leverage=20, confirm=2)  # owner, 2026-12-28 evening, this bot only
+                   confirm=2)
 
 
 @dataclass(frozen=True)
@@ -630,11 +633,15 @@ class KeyBot:
             longs, shorts = allow if allow is not None else btc_allows(float(rsi[-1]))
             side = 1 if longs else -1 if shorts else 0
             out = []
-            if side != seen.get("side"):
+            # owner, 2026-12-29: a new mode is told only when it has lasted two candles, not on every crossing of the level.
+            # A side of a bot with confirm=2 has two candles behind it already. Only the message waits, not the trading.
+            told = "side" not in seen or side == seen.get("cand") or (side != 0 and self.variant.confirm > 1)
+            change = told and side != seen.get("side")
+            if change:
                 out.append({1: "🟢 <b>Включены лонги</b>, шорты отключены",
                             -1: "🔴 <b>Включены шорты</b>, лонги отключены",
                             0: "⏸ <b>Шорты и лонги отключены</b>, бот ждёт"}[side])
-            if side != seen.get("side") and side == 0 and (stop[0] or stop[1]):
+            if change and side == 0 and (stop[0] or stop[1]):
                 out[-1] += ". Биткоин был " + ("на дне (RSI 9 ниже 20)" if stop[1] else "на потолке (RSI 9 выше 80)")
             if rsi[-2] < 30 <= rsi[-1]:
                 out.append("⚠️ <b>Падение может выдыхаться</b>: RSI вернулся выше 30")
@@ -652,7 +659,7 @@ class KeyBot:
                         higher[str(minutes)] = float(k[-1, 0])
                 except Exception as exc:
                     logger.info("Key bot, BTC %s divergence: %s", name, exc)
-            self.journal.set_kv(key, json.dumps({"t": t, "side": side, **higher}))
+            self.journal.set_kv(key, json.dumps({"t": t, "side": side if told else seen["side"], "cand": side, **higher}))
             if out:
                 by = "" if corridor is None or self.variant.rsi_tf == 15 else f". RSI {self.variant.rsi_tf} минут {corridor:.0f}, по нему лонги и шорты"
                 self.send_fn("\n".join(out) + f"\nБиткоин 15 минут: {k15[-1, 4]:.0f}, RSI {rsi[-1]:.0f}{by}")
@@ -734,9 +741,11 @@ class KeyBot:
         return "\n".join(out)
 
     def paper(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-        """Removed coins are left out of the lists and totals; their open trades are still followed."""
+        """Removed coins are left out of the lists and totals; their open trades are still followed. So are DROPPED trades."""
         keep = lambda rows: [t for t in rows if t["s"] not in REMOVED]
-        return keep(self.book.open()), keep(self.book.done())
+        done = [t for t in keep(self.book.done())
+                if (self.variant.done, t["s"], t.get("side"), t.get("end")) not in DROPPED]
+        return keep(self.book.open()), done
 
     def state_line(self) -> str:
         """Working or paused and why, in one line: the first thing the owner sees (owner, 2026-12-28)."""
