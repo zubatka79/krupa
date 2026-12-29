@@ -9,7 +9,7 @@ import json
 import logging
 import threading
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -33,15 +33,44 @@ def trade(symbol: str, side: int, tf: int, name: str, slot: int, entry: float, t
             "tp": round(side * (take / entry - 1) * 100, 3), "sl": round(side * (1 - stop / entry) * 100, 3), **more}
 
 
-def follow(t: Dict[str, Any], k: np.ndarray, step_ms: int) -> Optional[Dict[str, Any]]:
-    """Closed candles after the entry: the finished trade, or None while it is open. Take and stop in one candle = stop."""
+def first_touch(x: np.ndarray, step_ms: int, side: int, take: float, stop: float, at: Optional[int] = None,
+                minutes: Optional[Callable[[int, int], Optional[np.ndarray]]] = None) -> Optional[str]:
+    """What the price touched first in this candle: "take", "stop" or None (owner, 2026-12-29 19:26: by the touch).
+    A candle that shows both, or one that began before the entry (at), is looked at minute by minute; the minutes that
+    began before the entry are not counted. Both in one minute, or no minutes to be had = stop."""
+    both = lambda c: (c[3] <= stop if side > 0 else c[2] >= stop, c[2] >= take if side > 0 else c[3] <= take)
+    start = int(x[0])
+    partial = at is not None and start < at
+    if partial and at >= start + step_ms:
+        return None
+    hit_stop, hit_take = both(x)
+    if not (hit_stop or hit_take):
+        return None
+    if minutes and (partial or (hit_stop and hit_take)):
+        m = minutes(start, start + step_ms)
+        if m is not None and len(m):
+            for c in m[(m[:, 0] >= max(start, at or 0)) & (m[:, 0] < start + step_ms)]:
+                s, k = both(c)
+                if s or k:
+                    return "stop" if s else "take"
+            if partial:
+                return None
+    return "stop" if hit_stop else "take"
+
+
+def minute_loader(api: Any, symbol: str) -> Callable[[int, int], Optional[np.ndarray]]:
+    return lambda start, end: api.klines(symbol, 1, end, (end - start) // 60_000)
+
+
+def follow(t: Dict[str, Any], k: np.ndarray, step_ms: int,
+           minutes: Optional[Callable[[int, int], Optional[np.ndarray]]] = None) -> Optional[Dict[str, Any]]:
+    """Closed candles after the entry: the finished trade, or None while it is open. What was touched first counts."""
     sd = t["side"]
     for x in k[k[:, 0] >= t["next"]]:
-        hit_stop = x[3] <= t["stop"] if sd > 0 else x[2] >= t["stop"]
-        hit_take = x[2] >= t["take"] if sd > 0 else x[3] <= t["take"]
+        hit = first_touch(x, step_ms, sd, t["take"], t["stop"], t.get("at"), minutes)
         t["next"] = int(x[0]) + step_ms
-        if hit_stop or hit_take:
-            return {**{a: b for a, b in t.items() if a != "next"}, "win": int(not hit_stop), "end": t["next"]}
+        if hit:
+            return {**{a: b for a, b in t.items() if a != "next"}, "win": int(hit == "take"), "end": t["next"]}
     return None
 
 
@@ -108,7 +137,7 @@ class PaperBook:
                 tf, limit = (base, need) if need <= 1000 else (60, 1000)
                 try:
                     k = api.klines(t["s"], tf, slot, int(limit))
-                    row = follow(t, k, tf * 60_000) if k is not None and len(k) else None
+                    row = follow(t, k, tf * 60_000, minute_loader(api, t["s"])) if k is not None and len(k) else None
                 except Exception as exc:
                     logger.info("Paper trade %s: %s", t["s"], exc)
                     continue

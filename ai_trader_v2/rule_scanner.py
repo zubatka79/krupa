@@ -378,17 +378,16 @@ def scan(api: Any, slot: int, cfg: RuleConfig) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------- paper result
-def follow(t: Dict[str, Any], k15: np.ndarray, cfg: RuleConfig) -> Optional[Dict[str, Any]]:
-    """Closed 15m candles after the entry: the finished trade, or None while it is open. Take and stop in one candle = stop."""
+def follow(t: Dict[str, Any], k15: np.ndarray, cfg: RuleConfig, minutes: Any = None) -> Optional[Dict[str, Any]]:
+    """Closed 15m candles after the entry: the finished trade, or None while it is open. What was touched first counts."""
     e, sd = t["entry"], t["side"]
     tp, sl = t.get("tp", OLD_TAKE), t.get("sl", cfg.stop_pct)  # as it was in the message
     take, stop = e * (1 + sd * tp / 100), e * (1 - sd * sl / 100)
     for x in k15[k15[:, 0] >= t["next"]]:
-        hit_stop = x[3] <= stop if sd > 0 else x[2] >= stop
-        hit_take = x[2] >= take if sd > 0 else x[3] <= take
+        hit = PB.first_touch(x, M15_MS, sd, take, stop, t.get("at"), minutes)
         t["next"] = int(x[0]) + M15_MS
-        if hit_stop or hit_take:
-            return {**{a: t[a] for a in ("s", "side", "rule", "tf", "t", "coins", "n")}, "color": t.get("color"), "entry": e, "tp": tp, "sl": sl, "win": int(not hit_stop), "end": t["next"]}
+        if hit:
+            return {**{a: t[a] for a in ("s", "side", "rule", "tf", "t", "coins", "n")}, "color": t.get("color"), "entry": e, "tp": tp, "sl": sl, "win": int(hit == "take"), "end": t["next"]}
     return None
 
 
@@ -544,7 +543,7 @@ class RuleScanner:
                 k = k15.get(t["s"])
                 if k is None or k[0, 0] > t["next"]:
                     k = api.klines(t["s"], 15, slot, 1000)
-                r = follow(t, k, self.cfg) if k is not None and len(k) else None
+                r = follow(t, k, self.cfg, PB.minute_loader(api, t["s"])) if k is not None and len(k) else None
             except Exception as exc:
                 logger.info("Rule scan, paper trade %s: %s", t["s"], exc)
                 r = None
