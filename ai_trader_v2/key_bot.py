@@ -455,14 +455,22 @@ def load_extras(api: Any, symbol: str, at_ms: int) -> int:
 BOOK_BAND = 0.005  # the part of the book looked at: this far from the middle price on each side
 
 
-def book_lean(api: Any, symbol: str) -> Tuple[float, float]:
-    """(lean, middle price), right now. Lean from -1 to 1: the money waiting to buy against the money waiting to sell within BOOK_BAND."""
+WALL_TIMES = 5.0  # a wall: one order this many times the usual (average) one of the book (owner, 2026-12-29 17:10)
+
+
+def book_lean(api: Any, symbol: str) -> Tuple[float, float, Tuple[float, float]]:
+    """(lean, middle price, walls), right now. Lean from -1 to 1: the money waiting to buy against the money waiting to sell within
+    BOOK_BAND. Walls: the biggest order in the way of a long (above the price) and of a short (below), within BOOK_BAND, counted in
+    usual orders."""
     got = api.get("/v5/market/orderbook", category="linear", symbol=symbol, limit=200)
     bids, asks = [(float(p), float(q)) for p, q in got["b"]], [(float(p), float(q)) for p, q in got["a"]]
     mid = (max(p for p, _q in bids) + min(p for p, _q in asks)) / 2
-    buy = sum(p * q for p, q in bids if p >= mid * (1 - BOOK_BAND))
-    sell = sum(p * q for p, q in asks if p <= mid * (1 + BOOK_BAND))
-    return (buy - sell) / (buy + sell + 1e-12), mid
+    near_bids = [p * q for p, q in bids if p >= mid * (1 - BOOK_BAND)]
+    near_asks = [p * q for p, q in asks if p <= mid * (1 + BOOK_BAND)]
+    buy, sell = sum(near_bids), sum(near_asks)
+    usual = sum(p * q for p, q in bids + asks) / len(bids + asks)
+    walls = (max(near_asks, default=0.0) / (usual + 1e-12), max(near_bids, default=0.0) / (usual + 1e-12))
+    return (buy - sell) / (buy + sell + 1e-12), mid, walls
 
 
 def side_of(codes: Tuple[int, int], fired: Tuple[bool, bool], pack: Tuple[np.ndarray, np.ndarray]) -> int:
@@ -667,8 +675,9 @@ class KeyBot:
                 price = float(k[-1, 4])
                 extra_fields: Dict[str, Any] = {"key": key}
                 if self.variant.book_filter:
-                    lean, price = book_lean(api, sym)  # in at the price of the moment the book was read
-                    extra_fields.update(ob=round(lean, 3), skip=bool(side * lean <= 0))
+                    lean, price, walls = book_lean(api, sym)  # in at the price of the moment the book was read
+                    wall = walls[0 if side > 0 else 1]
+                    extra_fields.update(ob=round(lean, 3), wall=round(wall, 1), skip=bool(side * lean <= 0 or wall >= WALL_TIMES))
                 return PB.trade(sym, side, tf, NAME, slot, price, price * (1 + side * self.cfg.take_pct / 100),
                                 price * (1 - side * self.cfg.stop_pct / 100), **extra_fields)
             except Exception as exc:
@@ -977,7 +986,7 @@ class KeyBot:
         rows, wait = self.skipped.done(), len(self.skipped.open())
         wins = sum(r["win"] for r in rows)
         return (f"📚 <b>Стакан не пустил: {len(rows) + wait}</b>\nИз них было бы: тейк {wins}, стоп {len(rows) - wins}, "
-                f"ещё идут {wait}")
+                f"ещё идут {wait}\nСо стенкой на пути: {sum(t.get('wall', 0) >= WALL_TIMES for t in rows + self.skipped.open())}")
 
     def stats(self) -> str:
         still, done = self.paper()
