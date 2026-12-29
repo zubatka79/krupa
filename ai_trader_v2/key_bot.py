@@ -458,6 +458,9 @@ BOOK_BAND = 0.005  # the part of the book looked at: this far from the middle pr
 WALL_TIMES = 2.0  # a wall: one order this many times the usual (average) one of the book (owner, 2026-12-29 17:13)
 
 
+SHELF_TIMES = 3.0  # the wall behind the trade, that it pushes off from (owner, 2026-12-29 17:31)
+
+
 def book_lean(api: Any, symbol: str) -> Tuple[float, float, Tuple[float, float]]:
     """(lean, middle price, walls), right now. Lean from -1 to 1: the money waiting to buy against the money waiting to sell within
     BOOK_BAND. Walls: the biggest order in the way of a long (above the price) and of a short (below), within BOOK_BAND, counted in
@@ -482,8 +485,11 @@ QUEUE_AWAY_PCT = 1.0
 QUEUE_BOUNCE_PCT = 0.2
 
 
-def book_blocks(side: int, lean: float, wall: float) -> bool:
-    return bool(side * lean <= 0 or wall >= WALL_TIMES)
+def book_blocks(side: int, lean: float, walls: Tuple[float, float]) -> bool:
+    """The book says no: it leans against the trade, or a wall stands in its way, or no wall stands behind it to push the price
+    off towards the take (owner, 2026-12-29 17:31): below the price for a long, above it for a short."""
+    ahead, behind = walls if side > 0 else (walls[1], walls[0])
+    return bool(side * lean <= 0 or ahead >= WALL_TIMES or behind < SHELF_TIMES)
 
 
 def side_of(codes: Tuple[int, int], fired: Tuple[bool, bool], pack: Tuple[np.ndarray, np.ndarray]) -> int:
@@ -597,7 +603,7 @@ class KeyBot:
                         self._queue_change(add=[t], drop=[t])
                     falling = (side * (t["entry"] - worst) / t["entry"] * 100 >= QUEUE_BOUNCE_PCT - 1e-9
                                and side * (price - worst) / worst * 100 < QUEUE_BOUNCE_PCT - 1e-9)
-                    if falling or book_blocks(side, lean, wall):
+                    if falling or book_blocks(side, lean, walls):
                         continue
             if not off and (sym in {x["s"] for x in self.book.open()} or len(self.paper()[0]) >= self.most_open()):
                 off = True
@@ -758,7 +764,7 @@ class KeyBot:
                 if self.variant.book_filter:
                     lean, price, walls = book_lean(api, sym)  # in at the price of the moment the book was read
                     wall = walls[0 if side > 0 else 1]
-                    extra_fields.update(ob=round(lean, 3), wall=round(wall, 1), skip=book_blocks(side, lean, wall))
+                    extra_fields.update(ob=round(lean, 3), wall=round(wall, 1), skip=book_blocks(side, lean, walls))
                 return PB.trade(sym, side, tf, NAME, slot, price, price * (1 + side * self.cfg.take_pct / 100),
                                 price * (1 - side * self.cfg.stop_pct / 100), **extra_fields)
             except Exception as exc:
