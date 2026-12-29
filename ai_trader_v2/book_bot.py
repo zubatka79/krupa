@@ -35,7 +35,8 @@ M5_MS = 300_000
 
 
 TAKES = (0.5, 1.0, 1.5)    # % of the price; the same entry counted with each
-MIKS = KB.Variant(KB.PACKS_FILE, "miks_on", "miks_slot", "miks_open", "miks_done", "miks_report", "miks_error",
+# owner, 20:45: with the new rule the statistics and the trades start from nothing (the _r2 lists; the old ones stay in the journal)
+MIKS = KB.Variant(KB.PACKS_FILE, "miks_on", "miks_slot", "miks_open_r2", "miks_done_r2", "miks_report", "miks_error",
                   "Только стакан, тейки 0,5 / 1 / 1,5%", "📕", tf=5)
 
 Book = Tuple[List[Tuple[float, float]], List[Tuple[float, float]]]  # (bids, asks) as (price, quantity)
