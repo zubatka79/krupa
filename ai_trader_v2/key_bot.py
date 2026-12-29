@@ -26,6 +26,7 @@ import json
 import logging
 import threading
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -666,6 +667,11 @@ class KeyBot:
                 add.append([t["side"], t["key"], t["s"], t["end"]])
         if add:
             self.journal.set_kv(name + "_log", json.dumps(log + add))
+        # every stop by coin, two stops on one key too (owner, 2026-12-29 15:01: to see which coin does not work at all)
+        had = {(sym, side, t) for sym, side, t in json.loads(self.journal.get_kv(self.variant.on + "_coin_stops", "") or "[]")}
+        now = had | {(t["s"], t["side"], t["t"]) for t in self.book.done() if not t["win"] and not t.get("manual") and "key" in t}
+        if now != had:
+            self.journal.set_kv(self.variant.on + "_coin_stops", json.dumps(sorted(now)))
         return new
 
     def banned_log(self) -> List[List[Any]]:
@@ -790,11 +796,27 @@ class KeyBot:
         return [t for t in self.book.done() if self._hidden(t) and t["s"] not in REMOVED
                 and t.get("t", self.variant.since) >= self.variant.since]
 
+    def coins_text(self) -> List[str]:
+        """Stops of every coin since the record began (never cleared) and its takes in the current statistics, worst first."""
+        stops = Counter(sym for sym, _side, _t in json.loads(self.journal.get_kv(self.variant.on + "_coin_stops", "") or "[]"))
+        takes = Counter(t["s"] for t in self.book.done() if t["win"] and not t.get("manual"))
+        return [f"{sym.removesuffix('USDT')}: стопов {n}, тейков {takes[sym]}"
+                for sym, n in sorted(stops.items(), key=lambda x: (-x[1], takes[x[0]], x[0]))]
+
     def banned_text(self) -> List[str]:
         """The button: how many keys were thrown out, which ones and by which stop. In parts Telegram takes."""
         banned = self.ban_stopped()
         longs = sum(side > 0 for side, _k in banned)
         parts = [f"🗑 <b>ВЫКИНУТО КЛЮЧЕЙ: {len(banned)}</b>\nЛонг: {longs}, шорт: {len(banned) - longs}"]
+        coins = self.coins_text()
+        if coins:
+            parts[-1] += "\n\n<b>Стопы по монетам</b>, худшие сверху:"
+            for line in coins:
+                if len(parts[-1]) + len(line) + 1 > PB.PART:
+                    parts.append(line)
+                else:
+                    parts[-1] += "\n" + line
+            parts[-1] += "\n\n<b>Выкинутые ключи</b>:"
         for n, (side, key, sym, end) in enumerate(self.banned_log(), 1):
             line = (f"\n{n}) {sym.removesuffix('USDT')} {'лонг' if side > 0 else 'шорт'} · стоп {PB._when(end)}\n"
                     f"{key_words(key)}")
