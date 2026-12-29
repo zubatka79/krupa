@@ -467,7 +467,7 @@ def test_5m_bot_tells_both_off_only_when_it_lasts_two_candles():
     assert "бот ждёт" in sent[-1]
 
 
-def test_15m_weak_bot_statistics_count_from_the_corridor_on():
+def test_15m_weak_bot_statistics_count_from_the_restart_on():
     rows = [{"s": "AUSDT", "t": KB.ALL.since - M15, "win": 0}, {"s": "BUSDT", "t": KB.ALL.since, "win": 1}]
 
     class Book:
