@@ -677,3 +677,33 @@ def test_the_book_wants_a_clear_way_ahead_and_a_wall_behind():
     assert not KB.book_blocks(1, 0.2, (1.0, 3.0)) and not KB.book_blocks(-1, -0.2, (3.0, 1.0)) and KB.book_blocks(1, 0.2, (1.0, 1.9))
     assert KB.book_blocks(1, 0.2, (1.0, 1.5)) and KB.book_blocks(-1, -0.2, (1.5, 1.0))   # nothing to push off
     assert KB.book_blocks(1, 0.2, (3.0, 3.0)) and KB.book_blocks(1, -0.2, (1.0, 3.0))
+
+
+def test_after_waiting_the_take_goes_to_the_next_wall_or_the_first_take_whichever_is_nearer():
+    class Journal:
+        def __init__(self):
+            self.kv = {}
+
+        def get_kv(self, k, d=None):
+            return self.kv.get(k, d)
+
+        def set_kv(self, k, v):
+            self.kv[k] = v
+
+    class Api:
+        def __init__(self, wall):
+            self.wall = wall   # the price of a big sell order further up
+
+        def get(self, path, **params):
+            bids = [["99.29", "5"]] + [["89", "0.5"]] * 4
+            asks = [["99.31", "1"]] + [["109", "0.5"]] * 4 + ([[str(self.wall), "9"]] if self.wall else [])
+            return {"b": bids, "a": asks}
+
+    cfg = KB.KeyConfig.from_cfg({"enabled": True, "take_pct": 0.5, "stop_pct": 1.0})
+    for wall, take in ((None, 1.208), (100.1, 0.806), (101.0, 1.208)):   # entry 99.30, the first take 100.50
+        bot = KB.KeyBot(cfg, Journal(), send_fn=lambda t: None, variant=KB.STAKAN)
+        row = {**KB.PB.trade("AUSDT", 1, 5, "k", 600_000, 100.0, 100.5, 99.0, key=7, ob=-0.1, wall=3.0, skip=True),
+               "until": 600_000 + KB.QUEUE_MS, "worst": 99.0}
+        bot._queue_change(add=[row])
+        got = bot.look_queue(610_000, Api(wall))
+        assert got and abs(got[0]["tp"] - take) < 0.002, (wall, got)
