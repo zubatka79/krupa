@@ -575,6 +575,12 @@ def test_the_order_book_leans_to_the_side_with_more_money_near_the_price():
 
     assert KB.book_lean(Api(3, 1), "X")[0] > 0.4 and KB.book_lean(Api(1, 3), "X")[0] < -0.4   # far orders do not count
     assert KB.book_lean(Api(1, 1), "X")[1] == 100.0
+    class Book:
+        def get(self, path, **params):
+            return {"b": [[str(99.9 - n * 0.01), "1"] for n in range(20)], "a": [[str(100.1 + n * 0.01), "30" if n == 5 else "1"] for n in range(20)]}
+
+    over, under = KB.book_lean(Book(), "X")[2]   # one big sell order above the price: in the way of a long only
+    assert over >= KB.WALL_TIMES > under
     assert KB.STAKAN.book_filter and not KB.FIVE_HALF.book_filter and ("/stakan", "stakan_chat_id", "key_bot_stakan") in TG.KEY_GROUPS
     assert (KB.STAKAN.packs_file, KB.STAKAN.tf) == (KB.FIVE_ALL.packs_file, 5) and KB.STAKAN.open != KB.FIVE_HALF.open
 
