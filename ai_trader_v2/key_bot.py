@@ -12,7 +12,7 @@ future; this paper run is the check. A second bot (/klyuchi3, key_packs_all.npz)
 
 All four bots take a side only with Bitcoin (owner, 2026-12-28 evening): RSI(14) of Bitcoin on the closed 15m candle above
 60 - longs only, below 40 - shorts only, in between - no new trades; no shorts within 2 hours of RSI(9) under 20, no longs
-within 2 hours of it over 80. Open paper trades are not touched. All of them take a side only from the second closed 15m
+within 2 hours of it over 80. Open paper trades are not touched. The 5m bots take a side only from the second closed 15m
 candle in a row beyond the level (owner, 2026-12-29).
 
 Two more bots on 5m candles (owner, 2026-12-28): /klyuchi5 (key_packs_5m.npz, keys from 8 cases on 5 days) and /klyuchi53
@@ -79,7 +79,7 @@ class Variant:
     rsi_long: float = 60.0      # longs only above it
     rsi_short: float = 40.0     # shorts only below it
     leverage: int = 10
-    confirm: int = 2            # closed candles in a row the RSI has to stay beyond the level before a side is taken
+    confirm: int = 1            # closed candles in a row the RSI has to stay beyond the level before a side is taken
     guard: bool = True         # no shorts after a bottom and no longs after a top of Bitcoin (guard_blocks)
 
 
@@ -103,10 +103,10 @@ DEPOSIT, LEVERAGE = 400.0, 10
 COST_TAKE, COST_OTHER = 0.186, 0.25
 FREEZE_5M = 2 * 3_600_000  # owner, 2026-12-28: after a stop the coin waits 2 hours
 FIVE = Variant(PACKS_FILE.with_name("key_packs_5m.npz"), "key5_on", "key5_slot", "key5_open", "key5_done",
-               "key5_report", "key5_error", "Пять минут, сильные ключи (от 8 случаев)", "⚡", 5, 4 * 60_000, OPEN_LIMIT_5M, FREEZE_5M)
+               "key5_report", "key5_error", "Пять минут, сильные ключи (от 8 случаев)", "⚡", 5, 4 * 60_000, OPEN_LIMIT_5M, FREEZE_5M, confirm=2)
 FIVE_ALL = Variant(PACKS_FILE.with_name("key_packs_5m_all.npz"), "key53_on", "key53_slot", "key53_open_v4", "key53_done_v4",  # started anew (owner, 2026-12-28 18:39); the old records stay in the journal
                    "key53_report", "key53_error", "Пять минут, все ключи (от 3 случаев)", "💥", 5, 4 * 60_000, OPEN_LIMIT_5M, FREEZE_5M,
-                   leverage=20)  # owner, 2026-12-28 evening, this bot only
+                   leverage=20, confirm=2)  # owner, 2026-12-28 evening, this bot only
 
 
 @dataclass(frozen=True)
