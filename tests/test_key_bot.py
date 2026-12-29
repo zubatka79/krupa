@@ -659,8 +659,14 @@ def test_a_signal_turned_down_by_the_book_waits_and_enters_when_the_way_is_clear
     got = bot.look_queue(620_000, api)
     assert [t["s"] for t in got] == ["AUSDT"] and got[0]["waited"] == 20 and not bot.queue() and len(bot.book.open()) == 1
     bot._queue_change(add=[wait("BUSDT"), wait("CUSDT")])
-    api.price = 100.4   # gone by more than half the take
+    api.price = 101.1   # gone by more than 1%
     assert bot.look_queue(630_000, api) == [] and not bot.queue() and len(bot.skipped.open()) == 2
+    bot._queue_change(add=[wait("EUSDT")])
+    api.price = 99.2    # fell 0.8%: waits, and is not bought while it is at the bottom
+    assert bot.look_queue(640_000, api) == [] and bot.queue()[0]["worst"] < 99.3
+    api.price = 99.45   # back by more than 0.2% from the bottom
+    got = bot.look_queue(650_000, api)
+    assert [t["s"] for t in got] == ["EUSDT"] and abs(got[0]["entry"] - 99.45) < 1e-6 and "worst" not in got[0]
     bot._queue_change(add=[wait("DUSDT")])
     api.price = 100.0
     assert bot.look_queue(600_000 + KB.QUEUE_MS, api) == [] and not bot.queue() and len(bot.skipped.open()) == 3   # waited too long
