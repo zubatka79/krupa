@@ -476,6 +476,10 @@ def book_lean(api: Any, symbol: str) -> Tuple[float, float, Tuple[float, float]]
 # owner, 2026-12-29 17:21: a signal the book turns down waits in a queue instead of being dropped at once
 QUEUE_MS = 10 * 60_000  # for this long: two 5m candles (owner, 2026-12-29 17:26)
 QUEUE_LOOK_MS = 10_000  # the book is looked at again this often
+# owner, 2026-12-29 17:29: the signal waits while the price is within 1% of its own, down and up; after a move against it of
+# QUEUE_BOUNCE or more it is entered only once the price has come back by as much from the worst point
+QUEUE_AWAY_PCT = 1.0
+QUEUE_BOUNCE_PCT = 0.2
 
 
 def book_blocks(side: int, lean: float, wall: float) -> bool:
@@ -570,11 +574,11 @@ class KeyBot:
             self.journal.set_kv(self.variant.open + "_wait", json.dumps(rows))
 
     def look_queue(self, now_ms: int, api: Any) -> List[Dict[str, Any]]:
-        """Enter the waiting signals whose way is clear now. One that waited too long, or whose price left by half the take, or that
+        """Enter the waiting signals whose way is clear now. One that waited too long, or whose price left by QUEUE_AWAY_PCT, or that
         may no longer be taken, goes to the turned-down ones and is followed from its own price. Returns the entered ones."""
         entered: List[Dict[str, Any]] = []
         for t in self.queue():
-            row = {a: b for a, b in t.items() if a not in ("until", "skip")}
+            row = {a: b for a, b in t.items() if a not in ("until", "skip", "worst")}
             side, sym = t["side"], t["s"]
             off = (now_ms >= t["until"] or not self.is_on() or (side, t["key"]) in self.ban_stopped()
                    or bool(self.news_pause and self.news_pause(datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc))))
@@ -585,9 +589,16 @@ class KeyBot:
                     logger.info("Key bot queue %s: %s", sym, exc)
                     continue
                 wall = walls[0 if side > 0 else 1]
-                off = abs(price / t["entry"] - 1) * 100 >= self.cfg.take_pct / 2  # the price is gone
-                if not off and book_blocks(side, lean, wall):
-                    continue
+                off = abs(price / t["entry"] - 1) * 100 > QUEUE_AWAY_PCT  # the price is gone
+                if not off:
+                    worst = (min if side > 0 else max)(t.get("worst", t["entry"]), price)
+                    if worst != t.get("worst", t["entry"]):
+                        t = {**t, "worst": worst}
+                        self._queue_change(add=[t], drop=[t])
+                    falling = (side * (t["entry"] - worst) / t["entry"] * 100 >= QUEUE_BOUNCE_PCT - 1e-9
+                               and side * (price - worst) / worst * 100 < QUEUE_BOUNCE_PCT - 1e-9)
+                    if falling or book_blocks(side, lean, wall):
+                        continue
             if not off and (sym in {x["s"] for x in self.book.open()} or len(self.paper()[0]) >= self.most_open()):
                 off = True
             if off:
