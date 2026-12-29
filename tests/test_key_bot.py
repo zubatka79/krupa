@@ -504,3 +504,16 @@ def test_a_key_that_ended_in_a_stop_is_not_used_again_on_any_coin():
     journal.set_kv(KB.FIVE_ALL.done, "[]")
     assert bot.ban_stopped() == {(1, 5)}
     assert KB.KeyBot(KB.KeyConfig(), journal, [].append, variant=KB.FIVE).ban_stopped() == set()
+
+
+def test_15m_weak_bot_throws_out_the_key_and_tells_the_stop_apart():
+    journal = Journal()
+    bot = KB.KeyBot(KB.KeyConfig(enabled=True), journal, [].append, variant=KB.ALL)
+    t = KB.ALL.since
+    base = {"s": "AUSDT", "side": 1, "tf": 15, "t": t, "end": t + M15, "tp": 1.0, "sl": 1.0}
+    journal.set_kv(KB.ALL.done, KB.json.dumps([dict(base, win=0, key=5), dict(base, s="BUSDT", win=1, key=6)]))
+    assert bot.ban_stopped() == {(1, 5)}
+    assert [r["s"] for r in bot.paper()[1]] == ["BUSDT"]
+    text = bot.money()
+    assert "Стопов убрано из статистики: 1, на −$2.50" in text and "С ними депозит: $399.13" in text
+    assert "ВЫКИНУТО КЛЮЧЕЙ: 1" in bot.banned_text() and "❌ A лонг" in bot.banned_text()
