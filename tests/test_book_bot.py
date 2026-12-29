@@ -74,3 +74,21 @@ def test_miks_counts_each_take_on_its_own_deposit():
     assert ("/miks", "miks_chat_id", "key_bot_miks") in TG.KEY_GROUPS
     for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
         assert json.loads(KB.PACKS_FILE.with_name(name).read_text())["key_bot_miks"]["stop_pct"] == 1.5
+
+
+def test_miks_leaves_banana_out_of_entries_and_statistics():
+    class Banana(Api):
+        def symbols(self):
+            return ["AUSDT", "BANANAUSDT"]
+
+        def turnovers(self):
+            return {"AUSDT": 2e6, "BANANAUSDT": 2e6}
+
+    journal = Journal()
+    bot = BB.BookBot(KB.KeyConfig(enabled=True, stop_pct=1.5), journal, [].append, api=Banana())
+    assert bot.run(1_798_600_000_000) == ["AUSDT"]
+    row = dict(bot.book.open()[0], win=0, end=1_798_600_100_000)
+    journal.set_kv(bot.variant.done, json.dumps([row, dict(row, s="BANANAUSDT")]))
+    assert [t["s"] for t in bot.paper()[1]] == ["AUSDT"]
+    bot.purge()
+    assert [t["s"] for t in bot.book.done()] == ["AUSDT"] and [t["s"] for t in bot.book.open()] == ["AUSDT"]

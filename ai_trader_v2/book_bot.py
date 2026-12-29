@@ -35,6 +35,8 @@ M5_MS = 300_000
 
 
 TAKES = (0.5, 1.0, 1.5)    # % of the price; the largest clear one is taken
+# owner, 2026-12-29 21:14: no entries on these and nothing of them in the lists and totals of Микс ("банана"; two tickers carry it)
+BANNED = frozenset({"BANANAUSDT", "BANANAS31USDT"})
 # owner, 20:59: with one trade a coin the statistics and the trades start from nothing (the _r3 lists; the old ones stay in the journal)
 MIKS = KB.Variant(KB.PACKS_FILE, "miks_on", "miks_slot", "miks_open_r3", "miks_done_r3", "miks_report", "miks_error",
                   "Только стакан, тейки 0,5 / 1 / 1,5%", "📕", tf=5)
@@ -125,7 +127,7 @@ class BookBot(KB.KeyBot):
         now = time.monotonic()
         if not self._symbols or now - self._symbols_at > SYMBOLS_SEC:
             turn = api.turnovers()
-            self._symbols = [s for s in api.symbols() if s not in KB.REMOVED and turn.get(s, 0.0) >= MIN_TURNOVER]
+            self._symbols = [s for s in api.symbols() if s not in KB.REMOVED and s not in BANNED and turn.get(s, 0.0) >= MIN_TURNOVER]
             self._symbols_at = now
         with ThreadPoolExecutor(max_workers=max(self.cfg.workers, 1), thread_name_prefix="book-load") as pool:
             data = {s: book for s, book in zip(self._symbols, pool.map(lambda s: self._one(api, s), self._symbols)) if book}
@@ -151,6 +153,18 @@ class BookBot(KB.KeyBot):
             logger.warning("Book bot tick failed (no trading impact): %s", exc)
             return False
 
+    def paper(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        open_, done = super().paper()
+        return [t for t in open_ if t["s"] not in BANNED], [t for t in done if t["s"] not in BANNED]
+
+    def purge(self) -> None:
+        """owner, 21:15: the trades of the banned coins are taken out of the records altogether, open and closed."""
+        with self.book._busy, self.book._lock:
+            for name, rows in ((self.book.kv_open, self.book.open()), (self.book.kv_done, self.book.done())):
+                kept = [t for t in rows if t["s"] not in BANNED]
+                if len(kept) != len(rows):
+                    self.journal.set_kv(name, json.dumps(kept))
+
     def coins_open(self) -> int:
         return len({t["s"] for t in self.paper()[0]})
 
@@ -158,6 +172,7 @@ class BookBot(KB.KeyBot):
         """Finish the paper trades that ended, read the books, enter. Returns the coins entered."""
         api = self.api or RS.BybitPublic(self.cfg.requests_per_sec)
         started = time.time()
+        self.purge()
         self.book.advance(api, now_ms // M5_MS * M5_MS)
         report = {"slot": now_ms, "paused": False, "checked": 0, "allowed": 0, "signals": 0, "stop": [False, False], "sec": 0}
         if self.news_pause and self.news_pause(datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc)):
