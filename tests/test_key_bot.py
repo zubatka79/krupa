@@ -535,5 +535,7 @@ def test_15m_weak_bot_throws_out_the_key_and_tells_the_stop_apart():
     assert "Стопов убрано из статистики: 1, на −$2.50" in text and "С ними депозит: $399.13" in text
     told = "".join(bot.banned_text())
     assert "ВЫКИНУТО КЛЮЧЕЙ: 1" in told and "1) A лонг · стоп" in told and "RSI 20, стохастик 20" in told
+    assert "A: стопов 1, тейков 0" in told and "B: стопов" not in told
     journal.set_kv(KB.ALL.done, "[]")  # the record stays when the statistics are cleared
+    assert "A: стопов 1" in "".join(bot.banned_text())
     assert "1) A лонг" in "".join(bot.banned_text())
