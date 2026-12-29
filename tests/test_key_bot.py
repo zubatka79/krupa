@@ -562,3 +562,16 @@ def test_the_5m_short_take_bot_is_5_weak_with_its_own_group_and_records():
     for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
         cfg = json.loads((KB.PACKS_FILE.with_name(name)).read_text())["key_bot_5_half"]
         assert (cfg["take_pct"], cfg["stop_pct"], cfg["enabled"]) == (0.5, 1.0, True)
+
+
+def test_the_order_book_leans_to_the_side_with_more_money_near_the_price():
+    class Api:
+        def __init__(self, buy, sell):
+            self.got = {"b": [["99.9", str(buy)], ["90", "1000"]], "a": [["100.1", str(sell)], ["110", "1000"]]}
+
+        def get(self, path, **params):
+            assert path == "/v5/market/orderbook"
+            return self.got
+
+    assert KB.book_lean(Api(3, 1), "X") > 0.4 and KB.book_lean(Api(1, 3), "X") < -0.4   # far orders do not count
+    assert KB.FIVE_HALF.book_filter and not KB.FIVE_ALL.book_filter
