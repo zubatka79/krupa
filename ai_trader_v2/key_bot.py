@@ -484,7 +484,7 @@ def book_lean(api: Any, symbol: str) -> Tuple[float, float, Tuple[float, float],
 
 
 # owner, 2026-12-29 17:21: a signal the book turns down waits in a queue instead of being dropped at once
-QUEUE_MS = 10 * 60_000  # for this long: two 5m candles (owner, 2026-12-29 17:26)
+QUEUE_MS = 25 * 60_000  # for this long: five 5m candles (owner, 2026-12-29 18:06)
 QUEUE_LOOK_MS = 10_000  # the book is looked at again this often
 # owner, 2026-12-29 17:29: the signal waits while the price is within 1% of its own, down and up; after a move against it of
 # QUEUE_BOUNCE or more it is entered only once the price has come back by as much from the worst point
