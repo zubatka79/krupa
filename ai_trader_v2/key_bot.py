@@ -124,6 +124,9 @@ FIVE = Variant(PACKS_FILE.with_name("key_packs_5m.npz"), "key5_on", "key5_slot",
 FIVE_ALL = Variant(PACKS_FILE.with_name("key_packs_5m_all.npz"), "key53_on", "key53_slot", "key53_open_v4", "key53_done_v4",  # started anew (owner, 2026-12-28 18:39); the old records stay in the journal
                    "key53_report", "key53_error", "Пять минут, все ключи (от 3 случаев)", "💥", 5, 4 * 60_000, OPEN_LIMIT_5M, FREEZE_5M,
                    confirm=2, all_done=("key53_done", "key53_done_v2", "key53_done_v3", "key53_done_v4"), ban_stopped=True)
+# owner, 2026-12-29 15:26: a sixth bot, everything as on /klyuchi53 ("5 weak"), stop 1% too, with take 0.5%; own group /klyuchi505
+FIVE_HALF = replace(FIVE_ALL, on="key8_on", slot="key8_slot", open="key8_open", done="key8_done", report="key8_report",
+                    error="key8_error", about="Пять минут, все ключи (от 3 случаев), короткий тейк", mark="🏹", all_done=("key8_done",))
 
 
 @dataclass(frozen=True)
