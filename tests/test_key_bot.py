@@ -322,10 +322,8 @@ def test_btc_messages_on_side_change_and_once_per_candle():
     assert len(sent) == 1 and "Включены шорты" in sent[0]
     bot._watch_btc(_btc15(down + [820]))
     assert len(sent) == 2 and "выше 30" in sent[1]
-    bot._watch_btc(_btc15(down + [820, 1100]))  # the first candle of the new mode is not told yet
-    assert not any("Включены лонги" in x for x in sent)
-    bot._watch_btc(_btc15(down + [820, 1100, 1110]))
-    assert "Включены лонги" in sent[-1]
+    bot._watch_btc(_btc15(down + [820, 1100]))
+    assert "Включены лонги" in sent[2]
 
 
 def test_bull_divergence_lower_bottom_higher_rsi():
@@ -456,3 +454,14 @@ def test_dropped_trade_is_out_of_statistics_only_for_its_bot():
         bot = KB.KeyBot.__new__(KB.KeyBot)
         bot.variant, bot.book = variant, Book()
         assert bot.paper()[1] == left
+
+
+def test_5m_bot_tells_both_off_only_when_it_lasts_two_candles():
+    sent = []
+    bot = KB.KeyBot(KB.KeyConfig(enabled=True), Journal(), sent.append, packs={}, variant=KB.FIVE)
+    down = list(np.linspace(1000, 800, 100))
+    bot._watch_btc(_btc15(down), allow=(False, True))
+    bot._watch_btc(_btc15(down + [801]), allow=(False, False))
+    assert not any("отключены, бот ждёт" in x for x in sent)
+    bot._watch_btc(_btc15(down + [801, 802]), allow=(False, False))
+    assert "отключены, бот ждёт" in sent[-1]

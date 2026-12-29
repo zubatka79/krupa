@@ -633,9 +633,9 @@ class KeyBot:
             longs, shorts = allow if allow is not None else btc_allows(float(rsi[-1]))
             side = 1 if longs else -1 if shorts else 0
             out = []
-            # owner, 2026-12-29: a new mode is told only when it has lasted two candles, not on every crossing of the level.
-            # A side of a bot with confirm=2 has two candles behind it already. Only the message waits, not the trading.
-            told = "side" not in seen or side == seen.get("cand") or (side != 0 and self.variant.confirm > 1)
+            # owner, 2026-12-29: the 15m bots tell a new mode at once. The 5m bots (confirm=2) do not tell every crossing of the
+            # level: a side already has two candles behind it, "both off" is told when it has lasted two candles.
+            told = "side" not in seen or self.variant.confirm < 2 or side != 0 or side == seen.get("cand")
             change = told and side != seen.get("side")
             if change:
                 out.append({1: "🟢 <b>Включены лонги</b>, шорты отключены",
