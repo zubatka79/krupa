@@ -83,6 +83,7 @@ class Variant:
     since: int = 0             # closed trades opened before this are left out of the statistics (the records stay)
     guard: bool = True         # no shorts after a bottom and no longs after a top of Bitcoin (guard_blocks)
     all_done: Tuple[str, ...] = ()   # every journal list of closed trades since the launch, for the list of stops
+    ban_stopped: bool = False        # a key whose trade ended in a stop is never used again, on any coin
 
 
 STRONG = Variant(PACKS_FILE, "key_bot_on", "key_bot_slot", "key_bot_open_strong_v2", "key_bot_done_strong_v2",
@@ -116,7 +117,7 @@ FIVE = Variant(PACKS_FILE.with_name("key_packs_5m.npz"), "key5_on", "key5_slot",
                "key5_report", "key5_error", "Пять минут, сильные ключи (от 8 случаев)", "⚡", 5, 4 * 60_000, OPEN_LIMIT_5M, FREEZE_5M, confirm=2)
 FIVE_ALL = Variant(PACKS_FILE.with_name("key_packs_5m_all.npz"), "key53_on", "key53_slot", "key53_open_v4", "key53_done_v4",  # started anew (owner, 2026-12-28 18:39); the old records stay in the journal
                    "key53_report", "key53_error", "Пять минут, все ключи (от 3 случаев)", "💥", 5, 4 * 60_000, OPEN_LIMIT_5M, FREEZE_5M,
-                   confirm=2, all_done=("key53_done", "key53_done_v2", "key53_done_v3", "key53_done_v4"))
+                   confirm=2, all_done=("key53_done", "key53_done_v2", "key53_done_v3", "key53_done_v4"), ban_stopped=True)
 
 
 @dataclass(frozen=True)
@@ -529,6 +530,7 @@ class KeyBot:
         api = self.api or RS.BybitPublic(self.cfg.requests_per_sec)
         started = time.time()
         self.book.advance(api, slot)
+        banned = self.ban_stopped()
         if not fresh or (self.news_pause and self.news_pause(datetime.fromtimestamp(slot / 1000, tz=timezone.utc))):
             self.journal.set_kv(self.variant.report, json.dumps({"slot": slot, "paused": fresh, "checked": 0, "signals": 0, "errors": 0, "sec": 0}))
             return []
@@ -605,9 +607,12 @@ class KeyBot:
                 side = side_of(codes, may, pack)
                 if not side:
                     return None
+                key = int(codes[0 if side > 0 else 1])
+                if (side, key) in banned:
+                    return None
                 price = float(k[-1, 4])
                 return PB.trade(sym, side, tf, NAME, slot, price, price * (1 + side * self.cfg.take_pct / 100),
-                                price * (1 - side * self.cfg.stop_pct / 100))
+                                price * (1 - side * self.cfg.stop_pct / 100), key=key)
             except Exception as exc:
                 logger.info("Key bot %s: %s", sym, exc)
                 errors.append(sym)
@@ -625,6 +630,18 @@ class KeyBot:
         self.journal.set_kv(self.variant.error, "")
         logger.info("Key bot: %d coins, %d signals", len(checked), len(found))
         return found
+
+    def ban_stopped(self) -> set:
+        """(side, key) of every trade that ended in a stop (owner, 2026-12-29): such a key is not taken again on any coin.
+        Kept in the journal apart from the trades, so it outlives a cleared statistics. Closing by hand is not a stop."""
+        if not self.variant.ban_stopped:
+            return set()
+        name = self.variant.on + "_banned"
+        old = {(int(a), int(b)) for a, b in json.loads(self.journal.get_kv(name, "") or "[]")}
+        new = old | {(t["side"], t["key"]) for t in self.book.done() if not t["win"] and not t.get("manual") and "key" in t}
+        if new != old:
+            self.journal.set_kv(name, json.dumps(sorted(new)))
+        return new
 
     def _watch_btc(self, k15: np.ndarray, corridor: Optional[float] = None, allow: Optional[Tuple[bool, bool]] = None,
                    stop: Tuple[bool, bool] = (False, False), api: Any = None, slot: int = 0) -> None:
@@ -739,6 +756,8 @@ class KeyBot:
         out = [f"💰 <b>Депозит: ${dep:.2f}</b> (старт ${DEPOSIT:.0f}, {(dep / DEPOSIT - 1) * 100:+.2f}%)",
                f"Сделка: ${self.variant.stake:.0f}, плечо {self.variant.leverage}",
                f"Открыто: {len(open_)}, максимум {self.most_open()}"]
+        if self.variant.ban_stopped:
+            out.append(f"Ключей выкинуто после стопа: {len(self.ban_stopped())}")
         if open_ and prices:  # in percent, as the owner reads it: the same sum that the limit looks at
             now = sum(t["side"] * (prices[t["s"]] / t["entry"] - 1) * 100 for t in open_ if prices.get(t["s"]))
             limit = self.variant.open_limit
