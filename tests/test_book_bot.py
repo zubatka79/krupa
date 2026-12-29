@@ -47,27 +47,27 @@ def test_each_take_needs_its_own_clear_way_and_a_shelf_behind():
     assert BB.judge(book(shelf=2.0), 0.5) is None     # no shelf behind
 
 
-def test_miks_opens_only_the_takes_whose_way_is_clear():
+def test_miks_opens_one_trade_with_the_largest_clear_take():
     class Walled(Api):
         def get(self, path, **p):
             bids, asks = book(wall_at=1.2, depth=2.0)
             return {"b": bids, "a": asks}
 
     bot = BB.BookBot(KB.KeyConfig(enabled=True, stop_pct=1.5), Journal(), [].append, api=Walled())
-    assert bot.run(1_798_600_000_000) == ["AUSDT"] and [t["tp"] for t in bot.book.open()] == [0.5, 1.0]
+    assert bot.run(1_798_600_000_000) == ["AUSDT"] and [t["tp"] for t in bot.book.open()] == [1.0]
     assert "0,5% у 1, 1% у 1, 1,5% у 0" in bot.status()
 
 
-def test_miks_counts_one_entry_with_three_takes_each_on_its_own_deposit():
+def test_miks_counts_each_take_on_its_own_deposit():
     journal, sent = Journal(), []
     cfg = KB.KeyConfig(enabled=True, stop_pct=1.5)
     bot = BB.BookBot(cfg, journal, sent.append, api=Api())
     now = 1_798_600_000_000
     assert bot.run(now) == ["AUSDT"] and "AUSDT" in sent[0]
     open_ = bot.book.open()
-    assert [(t["tp"], t["sl"]) for t in open_] == [(0.5, 1.5), (1.0, 1.5), (1.5, 1.5)] and len({t["entry"] for t in open_}) == 1
+    assert [(t["tp"], t["sl"], t["leg"]) for t in open_] == [(1.5, 1.5, 1.5)]
     assert bot.run(now + 1000) == [] and bot.coins_open() == 1
-    journal.set_kv(bot.variant.done, json.dumps([dict(open_[0], win=1, end=now + 1), dict(open_[2], win=0, end=now + 1)]))
+    journal.set_kv(bot.variant.done, json.dumps([dict(open_[0], tp=0.5, leg=0.5, win=1, end=now + 1), dict(open_[0], win=0, end=now + 1)]))
     assert [(take, len(rows)) for take, rows, _o, _d in bot._legs()] == [(0.5, 1), (1.0, 0), (1.5, 1)]
     assert "Тейк 1,5%" in bot.stats() and "стоп 1" in bot.stats() and "Три счёта" in bot.money()
     assert "стаканов 1" in bot.status() and "МИКС" in bot.panel_head()

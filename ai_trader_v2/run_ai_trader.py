@@ -565,7 +565,7 @@ class VikaRunner:
                                              linked=lambda: bool(self.tg.keys_chat("stakan152_chat_id")),
                                              variant=KEYS.STAKAN152, candles=self.key_bot.candles)
         self.tg.key_bot_stakan152 = self.key_bot_stakan152
-        # "Микс": a paper bot on the order book alone, one entry counted with three takes
+        # "Микс": a paper bot on the order book alone, one trade a coin with the largest clear take
         self.key_bot_miks = BOOKS.BookBot(KEYS.KeyConfig.from_cfg(cfg.get("key_bot_miks")), self.journal, send_fn=self.tg.enqueue_miks,
                                           news_pause=lambda t: self.macro_guard.evaluate(t).in_blackout,
                                           linked=lambda: bool(self.tg.keys_chat("miks_chat_id")))

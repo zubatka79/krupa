@@ -1,13 +1,13 @@
 """A paper bot on the order book alone, "Микс" (owner, 2026-12-29 20:26-20:28): no keys and no candle signals. Once a minute
 the book of every altcoin perpetual with enough turnover is read; a coin is entered to the side the book allows. Three takes, 0.5%, 1%
-and 1.5% (stop 1.5% for all), each on its own deposit; since 20:44 the same day each take has its own check of the way, so
-one coin gets only the trades whose way is clear. Its group: /miks. Paper only, public Bybit data, never touches trades.
+and 1.5% (stop 1.5% for all), each on its own deposit. Since 20:59 the same day one coin gets one trade only, with the
+largest take whose way is clear. Its group: /miks. Paper only, public Bybit data, never touches trades.
 
 The rule (the one of the /stakan bots):
   * the money waiting within 0.5% of the price leans to the side of the trade;
   * no order WALL_TIMES the usual one stands ahead as far as the take of the trade, and the book reaches that far;
   * an order SHELF_TIMES the usual one stands within 0.5% behind.
-The strongest lean goes first. A coin is busy until all three of its trades ended, at most 40 coins at once; the news pause and
+The strongest lean goes first. A coin is busy until its trade ended, at most 40 coins at once; the news pause and
 the RSI(9) guard of Bitcoin as on all paper bots.
 """
 from __future__ import annotations
@@ -34,9 +34,9 @@ SYMBOLS_SEC = 3600.0
 M5_MS = 300_000
 
 
-TAKES = (0.5, 1.0, 1.5)    # % of the price; the same entry counted with each
-# owner, 20:45: with the new rule the statistics and the trades start from nothing (the _r2 lists; the old ones stay in the journal)
-MIKS = KB.Variant(KB.PACKS_FILE, "miks_on", "miks_slot", "miks_open_r2", "miks_done_r2", "miks_report", "miks_error",
+TAKES = (0.5, 1.0, 1.5)    # % of the price; the largest clear one is taken
+# owner, 20:59: with one trade a coin the statistics and the trades start from nothing (the _r3 lists; the old ones stay in the journal)
+MIKS = KB.Variant(KB.PACKS_FILE, "miks_on", "miks_slot", "miks_open_r3", "miks_done_r3", "miks_report", "miks_error",
                   "Только стакан, тейки 0,5 / 1 / 1,5%", "📕", tf=5)
 
 Book = Tuple[List[Tuple[float, float]], List[Tuple[float, float]]]  # (bids, asks) as (price, quantity)
@@ -107,7 +107,7 @@ class BookBot(KB.KeyBot):
                  news_pause: Optional[Callable[[datetime], bool]] = None, api: Any = None,
                  linked: Optional[Callable[[], bool]] = None, variant: KB.Variant = MIKS) -> None:
         super().__init__(cfg, journal, send_fn, news_pause=news_pause, api=api, linked=linked, variant=variant)
-        self.book.keep = PB.KEEP_DONE * len(TAKES)  # three rows an entry
+        self.book.keep = PB.KEEP_DONE * len(TAKES)  # one list for three takes
         self._symbols: List[str] = []
         self._symbols_at = 0.0
         self._last = 0
@@ -189,14 +189,13 @@ class BookBot(KB.KeyBot):
             _side, price, lean = now
             at = now_ms + int((time.time() - started) * 1000)
             sl = price * (1 - side * self.cfg.stop_pct / 100)
-            takes = [take for take in TAKES if judge(book, take)]
-            for take in takes:
-                t = PB.trade(sym, side, 5, "тейк " + pct(take), at, price, price * (1 + side * take / 100), sl,
-                             leg=take, ob=round(lean, 3), at=at)
-                t["next"] = at // M5_MS * M5_MS  # the candle of the entry is looked at too
-                trades.append(t)
+            take = max(x for x in TAKES if judge(book, x))  # one trade a coin: the farthest clear take
+            t = PB.trade(sym, side, 5, "тейк " + pct(take), at, price, price * (1 + side * take / 100), sl,
+                         leg=take, ob=round(lean, 3), at=at)
+            t["next"] = at // M5_MS * M5_MS  # the candle of the entry is looked at too
+            trades.append(t)
             entered.append(sym)
-            lines.append(f"{'🟢 лонг' if side > 0 else '🔴 шорт'} {RS._link(sym)} <code>{RS._px(price)}</code> · тейк {' / '.join(pct(x) for x in takes)} · стоп {RS._px(sl)}")
+            lines.append(f"{'🟢 лонг' if side > 0 else '🔴 шорт'} {RS._link(sym)} <code>{RS._px(price)}</code> · тейк {pct(take)} · стоп {RS._px(sl)}")
         self.book.add(trades)
         when = datetime.fromtimestamp(now_ms / 1000, tz=RS.WARSAW).strftime("%d.%m %H:%M")
         head = f"{self.variant.mark} <b>{when}</b> · стакан · входов {len(lines)} · на бумаге"
@@ -209,7 +208,7 @@ class BookBot(KB.KeyBot):
 
     # ---- texts for the buttons
     def panel_head(self) -> str:
-        return (f"{self.variant.mark} <b>МИКС: бумажный бот только на стакане</b>\nБез ключей. Тейки 0,5%, 1% и 1,5%: каждый берётся, только если до него в стакане чисто. "
+        return (f"{self.variant.mark} <b>МИКС: бумажный бот только на стакане</b>\nБез ключей. Одна сделка на монету: тейк 0,5%, 1% или 1,5%, самый большой, до которого в стакане чисто. "
                 f"Стоп {pct(self.cfg.stop_pct)}. Раз в минуту смотрит стаканы всех монет.\nПеред CPI/NFP/FOMC входов нет. Сделки на бирже не открываются.")
 
     def _report(self) -> Dict[str, Any]:
