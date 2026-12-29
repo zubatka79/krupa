@@ -492,3 +492,15 @@ def test_every_stop_since_the_launch_is_listed_with_its_entry_time():
     text = "\n".join(bot.stops_text())
     assert "С ЗАПУСКА: 3" in text and "по стопу: 2" in text and "❌ XMR лонг · вход 29.12 01:15 · стоп 29.12 03:25" in text
     assert "✅ A лонг" in text and "· тейк" in text and "JUP" not in text
+
+
+def test_a_key_that_ended_in_a_stop_is_not_used_again_on_any_coin():
+    journal = Journal()
+    bot = KB.KeyBot(KB.KeyConfig(enabled=True), journal, [].append, variant=KB.FIVE_ALL)
+    base = {"s": "AUSDT", "tf": 5, "t": SLOT, "end": SLOT + M5}
+    journal.set_kv(KB.FIVE_ALL.done, KB.json.dumps([dict(base, side=1, win=0, key=5), dict(base, side=-1, win=1, key=6),
+                                                    dict(base, side=1, win=0, key=7, manual=True), dict(base, side=1, win=0)]))
+    assert bot.ban_stopped() == {(1, 5)}
+    journal.set_kv(KB.FIVE_ALL.done, "[]")
+    assert bot.ban_stopped() == {(1, 5)}
+    assert KB.KeyBot(KB.KeyConfig(), journal, [].append, variant=KB.FIVE).ban_stopped() == set()
