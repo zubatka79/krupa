@@ -455,7 +455,7 @@ def load_extras(api: Any, symbol: str, at_ms: int) -> int:
 BOOK_BAND = 0.005  # the part of the book looked at: this far from the middle price on each side
 
 
-WALL_TIMES = 5.0  # a wall: one order this many times the usual (average) one of the book (owner, 2026-12-29 17:10)
+WALL_TIMES = 2.0  # a wall: one order this many times the usual (average) one of the book (owner, 2026-12-29 17:13)
 
 
 def book_lean(api: Any, symbol: str) -> Tuple[float, float, Tuple[float, float]]:
