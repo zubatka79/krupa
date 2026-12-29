@@ -154,6 +154,8 @@ STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF = (
 (STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF, STAKAN, STAKAN2, STAKAN15, STAKAN152) = (
     replace(v, open=v.on + "_open_r3", done=v.on + "_done_r3", records="_r3", all_done=(v.on + "_done_r3",), since=0)
     for v in (STRONG, ALL, ALL_HALF, FIVE, FIVE_ALL, FIVE_HALF, STAKAN, STAKAN2, STAKAN15, STAKAN152))
+# owner, 2026-12-29 19:55: the stops count in the statistics of every bot, /klyuchi3 and /klyuchi05 too
+ALL, ALL_HALF = replace(ALL, hide_stops=False), replace(ALL_HALF, hide_stops=False)
 
 
 @dataclass(frozen=True)
