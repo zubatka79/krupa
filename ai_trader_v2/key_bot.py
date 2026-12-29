@@ -80,6 +80,7 @@ class Variant:
     rsi_short: float = 40.0     # shorts only below it
     leverage: int = 20          # owner, 2026-12-29: $10 with leverage 20 on all four bots
     confirm: int = 1            # closed candles in a row the RSI has to stay beyond the level before a side is taken
+    since: int = 0             # closed trades opened before this are left out of the statistics (the records stay)
     guard: bool = True         # no shorts after a bottom and no longs after a top of Bitcoin (guard_blocks)
 
 
@@ -91,7 +92,8 @@ STRONG = Variant(PACKS_FILE, "key_bot_on", "key_bot_slot", "key_bot_open_strong_
 # Both paper books were started anew on 2026-12-28 (owner: "clear all the statistics"): the _v2 names; the old records stay in the journal.
 ALL = Variant(PACKS_ALL_FILE, "key3_on", "key3_slot", "key_bot_open_v2", "key_bot_done_v2",
               "key3_report", "key3_error", "Все ключи (от 3 случаев)", "🗝",
-              open_limit=1.5, freeze_ms=2 * 3_600_000, stake=10.0)
+              open_limit=1.5, freeze_ms=2 * 3_600_000, stake=10.0,
+              since=1_798_480_800_000)  # owner, 2026-12-29: counted from the BTC corridor on, 28.12 19:00 Warsaw candle
 RSI_LONG, RSI_SHORT = 55.0, 45.0  # the usual corridor of Bitcoin's RSI; a Variant may have its own
 GUARD_PERIOD, GUARD_BARS, GUARD_LOW, GUARD_HIGH = 9, 8, 20.0, 80.0  # RSI(9) of the closed 15m candles, the last 2 hours
 # owner, 2026-12-28: the "now" percents of all open trades added up; at -1.5 and lower every paper bot takes nothing new
@@ -744,7 +746,8 @@ class KeyBot:
         """Removed coins are left out of the lists and totals; their open trades are still followed. So are DROPPED trades."""
         keep = lambda rows: [t for t in rows if t["s"] not in REMOVED]
         done = [t for t in keep(self.book.done())
-                if (self.variant.done, t["s"], t.get("side"), t.get("end")) not in DROPPED]
+                if (self.variant.done, t["s"], t.get("side"), t.get("end")) not in DROPPED
+                and t.get("t", self.variant.since) >= self.variant.since]
         return keep(self.book.open()), done
 
     def state_line(self) -> str:

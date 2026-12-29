@@ -465,3 +465,19 @@ def test_5m_bot_tells_both_off_only_when_it_lasts_two_candles():
     assert not any("бот ждёт" in x for x in sent)
     bot._watch_btc(_btc15(down + [801, 802]), allow=(False, False))
     assert "бот ждёт" in sent[-1]
+
+
+def test_15m_weak_bot_statistics_count_from_the_corridor_on():
+    rows = [{"s": "AUSDT", "t": KB.ALL.since - M15, "win": 0}, {"s": "BUSDT", "t": KB.ALL.since, "win": 1}]
+
+    class Book:
+        def open(self):
+            return list(rows)
+
+        def done(self):
+            return list(rows)
+
+    for variant, done in ((KB.ALL, rows[1:]), (KB.STRONG, rows)):
+        bot = KB.KeyBot.__new__(KB.KeyBot)
+        bot.variant, bot.book = variant, Book()
+        assert bot.paper() == (rows, done)
