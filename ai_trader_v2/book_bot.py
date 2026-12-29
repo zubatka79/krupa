@@ -35,9 +35,10 @@ MAX_DAY_MOVE = 10.0         # owner, 2026-12-29 21:37: no entry on a coin that r
 M5_MS = 300_000
 
 
+DAY_PURGE = "miks_day_purge_1"
 TAKES = (0.5, 1.0, 1.5)    # % of the price; the largest clear one is taken
 # owner, 2026-12-29 21:14: no entries on these and nothing of them in the lists and totals of Микс ("банана"; two tickers carry it)
-BANNED = frozenset({"BANANAUSDT", "BANANAS31USDT", "HAEDALUSDT", "METISUSDT", "YBUSDT", "UBUSDT", "ELSAUSDT"})  # HAEDAL: owner, 21:34; METIS: 21:37; YB: 21:40; UB: 21:41; ELSA: 21:46
+BANNED = frozenset({"BANANAUSDT", "BANANAS31USDT", "HAEDALUSDT", "METISUSDT", "YBUSDT", "UBUSDT", "ELSAUSDT", "FHEUSDT"})  # FHE: 21:47; HAEDAL: owner, 21:34; METIS: 21:37; YB: 21:40; UB: 21:41; ELSA: 21:46
 # owner, 20:59: with one trade a coin the statistics and the trades start from nothing (the _r3 lists; the old ones stay in the journal)
 MIKS = KB.Variant(KB.PACKS_FILE, "miks_on", "miks_slot", "miks_open_r3", "miks_done_r3", "miks_report", "miks_error",
                   "Только стакан, тейки 0,5 / 1 / 1,5%", "📕", tf=5)
@@ -159,11 +160,11 @@ class BookBot(KB.KeyBot):
         open_, done = super().paper()
         return [t for t in open_ if t["s"] not in BANNED], [t for t in done if t["s"] not in BANNED]
 
-    def purge(self) -> None:
+    def purge(self, extra: Any = ()) -> None:
         """owner, 21:15: the trades of the banned coins are taken out of the records altogether, open and closed."""
         with self.book._busy, self.book._lock:
             for name, rows in ((self.book.kv_open, self.book.open()), (self.book.kv_done, self.book.done())):
-                kept = [t for t in rows if t["s"] not in BANNED]
+                kept = [t for t in rows if t["s"] not in BANNED and t["s"] not in extra]
                 if len(kept) != len(rows):
                     self.journal.set_kv(name, json.dumps(kept))
 
@@ -175,6 +176,10 @@ class BookBot(KB.KeyBot):
         api = self.api or RS.BybitPublic(self.cfg.requests_per_sec)
         started = time.time()
         self.purge()
+        if not self.journal.get_kv(DAY_PURGE, ""):
+            # owner, 21:47, once: the trades already taken on coins that moved more than the limit leave the records too
+            self.purge({s for s, pc in api.day_changes().items() if abs(pc) > MAX_DAY_MOVE})
+            self.journal.set_kv(DAY_PURGE, "1")
         self.book.advance(api, now_ms // M5_MS * M5_MS)
         report = {"slot": now_ms, "paused": False, "checked": 0, "allowed": 0, "signals": 0, "stop": [False, False], "sec": 0}
         if self.news_pause and self.news_pause(datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc)):

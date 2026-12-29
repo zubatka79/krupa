@@ -112,3 +112,21 @@ def test_miks_does_not_enter_a_coin_that_moved_more_than_ten_percent_in_a_day():
             except RuntimeError:  # the only coin left out: there is no book to read
                 pass
             assert bot.book.open() == []
+
+
+def test_miks_takes_the_trades_of_moved_coins_out_once():
+    changes = {"AUSDT": 1.0, "MUSDT": 12.0}
+
+    class Moved(Api):
+        def day_changes(self):
+            return dict(changes)
+
+    journal = Journal()
+    bot = BB.BookBot(KB.KeyConfig(enabled=True, stop_pct=1.5), journal, [].append, api=Moved())
+    row = {"s": "MUSDT", "side": 1, "tf": 5, "t": 1, "name": "x", "leg": 0.5, "tp": 0.5, "sl": 1.5, "entry": 1.0, "win": 0, "end": 2}
+    journal.set_kv(bot.variant.done, json.dumps([row]))
+    bot.run(1_798_600_000_000)
+    assert bot.book.done() == []
+    journal.set_kv(bot.variant.done, json.dumps([row]))
+    bot.run(1_798_600_060_000)
+    assert [t["s"] for t in bot.book.done()] == ["MUSDT"]
