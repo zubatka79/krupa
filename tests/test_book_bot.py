@@ -193,3 +193,13 @@ def test_miks2_takes_one_and_a_half_only_behind_a_shelf_of_five():
     assert one == "1,5%" and ("/miks2", "miks2_chat_id", "key_bot_miks2") in TG.KEY_GROUPS
     for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
         assert json.loads(KB.PACKS_FILE.with_name(name).read_text())["key_bot_miks2"]["take_pct"] == 1.5
+
+
+def test_miks2_has_no_limit_on_the_move_of_the_day():
+    class Flew(Api):
+        def day_changes(self):
+            return {"AUSDT": 25.0}
+
+    cfg = KB.KeyConfig(enabled=True, stop_pct=1.5)
+    assert BB.BookBot.max_move == 10.0 and BB.BookBot2.max_move == 0.0
+    assert BB.BookBot2(cfg, Journal(), [].append, api=Flew()).run(1_798_600_000_000) == ["AUSDT"]

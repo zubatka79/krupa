@@ -114,6 +114,7 @@ class BookBot(KB.KeyBot):
     shelf = 0.0  # its own sizes of the shelf behind and the wall ahead (0 = the ones of the order book bots)
     wall = 0.0
     name = "МИКС"
+    max_move = MAX_DAY_MOVE  # a coin that moved more than this % in 24 hours is left out (0 = no limit)
 
     def _judge(self, book: Book, take_pct: float) -> Optional[Tuple[int, float, float]]:
         return judge(book, take_pct, self.shelf, self.wall)
@@ -215,7 +216,7 @@ class BookBot(KB.KeyBot):
         if k15 is None or len(k15) < 50:
             raise RuntimeError("нет свечей BTC")
         stop = KB.guard_blocks(k15[:, 4])
-        moved = {s for s, pc in api.day_changes().items() if abs(pc) > MAX_DAY_MOVE}
+        moved = {s for s, pc in api.day_changes().items() if self.max_move and abs(pc) > self.max_move}
         data = self.books(api, skip=moved)
         allowed = []
         for sym, book in data.items():
@@ -290,7 +291,7 @@ class BookBot(KB.KeyBot):
         if r and not r.get("paused"):
             when = datetime.fromtimestamp(r["slot"] / 1000, tz=RS.WARSAW).strftime("%d.%m %H:%M")
             out.append(f"Проверка {when}: стаканов {r['checked']}, подошли {r['allowed']}, вошли {r['signals']}, за {r['sec']} с")
-            if "moved" in r:
+            if "moved" in r and self.max_move:
                 out.append(f"Не смотрели (за сутки больше {pct(MAX_DAY_MOVE)}): {r['moved']}")
             if "jumpy" in r:
                 names = ", ".join(x.removesuffix("USDT") for x in r["jumpy"][:60])
@@ -338,6 +339,7 @@ class BookBot2(BookBot):
     shelf = 5.0
     wall = 5.0
     name = "МИКС 2"
+    max_move = 0.0  # owner, 30.12 04:21: no limit on the move of the day here
     share = 0.1  # owner, 30.12 04:18: $400, a tenth of the deposit a trade, leverage 15, no limit on the trades
 
     def _money_of(self, rows: List[Dict[str, Any]]) -> float:
@@ -363,4 +365,4 @@ class BookBot2(BookBot):
 
     def panel_head(self) -> str:
         return (f"{self.variant.mark} <b>МИКС 2: бумажный бот только на стакане</b>\nПравила те же, что у МИКСа, но тейк только 1,5%, "
-                f"стоп {pct(self.cfg.stop_pct)}, полка позади и стенка впереди 5 и 5. Сделки на бирже не открываются.")
+                f"стоп {pct(self.cfg.stop_pct)}, полка позади и стенка впереди 5 и 5. Лимита на движение монеты за сутки нет. Сделки на бирже не открываются.")
