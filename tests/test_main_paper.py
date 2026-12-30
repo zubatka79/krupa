@@ -29,14 +29,14 @@ def bot(monkeypatch, walls):
 
 
 def test_takes_with_its_own_numbers_and_leaves_the_others_alone(monkeypatch):
-    b, sent = bot(monkeypatch, (2.5, 7.5))  # a wall of 2.5 ahead passes: it blocks only from 3
+    b, sent = bot(monkeypatch, (4.5, 7.5))  # a wall of 4.5 ahead passes: it blocks only from 5
     got = b.take([("BTCUSDT", 1, 15, "K1")], SLOT)
     assert [(round(t["take"], 6), round(t["stop"], 6)) for t in got] == [(101.5, 98.5)] and "на бумаге" in sent[0]
     assert b.take([("BTCUSDT", 1, 15, "K1")], SLOT + KB.M15_MS * 0) == []  # one trade of a coin
 
 
-def test_a_wall_of_three_ahead_waits_in_the_queue(monkeypatch):
-    b, sent = bot(monkeypatch, (3.0, 8.0))
+def test_a_wall_of_five_ahead_waits_in_the_queue(monkeypatch):
+    b, sent = bot(monkeypatch, (5.0, 8.0))
     assert b.take([("BTCUSDT", 1, 15, "K1")], SLOT) == [] and len(b.queue()) == 1 and sent == []
 
 
@@ -128,8 +128,9 @@ def test_the_keys_of_the_main_bot_come_with_none_of_its_filters():
     assert got == [("A", 1, 15, "K1"), ("B", -1, 15, "K2")]
 
 
-def test_the_shelf_behind_is_seven_for_every_coin_but_axis():
-    assert MP.MainPaper.shelf_of(None, "DOTUSDT") == 7.0 and MP.MainPaper.shelf_of(None, "AXISUSDT") == 3.0
+def test_the_shelf_behind_is_five_for_every_coin_but_axis():
+    assert MP.MainPaper.shelf_of(None, "DOTUSDT") == 5.0 and MP.MainPaper.shelf_of(None, "AXISUSDT") == 3.0
+    assert MP.MainPaper.wall_of(None, "DOTUSDT") == 5.0 and MP.MainPaper.wall_of(None, "AXISUSDT") == 3.0
     assert not KB.book_blocks(-1, -0.2, (5.0, 1.0), MP.TIMES, 3.0)
     assert KB.book_blocks(-1, -0.2, (5.0, 1.0), MP.TIMES, 7.0)
     assert not KB.book_blocks(-1, -0.2, (8.0, 1.0), MP.TIMES, 7.0)

@@ -648,6 +648,10 @@ class KeyBot:
         """The signals waiting for the book to clear the way; kept in the journal, so a restart does not lose them."""
         return json.loads(self.journal.get_kv(self.variant.open + "_wait", "") or "[]")
 
+    def wall_of(self, symbol: str) -> float:
+        """The size of the wall ahead that blocks on this coin (0 = WALL_TIMES)."""
+        return self.variant.wall_times
+
     def shelf_of(self, symbol: str) -> float:
         """The size of the shelf behind asked for on this coin (0 = SHELF_TIMES)."""
         return 0.0
@@ -689,7 +693,7 @@ class KeyBot:
                         self._queue_change(add=[t], drop=[t])
                     falling = (side * (t["entry"] - worst) / t["entry"] * 100 >= QUEUE_BOUNCE_PCT - 1e-9
                                and side * (price - worst) / worst * 100 < QUEUE_BOUNCE_PCT - 1e-9)
-                    if falling or book_blocks(side, lean, walls, self.variant.wall_times, self.shelf_of(sym)):
+                    if falling or book_blocks(side, lean, walls, self.wall_of(sym), self.shelf_of(sym)):
                         continue
             if not off and (sym in {x["s"] for x in self.book.open()} or len(self.paper()[0]) >= self.most_open()):
                 off = True

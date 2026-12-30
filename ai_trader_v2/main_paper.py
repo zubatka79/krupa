@@ -28,7 +28,8 @@ BE = [1.0, 0.3]  # breakeven as on the main bot: at +1% the stop goes to +0.3%
 SL_PAUSE_MS = 72 * 3_600_000  # as on the main bot: after a stop no new entry by the main keys on the coin (own rules: no pause)
 OWN_MAX_MS = 72 * 3_600_000   # as on the main bot: an own-coin trade is closed by time
 TIMES = 3.0    # a wall ahead blocks and the wall behind is asked for from this many usual orders ("3-3")
-SHELF = 7.0      # owner, 30.12 11:43: the shelf behind for every coin but BOOK_COINS, which stay 3-3
+SHELF = 5.0      # owner, 30.12 12:15: "5-5" for every coin but BOOK_COINS (they stay 3-3); the shelf behind was 7 from 11:43
+WALL = 5.0       # and the wall ahead that blocks
 VARIANT = KB.Variant(KB.PACKS_FILE, "mp_on", "mp_slot", "mp_open", "mp_done", "mp_report", "mp_error",
                      "Основной бот на бумаге", "📄", leverage=15, book_filter=True, wall_times=TIMES)
 
@@ -156,6 +157,9 @@ class MainPaper(KB.KeyBot):
     def shelf_of(self, symbol: str) -> float:
         return TIMES if symbol in BOOK_COINS else SHELF
 
+    def wall_of(self, symbol: str) -> float:
+        return TIMES if symbol in BOOK_COINS else WALL
+
     def look_books(self, now_ms: int) -> None:
         """A coin without keys: entered to the side its book leans to, once the shelf stands and the way is clear."""
         api = self.api or RS.BybitPublic(self.cfg.requests_per_sec)
@@ -169,7 +173,7 @@ class MainPaper(KB.KeyBot):
                     continue  # 4 hours after its stop, as on the book-only bot
                 lean, _price, walls, _reach = KB.book_lean(api, sym)
                 side = 1 if lean > 0 else -1
-                if not KB.book_blocks(side, lean, walls, TIMES, self.shelf_of(sym)):
+                if not KB.book_blocks(side, lean, walls, self.wall_of(sym), self.shelf_of(sym)):
                     self.take([(sym, side, 15, BOOK_KEY)], slot)
 
     def feed(self, signals: List[Signal], slot: int) -> None:
@@ -238,7 +242,7 @@ class MainPaper(KB.KeyBot):
             row = PB.trade(sym, side, tf, KB.NAME, slot, price, price * (1 + side * self.cfg.take_pct / 100),
                            price * (1 - side * self.cfg.stop_pct / 100), key=key, be=None if sym in BOOK_COINS else BE, ob=round(lean, 3),
                            wall=round(walls[0 if side > 0 else 1], 1), at=int(time.time() * 1000),
-                           skip=KB.book_blocks(side, lean, walls, TIMES, self.shelf_of(sym)))
+                           skip=KB.book_blocks(side, lean, walls, self.wall_of(sym), self.shelf_of(sym)))
             if row["skip"]:
                 wait = HOUR_WAIT_MS if tf == 60 else self.queue_ms()
                 self._queue_change(add=[{**row, "wait_ms": wait, "until": int(time.time() * 1000) + wait}])
@@ -298,7 +302,7 @@ class MainPaper(KB.KeyBot):
 
     def panel(self) -> str:
         return ("📄 <b>ОСНОВНОЙ БОТ НА БУМАГЕ</b>: " + ("включён" if self.is_on() else "выключен") + "\n"
-                f"Тейк {self.cfg.take_pct:g}%, стоп {self.cfg.stop_pct:g}%, безубыток: с +{BE[0]:g}% стоп на +{BE[1]:g}%, стакан: полка позади {SHELF:g}, стенка впереди {TIMES:g} (у AXIS полки 3 и 3 и без безубытка), RSI 9 биткоина 20-80. "
+                f"Тейк {self.cfg.take_pct:g}%, стоп {self.cfg.stop_pct:g}%, безубыток: с +{BE[0]:g}% стоп на +{BE[1]:g}%, стакан: полка позади {SHELF:g}, стенка впереди {WALL:g} (у AXIS полки 3 и 3 и без безубытка), RSI 9 биткоина 20-80. "
                 f"Депозит ${KB.DEPOSIT:.0f}, сделка {SHARE * 100:.0f}%, плечо {self.variant.leverage}. Выключенные монеты тоже. Фильтры основного бота на его ключи не накладываются, сигнал берётся прямо с ключа. "
                 "После стопа по монете 72 часа без входов основных ключей (свои монеты без паузы), свои монеты закрываются через 72 часа, "
                 "как в основном боте. AXIS без ключей, только по стакану (после стопа пауза 4 часа), её открытые сделки проверяются каждые 5 минут. На бирже ничего не открывается.")
