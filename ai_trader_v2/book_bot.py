@@ -123,7 +123,7 @@ class BookBot(KB.KeyBot):
     wall = 5.0
     name = "МИКС"
     free: frozenset = frozenset()  # coins taken whatever their turnover
-    jumpy_too = False  # takes the jumpy coins too
+    jumpy_too = True  # takes the jumpy coins too; owner, 30.12 13:56: here as in Микс 2
     take_price = False  # the price of the take is written in the message of the entry
     max_move = 0.0  # a coin that moved more than this % in 24 hours is left out (0 = no limit); owner, 30.12 13:18: off (was 10)
     one_take = True  # the trades of the removed accounts (0.5% and 1%) leave the records, once
@@ -291,7 +291,7 @@ class BookBot(KB.KeyBot):
     # ---- texts for the buttons
     def panel_head(self) -> str:
         return (f"{self.variant.mark} <b>МИКС: бумажный бот только на стакане</b>\nБез ключей. Вход только при перевесе денег в стакане от 2 раз, полка позади (в пределах 1%) и стенка впереди 5 и 5. Одна сделка на монету, тейк 1,5%: входит, только когда в стакане чисто до него. "
-                f"Стоп {pct(self.cfg.stop_pct)}. Раз в минуту смотрит стаканы всех монет.\nЛимита на движение монеты за сутки нет. Дёрганые (за сутки {KB.JUMPY_COUNT} и больше свечей с тенью от {pct(KB.JUMPY_SHADOW)}) тоже не берёт, кроме AXIS. После стопа монета в бане 4 часа. Перед CPI/NFP/FOMC входов нет. Сделки на бирже не открываются.")
+                f"Стоп {pct(self.cfg.stop_pct)}. Раз в минуту смотрит стаканы всех монет.\nЛимита на движение монеты за сутки нет. Дёрганые берёт. После стопа монета в бане 4 часа. Перед CPI/NFP/FOMC входов нет. Сделки на бирже не открываются.")
 
     def _report(self) -> Dict[str, Any]:
         try:
@@ -372,7 +372,6 @@ class BookBot2(BookBot):
     back = 0.01  # owner, 30.12 12:59: the shelf within 1% of the price here too (stop 1.5%)
     more = 2.0  # owner, 30.12 12:27: enter only with twice the money on one side within half a percent
     name = "МИКС 2"
-    jumpy_too = True  # owner, 30.12 13:50
     one_take = False  # its trades of the old 1.5% take were counted again and stay
     free = KB.ALWAYS_KEPT  # owner, 30.12 12:35: AXIS without the turnover limit
     take_price = True

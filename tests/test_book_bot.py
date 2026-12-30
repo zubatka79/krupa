@@ -133,7 +133,10 @@ def test_jumpy_coins_are_left_out_and_axis_is_kept():
         def klines(self, symbol, minutes, end, limit=200):
             return super().klines(symbol, minutes, end, limit) if symbol in ("BTCUSDT", "AUSDT") else np.array(wild)
 
-    bot = BB.BookBot(KB.KeyConfig(enabled=True, stop_pct=1.5), Journal(), [].append, api=Wild())
+    class Careful(BB.BookBot):
+        jumpy_too = False
+
+    bot = Careful(KB.KeyConfig(enabled=True, stop_pct=1.5), Journal(), [].append, api=Wild())
     assert sorted(bot.run(1_798_600_000_000)) == ["AUSDT", "AXISUSDT"]
     assert "Дёрганые не берём: 1 (WUSDT2)" in bot.status()
 
@@ -234,5 +237,5 @@ def test_miks2_takes_the_jumpy_coins_too():
             return super().klines(symbol, minutes, end, limit)
 
     cfg = KB.KeyConfig(enabled=True, stop_pct=1.5)
-    assert BB.BookBot(cfg, Journal(), [].append, api=Wild()).jumpy_too is False
+    assert BB.BookBot(cfg, Journal(), [].append, api=Wild()).jumpy_too is True
     assert BB.BookBot2(cfg, Journal(), [].append, api=Wild()).run(1_798_600_000_000) == ["AUSDT"]
