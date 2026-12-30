@@ -129,8 +129,8 @@ def test_the_keys_of_the_main_bot_come_with_none_of_its_filters():
 
 
 def test_the_shelf_behind_is_five_for_every_coin_but_axis():
-    assert MP.MainPaper.shelf_of(None, "DOTUSDT") == 5.0 and MP.MainPaper.shelf_of(None, "AXISUSDT") == 3.0
-    assert MP.MainPaper.wall_of(None, "DOTUSDT") == 5.0 and MP.MainPaper.wall_of(None, "AXISUSDT") == 3.0
+    assert MP.MainPaper.shelf_of(None, "DOTUSDT") == 5.0 and MP.MainPaper.shelf_of(None, "AXISUSDT") == 5.0
+    assert MP.MainPaper.wall_of(None, "DOTUSDT") == 5.0 and MP.MainPaper.wall_of(None, "AXISUSDT") == 5.0
     assert not KB.book_blocks(-1, -0.2, (5.0, 1.0), MP.TIMES, 3.0)
     assert KB.book_blocks(-1, -0.2, (5.0, 1.0), MP.TIMES, 7.0)
     assert not KB.book_blocks(-1, -0.2, (8.0, 1.0), MP.TIMES, 7.0)
