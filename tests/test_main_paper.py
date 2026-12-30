@@ -23,7 +23,7 @@ class Candles:
 
 
 def bot(monkeypatch, walls):
-    monkeypatch.setattr(KB, "book_lean", lambda api, sym: (0.3, 100.0, walls, (9.0, 9.0)))
+    monkeypatch.setattr(KB, "book_lean", lambda api, sym, *a: (0.3, 100.0, walls, (9.0, 9.0)))
     sent = []
     return MP.MainPaper(KB.KeyConfig(enabled=True), Journal(), sent.append, api=object(), candles=Candles()), sent
 
@@ -177,3 +177,16 @@ def test_the_axis_trade_is_counted_again_by_the_candles(monkeypatch):
     got = b.book.done()[0]
     assert got["win"] == 1 and got["tp"] == 1.5 and got["recounted"] and "be_out" not in got
     assert got["end"] == t + 3 * KB.M15_MS and "пересчитана" in PB._row(got)
+
+
+def test_a_wall_near_the_take_is_in_the_way():
+    class Api:
+        def get(self, path, **p):
+            bids = [[99.9 - 0.01 * i, 1] for i in range(50)]
+            asks = [[100.1 + 0.01 * i, 1] for i in range(50)] + [[101.2, 30], [102.5, 90]]
+            return {"b": bids, "a": asks}
+
+    near = KB.book_lean(Api(), "X")[2]
+    up = KB.book_lean(Api(), "X", 0.015, 1)[2]
+    down = KB.book_lean(Api(), "X", 0.015, -1)[2]
+    assert near[0] < 2 and up[0] > 5 and up[1] == near[1] and down[0] == near[0]

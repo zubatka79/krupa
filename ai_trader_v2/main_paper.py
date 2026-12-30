@@ -154,6 +154,10 @@ class MainPaper(KB.KeyBot):
                 if len(left) != len(rows):
                     self.journal.set_kv(name, json.dumps(left))
 
+    def book_of(self, api: Any, symbol: str, side: int = 0):
+        """Owner, 30.12 12:16: no wall all the way to the take, not only within half a percent."""
+        return KB.book_lean(api, symbol, self.cfg.take_pct / 100, side)
+
     def shelf_of(self, symbol: str) -> float:
         return TIMES if symbol in BOOK_COINS else SHELF
 
@@ -171,7 +175,7 @@ class MainPaper(KB.KeyBot):
                     continue
                 if any(not t["win"] and not t.get("manual") and now_ms - t["end"] < KB.STOP_BAN_MS for t in self.book.done() if t["s"] == sym):
                     continue  # 4 hours after its stop, as on the book-only bot
-                lean, _price, walls, _reach = KB.book_lean(api, sym)
+                lean, _price, walls, _reach = self.book_of(api, sym)
                 side = 1 if lean > 0 else -1
                 if not KB.book_blocks(side, lean, walls, self.wall_of(sym), self.shelf_of(sym)):
                     self.take([(sym, side, 15, BOOK_KEY)], slot)
@@ -234,7 +238,7 @@ class MainPaper(KB.KeyBot):
             if KB.jumpy_now(api, sym):
                 continue
             try:
-                lean, price, walls, _reach = KB.book_lean(api, sym)
+                lean, price, walls, _reach = self.book_of(api, sym, side)
             except Exception as exc:
                 logger.info("Main paper %s: %s", sym, exc)
                 continue
@@ -302,7 +306,7 @@ class MainPaper(KB.KeyBot):
 
     def panel(self) -> str:
         return ("📄 <b>ОСНОВНОЙ БОТ НА БУМАГЕ</b>: " + ("включён" if self.is_on() else "выключен") + "\n"
-                f"Тейк {self.cfg.take_pct:g}%, стоп {self.cfg.stop_pct:g}%, безубыток: с +{BE[0]:g}% стоп на +{BE[1]:g}%, стакан: полка позади {SHELF:g}, стенка впереди {WALL:g} (у AXIS полки 3 и 3 и без безубытка), RSI 9 биткоина 20-80. "
+                f"Тейк {self.cfg.take_pct:g}%, стоп {self.cfg.stop_pct:g}%, безубыток: с +{BE[0]:g}% стоп на +{BE[1]:g}%, стакан: полка позади {SHELF:g}, стенка впереди {WALL:g} на всём пути до тейка (у AXIS полки 3 и 3 и без безубытка), RSI 9 биткоина 20-80. "
                 f"Депозит ${KB.DEPOSIT:.0f}, сделка {SHARE * 100:.0f}%, плечо {self.variant.leverage}. Выключенные монеты тоже. Фильтры основного бота на его ключи не накладываются, сигнал берётся прямо с ключа. "
                 "После стопа по монете 72 часа без входов основных ключей (свои монеты без паузы), свои монеты закрываются через 72 часа, "
                 "как в основном боте. AXIS без ключей, только по стакану (после стопа пауза 4 часа), её открытые сделки проверяются каждые 5 минут. На бирже ничего не открывается.")
