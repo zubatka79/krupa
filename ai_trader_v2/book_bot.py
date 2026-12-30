@@ -537,12 +537,24 @@ class BinanceBot(BookBot):
                f"Депозит: ${dep:.2f} ({(dep / KB.DEPOSIT - 1) * 100:+.2f}%)", f"Монет со сделками: {len(coins)}"]
         return "\n".join(out + ([f"Закрыто вручную: {hand}"] if hand else []))
 
+    TOP, TOP_TRADES = 10, 5  # so many coins in the top, each with at least so many trades: one lucky take is no top
+
+    def top_text(self, coins: Dict[str, Dict[str, Any]]) -> str:
+        """The best coins (owner, 30.12 21:58): the most $ at the same stake, the fewer stops first when equal."""
+        wins, stops = lambda c: c["lt"] + c["st"], lambda c: c["ls"] + c["ss"]
+        good = sorted(((s, c) for s, c in coins.items() if wins(c) + stops(c) >= self.TOP_TRADES and c["usd"] > 0),
+                      key=lambda x: (-x[1]["usd"], stops(x[1]), x[0]))[:self.TOP]
+        if not good:
+            return f"🏆 <b>САМЫЕ КРУТЫЕ МОНЕТЫ</b>\nПока рано: нет монеты в плюсе, у которой хотя бы {self.TOP_TRADES} закрытых сделок."
+        rows = [f"{n}) <b>{html.escape(s.removesuffix('USDT'))}</b>: +${c['usd']:.2f}, в плюсе {wins(c)} из {wins(c) + stops(c)}" for n, (s, c) in enumerate(good, 1)]
+        return "\n".join([f"🏆 <b>САМЫЕ КРУТЫЕ МОНЕТЫ</b>\nУ каждой не меньше {self.TOP_TRADES} сделок, первая заработала больше всех."] + rows)
+
     def coins_list(self) -> List[str]:
         """The button: every coin since the launch, the best first, in parts Telegram takes."""
         coins = sorted(self.coins().items(), key=lambda x: (-x[1]["usd"], x[0]))
         if not coins:
             return ["🪙 Закрытых сделок пока нет."]
-        parts = [f"🪙 <b>ВСЕ МОНЕТЫ С ЗАПУСКА: {len(coins)}</b>\nЛучшие сверху. Сделка ${self.variant.stake:.0f}, плечо {self.variant.leverage}, комиссии уже вычтены."]
+        parts = [self.top_text(dict(coins)), f"🪙 <b>ВСЕ МОНЕТЫ С ЗАПУСКА: {len(coins)}</b>\nЛучшие сверху. Сделка ${self.variant.stake:.0f}, плечо {self.variant.leverage}, комиссии уже вычтены."]
         for n, (sym, c) in enumerate(coins, 1):
             wins, stops = c["lt"] + c["st"], c["ls"] + c["ss"]
             trades = wins + stops + c["hand"]
