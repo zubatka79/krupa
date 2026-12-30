@@ -19,6 +19,9 @@ from ai_trader_v2 import reversal_scanner as RS
 logger = logging.getLogger(__name__)
 
 HOUR_WAIT_MS = 60 * 60_000  # in the queue an hourly signal waits one candle of its own, a 15m one three (45 minutes)
+BOOK_COINS = ("AXISUSDT",)  # owner, 30.12 01:47: taken on the order book alone, no keys, both sides
+BOOK_LOOK_MS = 60_000
+BOOK_KEY = "OWN_BOOK"       # counted with the own coins: no 72h pause, closed by time after 72h
 SHARE = 0.10   # of the deposit in one trade
 BE = [1.0, 0.3]  # breakeven as on the main bot: at +1% the stop goes to +0.3%
 SL_PAUSE_MS = 72 * 3_600_000  # as on the main bot: after a stop no new entry by the main keys on the coin (own rules: no pause)
@@ -35,6 +38,43 @@ class MainPaper(KB.KeyBot):
                  candles: Any = None) -> None:
         super().__init__(cfg, journal, send_fn, news_pause=news_pause, api=api, variant=VARIANT, candles=candles)
         self._feeding = threading.Lock()
+        self._book_at = 0
+        self._book_busy = False
+
+    def tick(self, now_ms: int) -> bool:
+        """The queue and the open trades as on the key bots; once a minute also the books of BOOK_COINS. Never raises."""
+        done = super().tick(now_ms)
+        try:
+            if self.cfg.enabled and self.is_on() and not self._book_busy and now_ms - self._book_at >= BOOK_LOOK_MS:
+                self._book_busy, self._book_at = True, now_ms
+                threading.Thread(target=self._book_safe, args=(now_ms,), name="main-paper-book", daemon=True).start()
+        except Exception as exc:
+            logger.warning("Main paper book look failed (no trading impact): %s", exc)
+        return done
+
+    def _book_safe(self, now_ms: int) -> None:
+        try:
+            self.look_books(now_ms)
+        except Exception as exc:
+            logger.warning("Main paper book look failed (no trading impact): %s", exc)
+        finally:
+            self._book_busy = False
+
+    def look_books(self, now_ms: int) -> None:
+        """A coin without keys: entered to the side its book leans to, once the shelf stands and the way is clear."""
+        api = self.api or RS.BybitPublic(self.cfg.requests_per_sec)
+        slot = now_ms // KB.M15_MS * KB.M15_MS
+        for sym in BOOK_COINS:
+            with self._feeding:
+                mine = [t for t in self.book.open() + self.book.done() if t["s"] == sym]
+                if any(t["s"] == sym for t in self.book.open()) or any(t["t"] == slot for t in mine):
+                    continue
+                if any(not t["win"] and not t.get("manual") and now_ms - t["end"] < KB.STOP_BAN_MS for t in self.book.done() if t["s"] == sym):
+                    continue  # 4 hours after its stop, as on the book-only bot
+                lean, _price, walls, _reach = KB.book_lean(api, sym)
+                side = 1 if lean > 0 else -1
+                if not KB.book_blocks(side, lean, walls, TIMES):
+                    self.take([(sym, side, 15, BOOK_KEY)], slot)
 
     def feed(self, signals: List[Signal], slot: int) -> None:
         """The signals of one candle close, looked at in a thread of its own. Never raises: the real trading goes on."""
@@ -163,7 +203,7 @@ class MainPaper(KB.KeyBot):
                 f"Тейк {self.cfg.take_pct:g}%, стоп {self.cfg.stop_pct:g}%, безубыток: с +{BE[0]:g}% стоп на +{BE[1]:g}%, стакан, полки 3 и 3, RSI 9 биткоина 20-80. "
                 f"Депозит ${KB.DEPOSIT:.0f}, сделка {SHARE * 100:.0f}%, плечо {self.variant.leverage}. Выключенные монеты тоже. "
                 "После стопа по монете 72 часа без входов основных ключей (свои монеты без паузы), свои монеты закрываются через 72 часа, "
-                "как в основном боте. На бирже ничего не открывается.")
+                "как в основном боте. AXIS без ключей, только по стакану (после стопа пауза 4 часа). На бирже ничего не открывается.")
 
     def report(self) -> List[str]:
         """The open and the closed trades."""
