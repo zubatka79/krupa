@@ -215,14 +215,14 @@ def test_axis_has_no_turnover_limit_in_miks2():
     assert "AXISUSDT" in BB.BookBot2.free and "AXISUSDT" in BB.BookBot.free
 
 
-def test_miks_looks_for_the_shelf_within_one_percent():
+def test_miks_looks_for_the_shelf_within_half_a_percent():
     bids = [(99.99, 30.0), (99.2, 50.0)] + [(99.0 - i / 100, 30.0) for i in range(100)]
     asks = [(100.01 + i / 100, 1.0) for i in range(200)]
     bids[0] = (99.99, 1.0)
     bids += [(99.9 - i / 100, 1.0) for i in range(30)]
     far = (bids, asks)  # the only big bid within a percent stands 0.8% under the price
     assert BB.judge(far, 1.0, 3.0, 30.0) is None
-    assert BB.BookBot.back == 0.01 and BB.BookBot2.back == 0.01
+    assert BB.BookBot.back == 0.0 and BB.BookBot2.back == 0.0
 
 
 def test_miks_wants_shelf_five_and_wall_three():

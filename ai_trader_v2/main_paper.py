@@ -31,7 +31,7 @@ TIMES = 3.0    # BOOK_COINS: "3-3" again, owner 30.12 12:47 (was "5-5" from 12:1
 SHELF = 5.0      # owner, 30.12 12:15: "5-5" for every coin but BOOK_COINS (they stay 3-3); the shelf behind was 7 from 11:43
 WALL = 3.0       # and the wall ahead that blocks; 3 since 30.12 14:31 ("5-3"), the shelf stays 5
 MORE = 2.0       # owner, 30.12 13:02: twice the money on the trade's side again; not on BOOK_COINS (AXIS)
-BACK = 0.01      # and the shelf behind is looked for within 1% of the price (it was half a percent)
+BACK = KB.BOOK_BAND  # the shelf behind is looked for within half a percent again, AXIS too; owner, 30.12 18:38 (1% from 12:34)
 VARIANT = KB.Variant(KB.PACKS_FILE, "mp_on", "mp_slot", "mp_open", "mp_done", "mp_report", "mp_error",
                      "Основной бот на бумаге", "📄", leverage=15, book_filter=True, wall_times=TIMES)
 
@@ -158,7 +158,7 @@ class MainPaper(KB.KeyBot):
 
     def book_of(self, api: Any, symbol: str, side: int = 0):
         """Owner, 30.12 12:16: no wall all the way to the take, not only within half a percent."""
-        return KB.book_lean(api, symbol, self.cfg.take_pct / 100, side, BACK)
+        return KB.book_lean(api, symbol, self.cfg.take_pct / 100, side)
 
     def more_of(self, symbol: str) -> float:
         return 0.0 if symbol in BOOK_COINS else MORE

@@ -668,8 +668,8 @@ class KeyBot:
 
     def book_of(self, api: Any, symbol: str, side: int = 0):
         """The book of a signal; side 0 = the side the book leans to. No wall all the way to the take (owner, 30.12 12:54)."""
-        # owner, 30.12 12:55: with a stop of 1.5% the shelf behind is looked for within 1% of the price, else within half a percent
-        return book_lean(api, symbol, self.cfg.take_pct / 100, side, 0.01 if self.cfg.stop_pct >= 1.5 else 0.0)
+        # owner, 30.12 18:38: the shelf behind within half a percent on every bot again (within 1% at a stop of 1.5% from 12:55)
+        return book_lean(api, symbol, self.cfg.take_pct / 100, side)
 
     def wall_of(self, symbol: str) -> float:
         """The size of the wall ahead that blocks on this coin (0 = WALL_TIMES)."""
