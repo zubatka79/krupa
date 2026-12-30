@@ -118,6 +118,7 @@ class BookBot(KB.KeyBot):
     more = 0.0  # how many times the money of one side has to be the money of the other (0 = any excess)
     wall = 3.0  # owner, 30.12 12:21: the wall ahead of Микс is 3 (it was 2)
     name = "МИКС"
+    free: frozenset = frozenset()  # coins taken whatever their turnover
     take_price = False  # the price of the take is written in the message of the entry
     max_move = MAX_DAY_MOVE  # a coin that moved more than this % in 24 hours is left out (0 = no limit)
 
@@ -157,7 +158,7 @@ class BookBot(KB.KeyBot):
         now = time.monotonic()
         if not self._symbols or now - self._symbols_at > SYMBOLS_SEC:
             turn = api.turnovers()
-            found = [s for s in api.symbols() if s not in KB.REMOVED and s not in BANNED and turn.get(s, 0.0) >= MIN_TURNOVER]
+            found = [s for s in api.symbols() if s not in KB.REMOVED and s not in BANNED and (s in self.free or turn.get(s, 0.0) >= MIN_TURNOVER)]
             with ThreadPoolExecutor(max_workers=max(self.cfg.workers, 1), thread_name_prefix="book-candles") as pool:
                 flags = list(pool.map(lambda s: self._jumps(api, s), found))
             self._jumpy = [s for s, bad in zip(found, flags) if bad]
@@ -350,6 +351,7 @@ class BookBot2(BookBot):
     wall = 5.0
     more = 2.0  # owner, 30.12 12:27: enter only with twice the money on one side within half a percent
     name = "МИКС 2"
+    free = KB.ALWAYS_KEPT  # owner, 30.12 12:35: AXIS without the turnover limit
     take_price = True
     max_move = 0.0  # owner, 30.12 04:21: no limit on the move of the day here
     share = 0.1  # owner, 30.12 04:18: $400, a tenth of the deposit a trade, leverage 15, no limit on the trades
