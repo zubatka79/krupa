@@ -46,24 +46,23 @@ def test_each_take_needs_its_own_clear_way_and_a_shelf_behind():
     assert side == 1 and abs(mid - 100) < 0.01 and lean > 0
     mirrored = tuple([(200 - p, q) for p, q in rows] for rows in (book()[1], book()[0]))
     assert BB.judge(mirrored, 1.5)[0] == -1
-    assert [BB.judge(book(wall_at=0.8), t) is not None for t in BB.TAKES] == [True, False, False]
-    assert [BB.judge(book(wall_at=1.2), t) is not None for t in BB.TAKES] == [True, True, False]
-    assert [BB.judge(book(depth=1.2), t) is not None for t in BB.TAKES] == [True, True, False]  # the way is not seen
+    assert [BB.judge(book(wall_at=0.8), t) is not None for t in (0.5, 1.0, 1.5)] == [True, False, False]
+    assert [BB.judge(book(wall_at=1.2), t) is not None for t in (0.5, 1.0, 1.5)] == [True, True, False]
+    assert [BB.judge(book(depth=1.2), t) is not None for t in (0.5, 1.0, 1.5)] == [True, True, False]  # the way is not seen
     assert BB.judge(book(shelf=2.0), 0.5) is None     # no shelf behind
 
 
-def test_miks_opens_one_trade_with_the_largest_clear_take():
+def test_miks_does_not_enter_when_the_way_to_one_and_a_half_is_walled():
     class Walled(Api):
         def get(self, path, **p):
             bids, asks = book(wall_at=1.2, depth=2.0)
             return {"b": bids, "a": asks}
 
     bot = BB.BookBot(KB.KeyConfig(enabled=True, stop_pct=1.5), Journal(), [].append, api=Walled())
-    assert bot.run(1_798_600_000_000) == ["AUSDT"] and [t["tp"] for t in bot.book.open()] == [1.0]
-    assert "0,5% у 1, 1% у 1, 1,5% у 0" in bot.status()
+    assert bot.takes == (1.5,) and bot.run(1_798_600_000_000) == [] and bot.book.open() == []
 
 
-def test_miks_counts_each_take_on_its_own_deposit():
+def test_miks_has_one_account_and_drops_the_removed_ones():
     journal, sent = Journal(), []
     cfg = KB.KeyConfig(enabled=True, stop_pct=1.5)
     bot = BB.BookBot(cfg, journal, sent.append, api=Api())
@@ -73,8 +72,11 @@ def test_miks_counts_each_take_on_its_own_deposit():
     assert [(t["tp"], t["sl"], t["leg"]) for t in open_] == [(1.5, 1.5, 1.5)]
     assert bot.run(now + 1000) == [] and bot.coins_open() == 1
     journal.set_kv(bot.variant.done, json.dumps([dict(open_[0], tp=0.5, leg=0.5, win=1, end=now + 1), dict(open_[0], win=0, end=now + 1)]))
-    assert [(take, len(rows)) for take, rows, _o, _d in bot._legs()] == [(0.5, 1), (1.0, 0), (1.5, 1)]
-    assert "Тейк 1,5%" in bot.stats() and "стоп 1" in bot.stats() and "Три счёта" in bot.money()
+    journal.set_kv(BB.ONE_TAKE, "")
+    bot.drop_legs()
+    assert [(take, len(rows)) for take, rows, _o, _d in bot._legs()] == [(1.5, 1)] and [t["leg"] for t in bot.book.done()] == [1.5]
+    assert journal.get_kv(bot.variant.done + "_before_one_take")  # the old lists are kept
+    assert "Тейк 1,5%" in bot.stats() and "стоп 1" in bot.stats() and "Счёт $400" in bot.money()
     assert "стаканов 1" in bot.status() and "МИКС" in bot.panel_head()
     assert ("/miks", "miks_chat_id", "key_bot_miks") in TG.KEY_GROUPS
     for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
@@ -99,41 +101,6 @@ def test_miks_leaves_banana_out_of_entries_and_statistics():
     assert [t["s"] for t in bot.book.done()] == ["AUSDT"] and [t["s"] for t in bot.book.open()] == ["AUSDT"]
 
 
-def test_miks_does_not_enter_a_coin_that_moved_more_than_ten_percent_in_a_day():
-    for change, entered in ((9.9, ["AUSDT"]), (10.5, []), (-10.5, [])):
-        class Moved(Api):
-            def day_changes(self):
-                return {"AUSDT": change}
-
-        bot = BB.BookBot(KB.KeyConfig(enabled=True, stop_pct=1.5), Journal(), [].append, api=Moved())
-        if entered:
-            assert bot.run(1_798_600_000_000) == entered
-        else:
-            try:
-                assert bot.run(1_798_600_000_000) == []
-            except RuntimeError:  # the only coin left out: there is no book to read
-                pass
-            assert bot.book.open() == []
-
-
-def test_miks_takes_the_trades_of_moved_coins_out_once():
-    changes = {"AUSDT": 1.0, "MUSDT": 12.0}
-
-    class Moved(Api):
-        def day_changes(self):
-            return dict(changes)
-
-    journal = Journal()
-    bot = BB.BookBot(KB.KeyConfig(enabled=True, stop_pct=1.5), journal, [].append, api=Moved())
-    row = {"s": "MUSDT", "side": 1, "tf": 5, "t": 1, "name": "x", "leg": 0.5, "tp": 0.5, "sl": 1.5, "entry": 1.0, "win": 0, "end": 2}
-    journal.set_kv(bot.variant.done, json.dumps([row]))
-    bot.run(1_798_600_000_000)
-    assert bot.book.done() == []
-    journal.set_kv(bot.variant.done, json.dumps([row]))
-    bot.run(1_798_600_060_000)
-    assert [t["s"] for t in bot.book.done()] == ["MUSDT"]
-
-
 def test_miks_bans_a_coin_for_4_hours_after_its_stop():
     cfg = KB.KeyConfig(enabled=True, stop_pct=1.5)
     first = BB.BookBot(cfg, Journal(), [].append, api=Api())
@@ -143,7 +110,7 @@ def test_miks_bans_a_coin_for_4_hours_after_its_stop():
 
     def after(ago):
         journal = Journal()
-        journal.set_kv(BB.MIKS.done, json.dumps([{"s": s, "side": 1, "tf": 5, "t": 0, "name": "k", "win": 0, "leg": 0.5,
+        journal.set_kv(BB.MIKS.done, json.dumps([{"s": s, "side": 1, "tf": 5, "t": 0, "name": "k", "win": 0, "leg": 1.5,
                                                   "entry": 100.0, "exit": 98.5, "end": now - ago} for s in coins]))
         return BB.BookBot(cfg, journal, [].append, api=Api()).run(now)
 
@@ -201,7 +168,7 @@ def test_miks2_has_no_limit_on_the_move_of_the_day():
             return {"AUSDT": 25.0}
 
     cfg = KB.KeyConfig(enabled=True, stop_pct=1.5)
-    assert BB.BookBot.max_move == 10.0 and BB.BookBot2.max_move == 0.0
+    assert BB.BookBot.max_move == 0.0 and BB.BookBot2.max_move == 0.0
     assert BB.BookBot2(cfg, Journal(), [].append, api=Flew()).run(1_798_600_000_000) == ["AUSDT"]
 
 
@@ -253,3 +220,7 @@ def test_miks_looks_for_the_shelf_within_one_percent():
     far = (bids, asks)  # the only big bid within a percent stands 0.8% under the price
     assert BB.judge(far, 1.0, 3.0, 30.0) is None
     assert BB.BookBot.back == 0.01 and BB.BookBot2.back == 0.01
+
+
+def test_miks_wants_five_and_five():
+    assert BB.BookBot.shelf == BB.BookBot.wall == 5.0 and BB.BookBot.takes == (1.5,) and BB.BookBot.max_move == 0.0
