@@ -70,3 +70,13 @@ def test_breakeven_moves_the_stop_into_profit():
     k = np.array([[0, 100, 101.2, 99.5, 101, 1], [900_000, 101, 101.1, 100.0, 100.1, 1]], float)
     row = PB.follow(t, k, 900_000)
     assert row["be_out"] and row["win"] == 1 and row["tp"] == 0.3
+
+
+def test_a_trade_out_of_the_queue_keeps_its_breakeven(monkeypatch):
+    b, _ = bot(monkeypatch, (0, 1.0))  # no wall behind: it waits
+    b.take([("BTCUSDT", 1, 60, "K1")], SLOT)
+    assert b.book.open() == [] and len(b.queue()) == 1 and b.queue()[0]["wait_ms"] == 3_600_000
+    bot(monkeypatch, (0, 5.0))  # the wall is there now
+    now = b.queue()[0]["until"] - 60_000
+    b.look_queue(now, None)
+    assert b.book.open()[0]["be"] == [1.0, 0.3]
