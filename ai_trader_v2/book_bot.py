@@ -34,9 +34,9 @@ SYMBOLS_SEC = 3600.0
 MAX_DAY_MOVE = 10.0         # owner, 2026-12-29 21:37: no entry on a coin that rose or fell by more than this % in 24 hours
 M5_MS = 300_000
 # owner, 30.12 02:04: no entries on jumpy coins. Jumpy: in the last 24 hours this many 15-minute candles had a shadow
-# as long as the stop. Looked at once an hour with the list of coins. AXIS is always kept (owner, 02:01).
+# of JUMPY_SHADOW or more. Looked at once an hour with the list of coins. AXIS is always kept (owner, 02:01).
 JUMPY_BARS = 96
-JUMPY_SHADOW = 1.5         # % of the price
+JUMPY_SHADOW = 1.0         # % of the price (owner, 30.12 02:13; the first version used the stop, 1.5)
 JUMPY_COUNT = 5
 ALWAYS_KEPT = frozenset({"AXISUSDT"})
 
