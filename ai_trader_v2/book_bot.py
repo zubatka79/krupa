@@ -115,7 +115,7 @@ RECOUNT_DONE = "miks2_recount_1pct"
 class BookBot(KB.KeyBot):
     takes: Tuple[float, ...] = TAKES
     shelf = 0.0  # its own sizes of the shelf behind and the wall ahead (0 = the ones of the order book bots)
-    wall = 0.0
+    wall = 3.0  # owner, 30.12 12:21: the wall ahead of Микс is 3 (it was 2)
     name = "МИКС"
     take_price = False  # the price of the take is written in the message of the entry
     max_move = MAX_DAY_MOVE  # a coin that moved more than this % in 24 hours is left out (0 = no limit)
