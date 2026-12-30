@@ -239,3 +239,7 @@ def test_miks2_wants_twice_the_money_on_one_side():
     even = ([(mid - 0.1, 30.0)] + [(mid - 0.2 - 0.1 * i, 1.0) for i in range(30)], [(mid + 0.1, 20.0)] + [(mid + 0.2 + 0.1 * i, 1.0) for i in range(30)])
     assert BB.judge(even, 1.0, 5.0, 5.0 * 10) is not None and BB.judge(even, 1.0, 5.0, 5.0 * 10, 2.0) is None
     assert BB.BookBot2.more == 2.0 and BB.BookBot.more == 0.0
+
+
+def test_axis_has_no_turnover_limit_in_miks2():
+    assert "AXISUSDT" in BB.BookBot2.free and not BB.BookBot.free
