@@ -1,0 +1,72 @@
+import numpy as np
+
+from ai_trader_v2 import key_bot as KB
+from ai_trader_v2 import main_paper as MP
+
+SLOT = 1_798_600_500_000 // KB.M15_MS * KB.M15_MS
+
+
+class Journal:
+    def __init__(self):
+        self.kv = {}
+
+    def get_kv(self, k, d=""):
+        return self.kv.get(k, d)
+
+    def set_kv(self, k, v):
+        self.kv[k] = v
+
+
+class Candles:
+    def get(self, api, sym, tf, end, keep):
+        return np.array([[SLOT - KB.M15_MS * (40 - i), 100, 101, 99, 100 + i % 2, 1] for i in range(40)], float)
+
+
+def bot(monkeypatch, walls):
+    monkeypatch.setattr(KB, "book_lean", lambda api, sym: (0.3, 100.0, walls, (9.0, 9.0)))
+    sent = []
+    return MP.MainPaper(KB.KeyConfig(enabled=True), Journal(), sent.append, api=object(), candles=Candles()), sent
+
+
+def test_takes_with_its_own_numbers_and_leaves_the_others_alone(monkeypatch):
+    b, sent = bot(monkeypatch, (2.5, 3.5))  # a wall of 2.5 ahead passes: it blocks only from 3
+    got = b.take([("BTCUSDT", 1, 15, "K1")], SLOT)
+    assert [(round(t["take"], 6), round(t["stop"], 6)) for t in got] == [(101.5, 98.5)] and "на бумаге" in sent[0]
+    assert b.take([("BTCUSDT", 1, 15, "K1")], SLOT + KB.M15_MS * 0) == []  # one trade of a coin
+
+
+def test_a_wall_of_three_ahead_waits_in_the_queue(monkeypatch):
+    b, sent = bot(monkeypatch, (3.0, 5.0))
+    assert b.take([("BTCUSDT", 1, 15, "K1")], SLOT) == [] and len(b.queue()) == 1 and sent == []
+
+
+def test_a_tenth_of_the_deposit_with_leverage_15(monkeypatch):
+    b, _ = bot(monkeypatch, (0, 5.0))
+    win = {"t": SLOT, "end": SLOT, "win": 1, "tp": 1.5, "sl": 1.5}
+    first = 400 * 0.1 * 15 * (1.5 - KB.COST_TAKE) / 100
+    assert abs(b._money_of([win]) - first) < 1e-9
+    assert b._money_of([win, {**win, "end": SLOT + 1}]) > 2 * first
+
+
+def test_the_buttons_and_the_texts_work(monkeypatch):
+    from ai_trader_v2 import telegram_ui as TU
+    b, _ = bot(monkeypatch, (0, 5.0))
+    b.take([("BTCUSDT", 1, 15, "K1")], SLOT)
+    b.api = type("A", (), {"prices": lambda self: {"BTCUSDT": 101.0}})()
+    said = []
+    ui = TU.VikaTelegramUI.__new__(TU.VikaTelegramUI)
+    ui.main_paper = b
+    ui._answer_callback = lambda *a: None
+    ui.send_message = lambda text, **kw: said.append(text)
+    for c in ("mp_panel", "mp_stats", "mp_trades", "mp_close", "mp_close_yes"):
+        ui._handle_callback({"id": "1"}, "7", 0, c)
+    assert "ОСНОВНОЙ БОТ НА БУМАГЕ" in said[0] and "Закрыто вручную: 1" in said[-1] and b.book.open() == []
+
+
+def test_breakeven_moves_the_stop_into_profit():
+    import numpy as np
+    from ai_trader_v2 import paper_book as PB
+    t = {"s": "A", "side": 1, "tf": 15, "entry": 100.0, "take": 101.5, "stop": 98.5, "be": [1.0, 0.3], "next": 0, "at": 0, "t": 0}
+    k = np.array([[0, 100, 101.2, 99.5, 101, 1], [900_000, 101, 101.1, 100.0, 100.1, 1]], float)
+    row = PB.follow(t, k, 900_000)
+    assert row["be_out"] and row["win"] == 1 and row["tp"] == 0.3

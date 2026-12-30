@@ -82,6 +82,9 @@ KEY_GROUPS = ((KEYS_CMD, KV_KEYS_CHAT, "key_bot"), (KEYS3_CMD, KV_KEYS3_CHAT, "k
               ("/klyuchi505", "keys505_chat_id", "key_bot_5_half"),
               ("/stakan15", "stakan15_chat_id", "key_bot_stakan15"),
               ("/miks", "miks_chat_id", "key_bot_miks"))
+# the main bot on paper lives in the main chat, so its buttons have their own names: "stop" here stops the paper only
+PAPER_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки", "callback_data": "mp_panel"}, {"text": "📋 Сделки", "callback_data": "mp_trades"}, {"text": "📊 Итоги", "callback_data": "mp_stats"}],
+                                             [{"text": "⏯ Бумага вкл/выкл", "callback_data": "mp_toggle"}, {"text": "❌ Закрыть все (бумага)", "callback_data": "mp_close"}]]}
 KEYS_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки", "callback_data": "key_panel"}, {"text": "📋 Сделки", "callback_data": "key_trades"}, {"text": "📊 Итоги", "callback_data": "key_stats"}],
                                                    [{"text": "⏹ Остановить бота", "callback_data": "key_stop"}, {"text": "❌ Закрыть все", "callback_data": "key_close"}]]}
 
@@ -153,6 +156,7 @@ class VikaTelegramUI:
         self.key_bot_half: Any = None  # "15 weak" with take 0.5%
         self.key_bot_stakan15: Any = None  # the order book on the 15m keys
         self.key_bot_miks: Any = None  # the order book alone, three takes
+        self.main_paper: Any = None  # the main bot's entries on paper, /bumaga in the main chat
         self.pattern_scanner: Any = None  # PatternScanner (4h doji/hammer, 1d engulfing)
         self.rev_big: Dict[str, Any] = {}  # day / week / month scanners by "1d", "1w", "1mo"
         self.executor = executor
@@ -1942,7 +1946,38 @@ class VikaTelegramUI:
             return
         self._handle_message(upd)
 
+    def send_paper(self, text: str, chat_id: Optional[str] = None) -> None:
+        self.send_message(text, reply_markup=PAPER_KB, chat_id=chat_id)
+
+    def _handle_paper(self, cq: Dict[str, Any], cid: str, cdata: str) -> None:
+        """The buttons of the main bot's paper book. They never touch the real trading."""
+        bot = self.main_paper
+        self._answer_callback(cq["id"])
+        try:
+            if cdata == "mp_toggle":
+                bot.set_on(not bot.is_on())
+            if cdata in ("mp_panel", "mp_toggle"):
+                self.send_paper(bot.panel(), cid)
+            elif cdata == "mp_stats":
+                self.send_paper(bot.totals(), cid)
+            elif cdata == "mp_trades":
+                for part in bot.report():
+                    self.send_paper(part, cid)
+            elif cdata == "mp_close":
+                self.send_message(f"Закрыть все бумажные сделки ({len(bot.book.open())}) по текущей цене?", chat_id=cid, reply_markup={"inline_keyboard": [[
+                    {"text": "✅ Да, закрыть", "callback_data": "mp_close_yes"}, {"text": "Отмена", "callback_data": "mp_close_no"}]]})
+            elif cdata == "mp_close_yes":
+                self.send_paper(bot.close_all(), cid)
+            elif cdata == "mp_close_no":
+                self.send_paper("Ничего не закрыто.", cid)
+        except Exception as exc:
+            logger.warning("Main paper button failed (no trading impact): %s", exc)
+            self.send_message("⚠️ Не получилось, нажмите ещё раз.", chat_id=cid)
+
     def _handle_callback(self, cq: Dict[str, Any], cid: str, msg_id: int, cdata: str) -> None:
+            if cdata.startswith("mp_") and getattr(self, "main_paper", None) is not None:
+                VikaTelegramUI._handle_paper(self, cq, cid, cdata)
+                return
             if cdata == "panic_confirm":
                 self._answer_callback(cq["id"])
                 self.send_message(self.executor.panic_close_all(), chat_id=cid)
@@ -2225,6 +2260,9 @@ class VikaTelegramUI:
             )
         elif text == BTN_MACRO or cmd == "/macro" or "макро" in low or "паузы" in low:
             self.send_message(self.format_macro_and_pauses(), reply_markup=self._macro_inline_keyboard(), chat_id=cid)
+        elif cmd == "/bumaga" and getattr(self, "main_paper", None) is not None:
+            for part in self.main_paper.report():
+                self.send_paper(part, cid)
         elif text == self.btn_portfolio or cmd == "/portfolio" or "портфель" in low:
             self.send_message(self.format_portfolio(), chat_id=cid)
         elif text == BTN_HISTORY or cmd == "/history" or "история" in low:

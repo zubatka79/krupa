@@ -81,6 +81,7 @@ class CoinEvaluation:
     final_signal: Optional[str] = None   # "LONG" | "SHORT" | None (after ALL filters)
     block_reason: Optional[str] = None   # why raw_signal was blocked, if any
     funding_interval_hours: float = 8.0
+    off_signal: Optional[str] = None     # for the paper book only: what a switched-off key would have given
     funding_bps_8h: float = 0.0
     tier: int = 1
     btc_15m_aligned: Optional[bool] = None
@@ -722,7 +723,16 @@ def evaluate_coin(
             final_signal = None
             block_reason = f"Low ADX15 ({c_adx15:.1f} < {min_adx15:g})"
 
+    off_signal: Optional[str] = None  # a switched-off key, judged by all the other filters (paper only, owner 30.12 01:30)
+    if key_disabled and raw_signal:
+        off_signal = evaluate_coin(
+            symbol, key, df15_raw, df1h_raw, df4h_raw, funding_rate, now_ms, {**filters_cfg, "disabled_keys": []},
+            retail_ls_z=retail_ls_z, btc_allow_short=btc_allow_short, btc_allow_long=btc_allow_long,
+            funding_interval_hours=funding_interval_hours, q4_cfg=q4_cfg, tier=tier, btc_15m_up=btc_15m_up,
+        ).final_signal
+
     return CoinEvaluation(
+        off_signal=off_signal,
         symbol=symbol,
         key=key,
         bar_ts=int(ts[i]),
