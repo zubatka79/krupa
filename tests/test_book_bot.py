@@ -231,3 +231,11 @@ def test_miks2_counts_its_old_trades_again_with_one_percent():
     assert done["AUSDT"]["win"] == 1 and done["AUSDT"]["tp"] == 1.0 and done["CUSDT"]["win"] == 0
     assert [(t["s"], t["take"], t["leg"]) for t in bot.book.open()] == [("BUSDT", 101.0, 1.0)]
     assert "Закрыто 2: тейк 1, стоп 1" in bot.stats() and "пересчитана на новый тейк" in BB.PB._row(done["AUSDT"])
+
+
+def test_miks2_wants_twice_the_money_on_one_side():
+    bids, asks = book()
+    mid = 100.0
+    even = ([(mid - 0.1, 30.0)] + [(mid - 0.2 - 0.1 * i, 1.0) for i in range(30)], [(mid + 0.1, 20.0)] + [(mid + 0.2 + 0.1 * i, 1.0) for i in range(30)])
+    assert BB.judge(even, 1.0, 5.0, 5.0 * 10) is not None and BB.judge(even, 1.0, 5.0, 5.0 * 10, 2.0) is None
+    assert BB.BookBot2.more == 2.0 and BB.BookBot.more == 0.0
