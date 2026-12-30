@@ -29,19 +29,19 @@ def bot(monkeypatch, walls):
 
 
 def test_takes_with_its_own_numbers_and_leaves_the_others_alone(monkeypatch):
-    b, sent = bot(monkeypatch, (2.5, 3.5))  # a wall of 2.5 ahead passes: it blocks only from 3
+    b, sent = bot(monkeypatch, (2.5, 7.5))  # a wall of 2.5 ahead passes: it blocks only from 3
     got = b.take([("BTCUSDT", 1, 15, "K1")], SLOT)
     assert [(round(t["take"], 6), round(t["stop"], 6)) for t in got] == [(101.5, 98.5)] and "на бумаге" in sent[0]
     assert b.take([("BTCUSDT", 1, 15, "K1")], SLOT + KB.M15_MS * 0) == []  # one trade of a coin
 
 
 def test_a_wall_of_three_ahead_waits_in_the_queue(monkeypatch):
-    b, sent = bot(monkeypatch, (3.0, 5.0))
+    b, sent = bot(monkeypatch, (3.0, 8.0))
     assert b.take([("BTCUSDT", 1, 15, "K1")], SLOT) == [] and len(b.queue()) == 1 and sent == []
 
 
 def test_a_tenth_of_the_deposit_with_leverage_15(monkeypatch):
-    b, _ = bot(monkeypatch, (0, 5.0))
+    b, _ = bot(monkeypatch, (0, 8.0))
     win = {"t": SLOT, "end": SLOT, "win": 1, "tp": 1.5, "sl": 1.5}
     first = 400 * 0.1 * 15 * (1.5 - KB.COST_TAKE) / 100
     assert abs(b._money_of([win]) - first) < 1e-9
@@ -50,7 +50,7 @@ def test_a_tenth_of_the_deposit_with_leverage_15(monkeypatch):
 
 def test_the_buttons_and_the_texts_work(monkeypatch):
     from ai_trader_v2 import telegram_ui as TU
-    b, _ = bot(monkeypatch, (0, 5.0))
+    b, _ = bot(monkeypatch, (0, 8.0))
     b.take([("BTCUSDT", 1, 15, "K1")], SLOT)
     b.api = type("A", (), {"prices": lambda self: {"BTCUSDT": 101.0}})()
     said = []
@@ -76,7 +76,7 @@ def test_a_trade_out_of_the_queue_keeps_its_breakeven(monkeypatch):
     b, _ = bot(monkeypatch, (0, 1.0))  # no wall behind: it waits
     b.take([("BTCUSDT", 1, 60, "K1")], SLOT)
     assert b.book.open() == [] and len(b.queue()) == 1 and b.queue()[0]["wait_ms"] == 3_600_000
-    bot(monkeypatch, (0, 5.0))  # the wall is there now
+    bot(monkeypatch, (0, 8.0))  # the wall is there now
     now = b.queue()[0]["until"] - 60_000
     b.look_queue(now, None)
     assert b.book.open()[0]["be"] == [1.0, 0.3]
@@ -84,14 +84,14 @@ def test_a_trade_out_of_the_queue_keeps_its_breakeven(monkeypatch):
 
 def test_axis_is_taken_on_the_book_alone(monkeypatch):
     from ai_trader_v2 import main_paper as MP
-    b, _ = bot(monkeypatch, (0, 5.0))
+    b, _ = bot(monkeypatch, (0, 8.0))
     b.look_books(SLOT + 60_000)
     b.look_books(SLOT + 120_000)
     assert [(t["s"], t["key"]) for t in b.book.open()] == [("AXISUSDT", MP.BOOK_KEY)]
 
 
 def test_a_jumpy_coin_is_not_taken(monkeypatch):
-    b, _ = bot(monkeypatch, (0, 5.0))
+    b, _ = bot(monkeypatch, (0, 8.0))
     monkeypatch.setattr(KB, "jumpy_now", lambda api, sym: True)
     assert b.take([("BTCUSDT", 1, 15, "K1")], SLOT) == [] and b.queue() == []
 
@@ -105,7 +105,7 @@ def test_a_thin_coin_is_held_back_and_axis_is_not():
 
 def test_an_open_axis_trade_is_closed_by_the_minute(monkeypatch):
     from ai_trader_v2 import paper_book as PB
-    b, _ = bot(monkeypatch, (0, 5.0))
+    b, _ = bot(monkeypatch, (0, 8.0))
     b.book.add([PB.trade("AXISUSDT", 1, 15, "K", SLOT, 100.0, 101.5, 98.5, at=SLOT + 30_000)])
     rows = [[SLOT + 60_000 * i, 100, 100.4, 99.8, 100, 1] for i in range(3)]
 
@@ -126,3 +126,10 @@ def test_the_keys_of_the_main_bot_come_with_none_of_its_filters():
     got = MP.raw_signals([N(symbol="A", key="K1", raw_signal="LONG", final_signal=None), N(symbol="B", key="K2", raw_signal="SHORT", final_signal=None),
                           N(symbol="C", key="K3", raw_signal=None, final_signal=None)])
     assert got == [("A", 1, 15, "K1"), ("B", -1, 15, "K2")]
+
+
+def test_the_shelf_behind_is_seven_for_every_coin_but_axis():
+    assert MP.MainPaper.shelf_of(None, "DOTUSDT") == 7.0 and MP.MainPaper.shelf_of(None, "AXISUSDT") == 3.0
+    assert not KB.book_blocks(-1, -0.2, (5.0, 1.0), MP.TIMES, 3.0)
+    assert KB.book_blocks(-1, -0.2, (5.0, 1.0), MP.TIMES, 7.0)
+    assert not KB.book_blocks(-1, -0.2, (8.0, 1.0), MP.TIMES, 7.0)

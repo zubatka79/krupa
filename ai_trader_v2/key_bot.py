@@ -503,11 +503,12 @@ QUEUE_AWAY_PCT = 1.0
 QUEUE_BOUNCE_PCT = 0.2
 
 
-def book_blocks(side: int, lean: float, walls: Tuple[float, float], wall_times: float = 0.0) -> bool:
+def book_blocks(side: int, lean: float, walls: Tuple[float, float], wall_times: float = 0.0,
+                shelf_times: float = 0.0) -> bool:
     """The book says no: it leans against the trade, or a wall stands in its way, or no wall stands behind it to push the price
     off towards the take (owner, 2026-12-29 17:31): below the price for a long, above it for a short."""
     ahead, behind = walls if side > 0 else (walls[1], walls[0])
-    return bool(side * lean <= 0 or ahead >= (wall_times or WALL_TIMES) or behind < SHELF_TIMES)
+    return bool(side * lean <= 0 or ahead >= (wall_times or WALL_TIMES) or behind < (shelf_times or SHELF_TIMES))
 
 
 def side_of(codes: Tuple[int, int], fired: Tuple[bool, bool], pack: Tuple[np.ndarray, np.ndarray]) -> int:
@@ -647,6 +648,10 @@ class KeyBot:
         """The signals waiting for the book to clear the way; kept in the journal, so a restart does not lose them."""
         return json.loads(self.journal.get_kv(self.variant.open + "_wait", "") or "[]")
 
+    def shelf_of(self, symbol: str) -> float:
+        """The size of the shelf behind asked for on this coin (0 = SHELF_TIMES)."""
+        return 0.0
+
     def _queue_change(self, add: List[Dict[str, Any]] = [], drop: List[Dict[str, Any]] = []) -> None:
         with self._queue_lock:
             gone = {(t["s"], t["t"]) for t in drop}
@@ -684,7 +689,7 @@ class KeyBot:
                         self._queue_change(add=[t], drop=[t])
                     falling = (side * (t["entry"] - worst) / t["entry"] * 100 >= QUEUE_BOUNCE_PCT - 1e-9
                                and side * (price - worst) / worst * 100 < QUEUE_BOUNCE_PCT - 1e-9)
-                    if falling or book_blocks(side, lean, walls, self.variant.wall_times):
+                    if falling or book_blocks(side, lean, walls, self.variant.wall_times, self.shelf_of(sym)):
                         continue
             if not off and (sym in {x["s"] for x in self.book.open()} or len(self.paper()[0]) >= self.most_open()):
                 off = True
