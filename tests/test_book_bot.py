@@ -36,6 +36,8 @@ class Api:
 
     def klines(self, symbol, minutes, end, limit=200):
         t = end - 200 * M15
+        if symbol != "BTCUSDT":  # a calm coin: short shadows
+            return np.array([[t + i * M15, 100, 100.4, 99.6, 100, 1] for i in range(limit)], dtype=float)
         return np.array([[t + i * M15, 100, 101, 99, 100 + (i % 2), 1] for i in range(200)], dtype=float)
 
 
