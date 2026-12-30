@@ -114,6 +114,7 @@ class BookBot(KB.KeyBot):
     shelf = 0.0  # its own sizes of the shelf behind and the wall ahead (0 = the ones of the order book bots)
     wall = 0.0
     name = "МИКС"
+    take_price = False  # the price of the take is written in the message of the entry
     max_move = MAX_DAY_MOVE  # a coin that moved more than this % in 24 hours is left out (0 = no limit)
 
     def _judge(self, book: Book, take_pct: float) -> Optional[Tuple[int, float, float]]:
@@ -247,7 +248,7 @@ class BookBot(KB.KeyBot):
             t["next"] = at // M5_MS * M5_MS  # the candle of the entry is looked at too
             trades.append(t)
             entered.append(sym)
-            lines.append(f"{'🟢 лонг' if side > 0 else '🔴 шорт'} {RS._link(sym)} <code>{RS._px(price)}</code> · тейк {pct(take)} · стоп {RS._px(sl)}")
+            lines.append(f"{'🟢 лонг' if side > 0 else '🔴 шорт'} {RS._link(sym)} <code>{RS._px(price)}</code> · тейк {pct(take)}" + (f" {RS._px(t['take'])}" if self.take_price else "") + f" · стоп {RS._px(sl)}")
         self.book.add(trades)
         when = datetime.fromtimestamp(now_ms / 1000, tz=RS.WARSAW).strftime("%d.%m %H:%M")
         head = f"{self.variant.mark} <b>{when}</b> · стакан · входов {len(lines)} · на бумаге"
@@ -339,6 +340,7 @@ class BookBot2(BookBot):
     shelf = 5.0
     wall = 5.0
     name = "МИКС 2"
+    take_price = True
     max_move = 0.0  # owner, 30.12 04:21: no limit on the move of the day here
     share = 0.1  # owner, 30.12 04:18: $400, a tenth of the deposit a trade, leverage 15, no limit on the trades
 

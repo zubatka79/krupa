@@ -203,3 +203,10 @@ def test_miks2_has_no_limit_on_the_move_of_the_day():
     cfg = KB.KeyConfig(enabled=True, stop_pct=1.5)
     assert BB.BookBot.max_move == 10.0 and BB.BookBot2.max_move == 0.0
     assert BB.BookBot2(cfg, Journal(), [].append, api=Flew()).run(1_798_600_000_000) == ["AUSDT"]
+
+
+def test_miks2_writes_the_price_of_the_take():
+    sent = []
+    bot = BB.BookBot2(KB.KeyConfig(enabled=True, stop_pct=1.5), Journal(), sent.append, api=Api())
+    bot.run(1_798_600_000_000)
+    assert "тейк 1,5% " + BB.RS._px(bot.book.open()[0]["take"]) + " · стоп" in sent[0]
