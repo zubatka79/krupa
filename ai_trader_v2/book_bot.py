@@ -85,7 +85,7 @@ def pct(x: float) -> str:
     return f"{x:g}".replace(".", ",") + "%"
 
 
-def judge(book: Book, take_pct: float, shelf: float = 0.0, wall: float = 0.0, more: float = 0.0) -> Optional[Tuple[int, float, float]]:
+def judge(book: Book, take_pct: float, shelf: float = 0.0, wall: float = 0.0, more: float = 0.0, back: float = 0.0) -> Optional[Tuple[int, float, float]]:
     """(side, middle price, lean) when the book allows a trade with this take, else None."""
     bids, asks = book
     if not bids or not asks:
@@ -103,6 +103,8 @@ def judge(book: Book, take_pct: float, shelf: float = 0.0, wall: float = 0.0, mo
         return None  # the book ends before the take: the way is not seen
     ahead = [p * q for p, q in ahead_rows if side * (p / mid - 1) <= reach + 1e-12]
     behind = near_bids if side > 0 else near_asks
+    if back:  # the shelf behind is looked for up to `back` (a share of the price) instead of BOOK_BAND
+        behind = [p * q for p, q in (bids if side > 0 else asks) if side * (p / mid - 1) >= -back - 1e-12]
     usual = sum(p * q for p, q in bids + asks) / len(bids + asks)
     if max(ahead, default=0.0) >= (wall or KB.WALL_TIMES) * usual or max(behind, default=0.0) < (shelf or KB.SHELF_TIMES) * usual:
         return None
@@ -115,7 +117,8 @@ RECOUNT_DONE = "miks2_recount_1pct"
 class BookBot(KB.KeyBot):
     takes: Tuple[float, ...] = TAKES
     shelf = 0.0  # its own sizes of the shelf behind and the wall ahead (0 = the ones of the order book bots)
-    more = 0.0  # how many times the money of one side has to be the money of the other (0 = any excess)
+    more = 2.0  # how many times the money of one side has to be the money of the other; owner, 30.12 12:41: 2 here too
+    back = 0.01  # owner, 30.12 12:42: the shelf behind within 1% of the price (it was half a percent)
     wall = 3.0  # owner, 30.12 12:21: the wall ahead of Микс is 3 (it was 2)
     name = "МИКС"
     free: frozenset = frozenset()  # coins taken whatever their turnover
@@ -123,7 +126,7 @@ class BookBot(KB.KeyBot):
     max_move = MAX_DAY_MOVE  # a coin that moved more than this % in 24 hours is left out (0 = no limit)
 
     def _judge(self, book: Book, take_pct: float) -> Optional[Tuple[int, float, float]]:
-        return judge(book, take_pct, self.shelf, self.wall, self.more)
+        return judge(book, take_pct, self.shelf, self.wall, self.more, self.back)
 
     def __init__(self, cfg: KB.KeyConfig, journal: Any, send_fn: Callable[[str], None],
                  news_pause: Optional[Callable[[datetime], bool]] = None, api: Any = None,
@@ -270,7 +273,7 @@ class BookBot(KB.KeyBot):
 
     # ---- texts for the buttons
     def panel_head(self) -> str:
-        return (f"{self.variant.mark} <b>МИКС: бумажный бот только на стакане</b>\nБез ключей. Одна сделка на монету: тейк 0,5%, 1% или 1,5%, самый большой, до которого в стакане чисто. "
+        return (f"{self.variant.mark} <b>МИКС: бумажный бот только на стакане</b>\nБез ключей. Вход только при перевесе денег в стакане от 2 раз, полка позади в пределах 1%. Одна сделка на монету: тейк 0,5%, 1% или 1,5%, самый большой, до которого в стакане чисто. "
                 f"Стоп {pct(self.cfg.stop_pct)}. Раз в минуту смотрит стаканы всех монет.\nМонеты, что за сутки выросли или упали больше чем на {pct(MAX_DAY_MOVE)}, не берёт. Дёрганые (за сутки {KB.JUMPY_COUNT} и больше свечей с тенью от {pct(KB.JUMPY_SHADOW)}) тоже не берёт, кроме AXIS. После стопа монета в бане 4 часа. Перед CPI/NFP/FOMC входов нет. Сделки на бирже не открываются.")
 
     def _report(self) -> Dict[str, Any]:
@@ -349,6 +352,7 @@ class BookBot2(BookBot):
     takes = (1.0,)
     shelf = 5.0
     wall = 5.0
+    back = 0.0  # its shelf stays within half a percent
     more = 2.0  # owner, 30.12 12:27: enter only with twice the money on one side within half a percent
     name = "МИКС 2"
     free = KB.ALWAYS_KEPT  # owner, 30.12 12:35: AXIS without the turnover limit
