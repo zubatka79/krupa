@@ -56,6 +56,7 @@ from ai_trader_v2 import news_watch as NW
 from ai_trader_v2 import pattern_scanner as PATS
 from ai_trader_v2 import book_bot as BOOKS
 from ai_trader_v2 import key_bot as KEYS
+from ai_trader_v2 import main_paper as MPAPER
 from ai_trader_v2 import reversal_scanner as RS
 from ai_trader_v2 import rule_scanner as RULES
 from ai_trader_v2 import variant7 as V7
@@ -555,6 +556,17 @@ class VikaRunner:
                                           news_pause=lambda t: self.macro_guard.evaluate(t).in_blackout,
                                           linked=lambda: bool(self.tg.keys_chat("miks_chat_id")))
         self.tg.key_bot_miks = self.key_bot_miks
+        # owner, 30.12 01:28: the main bot's entries are also taken on paper, told in the main chat; the real trading is not changed
+        self.main_paper = MPAPER.MainPaper(KEYS.KeyConfig.from_cfg(cfg.get("main_paper")), self.journal, send_fn=lambda text: self.tg.send_paper(text),
+                                           news_pause=lambda t: self.macro_guard.evaluate(t).in_blackout,
+                                           candles=self.key_bot.candles)
+        self.tg.main_paper = self.main_paper
+        try:  # told once that it is in
+            if not self.journal.get_kv("mp_notice", "") and self.main_paper.cfg.enabled:
+                self.journal.set_kv("mp_notice", "1")
+                self.tg.enqueue_message("🔄 Бот обновлён: включён бумажный режим основного бота\n\n" + self.main_paper.panel())
+        except Exception as exc:
+            logger.warning("Main paper notice failed (no trading impact): %s", exc)
         self._news_lock = threading.Lock()
         self._news_running = False
         self._news_last_mono: Optional[float] = None
@@ -981,6 +993,7 @@ class VikaRunner:
             return
         now_ms = int(bar_close_ms) + 1000
         btc = {}
+        on_paper = []
         for st in oc.strategies:
             # Each strategy is isolated: an API error on one coin must not skip the others.
             try:
@@ -1006,11 +1019,18 @@ class VikaRunner:
                     continue
                 ev = SimpleNamespace(symbol=st.symbol, key=st.key, bar_ts=int(bar_close_ms) - M15_MS, close_price=px,
                                      final_signal=st.side, raw_signal=st.side, tier=1, rvol=0.0, retail_ls_z=0.0, funding_bps=0.0)
+                on_paper.append((st.symbol, 1 if str(st.side).upper() == "LONG" else -1, st.tf_min, str(st.key)))
                 pid = self.executor.open_signal(ev, own=st)
                 logger.info("OWN signal %s %s (%s) -> %s", st.symbol, st.side, st.key,
                             f"opened id={pid}" if pid is not None else f"skipped ({self.executor.last_skip_reason})")
             except Exception as exc:
                 logger.warning("Own-rules check failed for %s %s (other coins continue): %s", st.symbol, st.side, exc)
+        paper = getattr(self, "main_paper", None)
+        if paper is not None:
+            paper.feed(on_paper, int(bar_close_ms))
+            # the switched-off coins are taken on paper only, in their own thread: the real entries do not wait for them
+            off = [st for st in oc.strategies if not OWN.enabled(oc, self.journal, st)]
+            paper.feed_off(off, int(bar_close_ms), lambda sym, iv: fetch_history(self.client, sym, iv))
 
     def _fill_missing_open_position_bars(
         self, price_by_sym: Dict[str, Tuple[int, float]], now_ms: int
@@ -1207,7 +1227,7 @@ class VikaRunner:
                 logger.warning("Key bot notice failed (no trading impact): %s", exc)
 
         threading.Thread(target=RS.run_scheduler, name="reversal-clock", daemon=True,
-                         args=([self.rev_scanner, self.rev_scanner_1h, *self.rev_big.values(), self.rule_scanner, self.pattern_scanner, self.key_bot, self.key_bot_all, self.key_bot_5, self.key_bot_5_all, self.key_bot_half, self.key_bot_5_half, self.key_bot_stakan15, self.key_bot_miks], self._stop_evt)).start()
+                         args=([self.rev_scanner, self.rev_scanner_1h, *self.rev_big.values(), self.rule_scanner, self.pattern_scanner, self.key_bot, self.key_bot_all, self.key_bot_5, self.key_bot_5_all, self.key_bot_half, self.key_bot_5_half, self.key_bot_stakan15, self.key_bot_miks, self.main_paper], self._stop_evt)).start()
 
         while not self._stop_evt.is_set():
             stall_guard.beat()
@@ -1277,6 +1297,7 @@ class VikaRunner:
 
                     executor_skips: Dict[Tuple[str, str], str] = {}
                     opened_pairs: List[Tuple[str, str]] = []
+                    on_paper: List[Tuple[str, int, int, str]] = []
                     for ev in candidates:
                         ev_side = str(ev.final_signal or "")
                         if V7.night_blocks(self.executor.v7, self.journal, int(getattr(ev, "bar_ts", 0) or 0)):
@@ -1305,6 +1326,7 @@ class VikaRunner:
                             executor_skips[(str(ev.symbol), str(ev.final_signal or ""))] = "BTC_OVERSOLD_LONG"
                             logger.info("Skip %s LONG (%s): BTC 15m %%K=%.1f — BTC oversold, no long", ev.symbol, ev.key, self.last_btc_stochk)
                             continue
+                        on_paper.append((str(ev.symbol), 1 if str(ev.final_signal or "").upper() == "LONG" else -1, 15, str(ev.key)))
                         try:
                             pid = self.executor.open_signal(ev, btc_regime=btc_regime)
                             sig_side = str(ev.final_signal or "")
@@ -1322,6 +1344,11 @@ class VikaRunner:
                                 f"Ключ: <code>{ev.key}</code>\n"
                                 f"Причина: <code>{safe_err}</code>",
                             )
+
+                    for ev in [*long_evals.values(), *short_evals.values(), *q4_cands]:
+                        if getattr(ev, "off_signal", None):  # a switched-off key: on paper only
+                            on_paper.append((str(ev.symbol), 1 if ev.off_signal == "LONG" else -1, 15, str(ev.key)))
+                    self.main_paper.feed(on_paper, bar_close_ms)
 
                     self.diagnostics.record_scan(
                         bar_ts_ms=bar_close_ms,

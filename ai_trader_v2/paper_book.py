@@ -67,10 +67,20 @@ def follow(t: Dict[str, Any], k: np.ndarray, step_ms: int,
     """Closed candles after the entry: the finished trade, or None while it is open. What was touched first counts."""
     sd = t["side"]
     for x in k[k[:, 0] >= t["next"]]:
-        hit = first_touch(x, step_ms, sd, t["take"], t["stop"], t.get("at"), minutes)
+        # breakeven (only trades that carry "be" = [trigger %, lock %]): once armed, the stop stands in profit
+        stop = t["entry"] * (1 + sd * t["be"][1] / 100) if t.get("armed") else t["stop"]
+        hit = first_touch(x, step_ms, sd, t["take"], stop, t.get("at"), minutes)
         t["next"] = int(x[0]) + step_ms
         if hit:
-            return {**{a: b for a, b in t.items() if a != "next"}, "win": int(hit == "take"), "end": t["next"]}
+            done = {**{a: b for a, b in t.items() if a != "next"}, "win": int(hit == "take"), "end": t["next"]}
+            if hit == "stop" and t.get("armed"):
+                done.update(win=1, tp=float(t["be"][1]), sl=0.0, be_out=True)
+            return done
+        # armed for the candles after this one; a candle that began before the entry does not count
+        if t.get("be") and int(x[0]) >= t.get("at", 0):
+            best = x[2] if sd > 0 else x[3]
+            if sd * (best / t["entry"] - 1) * 100 >= t["be"][0]:
+                t["armed"] = True
     return None
 
 
@@ -209,7 +219,7 @@ class PaperBook:
         Returns the old trades whose result the recount changed."""
         with self._busy:
             changed = recount(self.journal, api, self.kv_done, self.kv_open, at_of, skip, self._lock)
-            seen: Dict[Tuple, Tuple[int, Optional[Dict[str, Any]]]] = {}
+            seen: Dict[Tuple, Tuple[int, Optional[Dict[str, Any]], bool]] = {}
             for t in self.open():
                 if slot <= t["next"]:
                     continue
@@ -222,15 +232,15 @@ class PaperBook:
                 except Exception as exc:
                     logger.info("Paper trade %s: %s", t["s"], exc)
                     continue
-                seen[self._key(t)] = (t["next"], row)
+                seen[self._key(t)] = (t["next"], row, bool(t.get("armed")))
             with self._lock:
                 still, done = [], self.done()
                 for t in self.open():
-                    nxt, row = seen.get(self._key(t), (t["next"], None))
+                    nxt, row, armed = seen.get(self._key(t), (t["next"], None, bool(t.get("armed"))))
                     if row is not None:
                         done.append(row)
                     elif slot - t["t"] <= KEEP_DAYS * DAY_MS:
-                        still.append({**t, "next": nxt})
+                        still.append({**t, "next": nxt, **({"armed": True} if armed else {})})
                 self.journal.set_kv(self.kv_done, json.dumps(done[-self.keep:]))
                 self.journal.set_kv(self.kv_open, json.dumps(still))
         return changed

@@ -1,0 +1,174 @@
+"""The main bot on paper (owner, 30.12.2026 01:28): the entries the main bot and its own-coin rules find are also taken on
+paper, with their own numbers: take 1.5%, stop 1.5%, the order book of the key bots with a 3x wall ahead and behind, the
+Bitcoin RSI(9) 20-80 guard, $400, 10% of the deposit a trade, leverage 15, no limit on the number of trades, a pause of a
+coin after its stop as on the main bot (72 hours, own rules without it). No access to the executor: nothing is opened on the exchange and the real trading is not changed."""
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, List, Tuple
+
+from ai_trader_v2 import key_bot as KB
+from ai_trader_v2 import own_rules as OWN
+from ai_trader_v2 import paper_book as PB
+from ai_trader_v2 import reversal_scanner as RS
+
+logger = logging.getLogger(__name__)
+
+SHARE = 0.10   # of the deposit in one trade
+BE = [1.0, 0.3]  # breakeven as on the main bot: at +1% the stop goes to +0.3%
+SL_PAUSE_MS = 72 * 3_600_000  # as on the main bot: after a stop no new entry by the main keys on the coin (own rules: no pause)
+OWN_MAX_MS = 72 * 3_600_000   # as on the main bot: an own-coin trade is closed by time
+TIMES = 3.0    # a wall ahead blocks and the wall behind is asked for from this many usual orders ("3-3")
+VARIANT = KB.Variant(KB.PACKS_FILE, "mp_on", "mp_slot", "mp_open", "mp_done", "mp_report", "mp_error",
+                     "Основной бот на бумаге", "📄", leverage=15, book_filter=True, wall_times=TIMES)
+
+Signal = Tuple[str, int, int, str]  # coin, side 1 / -1, candle minutes, key
+
+
+class MainPaper(KB.KeyBot):
+    def __init__(self, cfg: KB.KeyConfig, journal: Any, send_fn: Any, news_pause: Any = None, api: Any = None,
+                 candles: Any = None) -> None:
+        super().__init__(cfg, journal, send_fn, news_pause=news_pause, api=api, variant=VARIANT, candles=candles)
+        self._feeding = threading.Lock()
+
+    def feed(self, signals: List[Signal], slot: int) -> None:
+        """The signals of one candle close, looked at in a thread of its own. Never raises: the real trading goes on."""
+        try:
+            if signals and self.cfg.enabled and self.is_on():
+                threading.Thread(target=self._feed_safe, args=(list(signals), slot), name="main-paper", daemon=True).start()
+        except Exception as exc:
+            logger.warning("Main paper feed failed (no trading impact): %s", exc)
+
+    def feed_off(self, strategies: List[Any], bar_close_ms: int, history: Callable[[str, str], Any]) -> None:
+        """The own-coin rules that are switched off for real trading still give their entries to the paper book. Never raises."""
+        try:
+            due = [st for st in strategies if bar_close_ms % (st.tf_min * 60_000) == 0]
+            if due and self.cfg.enabled and self.is_on():
+                threading.Thread(target=self._off_safe, args=(due, bar_close_ms, history), name="main-paper-off", daemon=True).start()
+        except Exception as exc:
+            logger.warning("Main paper feed failed (no trading impact): %s", exc)
+
+    def _off_safe(self, strategies: List[Any], bar_close_ms: int, history: Callable[[str, str], Any]) -> None:
+        signals: List[Signal] = []
+        btc: Dict[str, Any] = {}
+        for st in strategies:
+            try:
+                iv = "60" if st.tf_min == 60 else "15"
+                if iv not in btc:
+                    btc[iv] = history(KB.BTC, iv)
+                hit = OWN.last_closed_signal(st, history(st.symbol, iv), btc[iv], bar_close_ms + 1000)
+                if hit and int(hit[0]) + st.tf_min * 60_000 == bar_close_ms:
+                    signals.append((st.symbol, 1 if st.side == "LONG" else -1, st.tf_min, str(st.key)))
+            except Exception as exc:
+                logger.info("Main paper %s: %s", st.symbol, exc)
+        if signals:
+            self._feed_safe(signals, bar_close_ms)
+
+    def _feed_safe(self, signals: List[Signal], slot: int) -> None:
+        try:
+            with self._feeding:
+                self.take(signals, slot)
+        except Exception as exc:
+            logger.warning("Main paper failed (no trading impact): %s", exc)
+
+    def take(self, signals: List[Signal], slot: int) -> List[Dict[str, Any]]:
+        if self.news_pause and self.news_pause(datetime.fromtimestamp(slot / 1000, tz=timezone.utc)):
+            return []
+        api = self.api or RS.BybitPublic(self.cfg.requests_per_sec)
+        k = self.candles.get(api, KB.BTC, 15, slot, KB.WINDOW)
+        k = k[k[:, 0] + KB.M15_MS <= slot]
+        if not len(k) or k[-1, 0] != slot - KB.M15_MS:
+            raise RuntimeError("нет закрытой свечи BTC 15 минут")
+        no_long, no_short = KB.guard_blocks(k[:, 4])
+        busy = {t["s"] for t in self.book.open()} | {t["s"] for t in self.queue()}
+        paused = {t["s"] for t in self.book.done() if not t["win"] and not t.get("manual") and slot - t["end"] < SL_PAUSE_MS}
+        found: List[Dict[str, Any]] = []
+        for sym, side, tf, key in signals:
+            if sym in busy or (sym in paused and not OWN.is_own_key(key)) or (no_long if side > 0 else no_short):
+                continue
+            try:
+                lean, price, walls, _reach = KB.book_lean(api, sym)
+            except Exception as exc:
+                logger.info("Main paper %s: %s", sym, exc)
+                continue
+            busy.add(sym)
+            row = PB.trade(sym, side, tf, KB.NAME, slot, price, price * (1 + side * self.cfg.take_pct / 100),
+                           price * (1 - side * self.cfg.stop_pct / 100), key=key, be=BE, ob=round(lean, 3),
+                           wall=round(walls[0 if side > 0 else 1], 1), at=int(time.time() * 1000),
+                           skip=KB.book_blocks(side, lean, walls, TIMES))
+            if row["skip"]:
+                self._queue_change(add=[{**row, "until": int(time.time() * 1000) + self.queue_ms()}])
+            else:
+                found.append(row)
+        self.book.add(found)
+        for text in KB.messages(found, slot, self.variant.mark, 15):
+            self.send_fn("<b>Основной бот на бумаге</b>\n" + text)
+        return found
+
+    def run(self, slot: int, fresh: bool = True) -> List[Dict[str, Any]]:
+        """It looks for nothing itself: at a candle close only the open paper trades are followed."""
+        api = self.api or RS.BybitPublic(self.cfg.requests_per_sec)
+        self._advance(api, slot)
+        self._time_exit(api, slot)
+        return []
+
+    def _time_exit(self, api: Any, now_ms: int) -> None:
+        late = lambda t: OWN.is_own_key(t.get("key", "")) and now_ms - t["t"] >= OWN_MAX_MS
+        if not OWN.time_exit_on(self.journal) or not any(late(t) for t in self.book.open()):
+            return
+        prices = api.prices()
+        with self.book._lock:
+            still, done = [], self.book.done()
+            for t in self.book.open():
+                p = prices.get(t["s"])
+                if not (p and late(t)):
+                    still.append(t)
+                    continue
+                move = round(t["side"] * (p / t["entry"] - 1) * 100, 3)
+                done.append({**{a: b for a, b in t.items() if a != "next"}, "win": int(move > 0), "tp": max(move, 0.0),
+                             "sl": max(-move, 0.0), "end": now_ms, "be_out": True, "by_time": True})
+            self.journal.set_kv(self.book.kv_done, json.dumps(done[-self.book.keep:]))
+            self.journal.set_kv(self.book.kv_open, json.dumps(still))
+
+    # ---- money: a tenth of the deposit a trade, so it grows and shrinks with it
+    def _money_of(self, rows: List[Dict[str, Any]]) -> float:
+        v, dep = self.variant, KB.DEPOSIT
+        for r in sorted(PB.current(rows), key=lambda r: r["end"]):
+            move = r["tp"] - (KB.COST_OTHER if r.get("manual") or r.get("be_out") else KB.COST_TAKE) if r["win"] else -r["sl"] - KB.COST_OTHER
+            dep += dep * SHARE * v.leverage * move / 100
+        return dep - KB.DEPOSIT
+
+    def most_open(self) -> int:
+        return 1_000_000  # owner: no limit on the number of trades
+
+    def money(self, prices: Any = None) -> str:
+        dep = self.deposit()
+        return (f"💰 <b>Депозит: ${dep:.2f}</b> (старт ${KB.DEPOSIT:.0f}, {(dep / KB.DEPOSIT - 1) * 100:+.2f}%)\n"
+                f"Сделка: {SHARE * 100:.0f}% депозита, плечо {self.variant.leverage}\n"
+                f"Открыто: {len(self.paper()[0])}, без ограничения")
+
+    def totals(self) -> str:
+        out = self.stats().replace("ИТОГИ КЛЮЧЕЙ", "ОСНОВНОЙ БОТ НА БУМАГЕ")
+        saved = sum(1 for r in self.paper()[1] if r.get("be_out") and not r.get("by_time"))
+        return out + (f"\nИз тейков вышли в безубыток (+{BE[1]:g}%): {saved}" if saved else "")
+
+    def panel(self) -> str:
+        return ("📄 <b>ОСНОВНОЙ БОТ НА БУМАГЕ</b>: " + ("включён" if self.is_on() else "выключен") + "\n"
+                f"Тейк {self.cfg.take_pct:g}%, стоп {self.cfg.stop_pct:g}%, безубыток: с +{BE[0]:g}% стоп на +{BE[1]:g}%, стакан, полки 3 и 3, RSI 9 биткоина 20-80. "
+                f"Депозит ${KB.DEPOSIT:.0f}, сделка {SHARE * 100:.0f}%, плечо {self.variant.leverage}. Выключенные монеты тоже. "
+                "После стопа по монете 72 часа без входов основных ключей (свои монеты без паузы), свои монеты закрываются через 72 часа, "
+                "как в основном боте. На бирже ничего не открывается.")
+
+    def report(self) -> List[str]:
+        """The open and the closed trades."""
+        try:
+            prices = (self.api or RS.BybitPublic(5)).prices()
+        except Exception as exc:
+            logger.info("Main paper prices: %s", exc)
+            prices = {}
+        open_, done = self.paper()
+        return PB.trades_text(open_, done, prices)

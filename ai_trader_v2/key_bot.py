@@ -88,6 +88,7 @@ class Variant:
     ban_stopped: bool = False        # a key whose trade ended in a stop is never used again, on any coin
     hide_stops: bool = False         # and that stop is taken out of the lists and totals (told apart under them)
     book_filter: bool = False        # a signal is taken only when the order book leans its way (book_lean)
+    wall_times: float = 0.0          # its own size of the wall ahead that blocks (0 = WALL_TIMES)
 
 
 STRONG = Variant(PACKS_FILE, "key_bot_on", "key_bot_slot", "key_bot_open_strong_v2", "key_bot_done_strong_v2",
@@ -502,11 +503,11 @@ QUEUE_AWAY_PCT = 1.0
 QUEUE_BOUNCE_PCT = 0.2
 
 
-def book_blocks(side: int, lean: float, walls: Tuple[float, float]) -> bool:
+def book_blocks(side: int, lean: float, walls: Tuple[float, float], wall_times: float = 0.0) -> bool:
     """The book says no: it leans against the trade, or a wall stands in its way, or no wall stands behind it to push the price
     off towards the take (owner, 2026-12-29 17:31): below the price for a long, above it for a short."""
     ahead, behind = walls if side > 0 else (walls[1], walls[0])
-    return bool(side * lean <= 0 or ahead >= WALL_TIMES or behind < SHELF_TIMES)
+    return bool(side * lean <= 0 or ahead >= (wall_times or WALL_TIMES) or behind < SHELF_TIMES)
 
 
 def side_of(codes: Tuple[int, int], fired: Tuple[bool, bool], pack: Tuple[np.ndarray, np.ndarray]) -> int:
@@ -627,7 +628,7 @@ class KeyBot:
                         self._queue_change(add=[t], drop=[t])
                     falling = (side * (t["entry"] - worst) / t["entry"] * 100 >= QUEUE_BOUNCE_PCT - 1e-9
                                and side * (price - worst) / worst * 100 < QUEUE_BOUNCE_PCT - 1e-9)
-                    if falling or book_blocks(side, lean, walls):
+                    if falling or book_blocks(side, lean, walls, self.variant.wall_times):
                         continue
             if not off and (sym in {x["s"] for x in self.book.open()} or len(self.paper()[0]) >= self.most_open()):
                 off = True
