@@ -18,6 +18,7 @@ from ai_trader_v2 import reversal_scanner as RS
 
 logger = logging.getLogger(__name__)
 
+HOUR_WAIT_MS = 60 * 60_000  # in the queue an hourly signal waits one candle of its own, a 15m one three (45 minutes)
 SHARE = 0.10   # of the deposit in one trade
 BE = [1.0, 0.3]  # breakeven as on the main bot: at +1% the stop goes to +0.3%
 SL_PAUSE_MS = 72 * 3_600_000  # as on the main bot: after a stop no new entry by the main keys on the coin (own rules: no pause)
@@ -101,7 +102,8 @@ class MainPaper(KB.KeyBot):
                            wall=round(walls[0 if side > 0 else 1], 1), at=int(time.time() * 1000),
                            skip=KB.book_blocks(side, lean, walls, TIMES))
             if row["skip"]:
-                self._queue_change(add=[{**row, "until": int(time.time() * 1000) + self.queue_ms()}])
+                wait = HOUR_WAIT_MS if tf == 60 else self.queue_ms()
+                self._queue_change(add=[{**row, "wait_ms": wait, "until": int(time.time() * 1000) + wait}])
             else:
                 found.append(row)
         self.book.add(found)

@@ -643,8 +643,10 @@ class KeyBot:
                 take = max(self.cfg.take_pct, min(first, reach[0 if side > 0 else 1]))
                 got = PB.trade(sym, side, t["tf"], NAME, t["t"], price, price * (1 + side * take / 100),
                                price * (1 - side * self.cfg.stop_pct / 100), key=t["key"], ob=round(lean, 3), wall=round(wall, 1),
-                               waited=max((now_ms - (t["until"] - self.queue_ms())) // 1000, 0), at=now_ms)
+                               waited=max((now_ms - (t["until"] - t.get("wait_ms", self.queue_ms()))) // 1000, 0), at=now_ms)
                 got["next"] = now_ms // step * step  # the candle of the entry is looked at too
+                if "be" in t:  # breakeven of the main bot's paper trades goes with the trade out of the queue
+                    got["be"] = t["be"]
                 self.book.add([got])
                 entered.append(got)
             self._queue_change(drop=[t])
