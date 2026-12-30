@@ -45,7 +45,7 @@ MIKS = KB.Variant(KB.PACKS_FILE, "miks_on", "miks_slot", "miks_open_r3", "miks_d
                   "Только стакан, тейк 1,5%", "📕", tf=5, leverage=15)
 # owner, 30.12 04:14: "Микс 2" - the same rules, the take 1.5% only, the shelf behind and the wall ahead 5 and 5. Its group: /miks2.
 MIKS2 = KB.Variant(KB.PACKS_FILE, "miks2_on", "miks2_slot", "miks2_open", "miks2_done", "miks2_report", "miks2_error",
-                   "Только стакан, тейк 1%, полки 5-5", "📗", tf=5, leverage=15)
+                   "Только стакан, тейк 1%, полка 5, стенка 3", "📗", tf=5, leverage=15)
 
 Book = Tuple[List[Tuple[float, float]], List[Tuple[float, float]]]  # (bids, asks) as (price, quantity)
 
@@ -121,7 +121,7 @@ class BookBot(KB.KeyBot):
     shelf = 5.0  # its own sizes of the shelf behind and the wall ahead; owner, 30.12 13:19: 5 and 5 here too (were 3 and 3)
     more = 2.0  # how many times the money of one side has to be the money of the other; owner, 30.12 12:41: 2 here too
     back = 0.01  # owner, 30.12 12:42: the shelf behind within 1% of the price (it was half a percent)
-    wall = 5.0
+    wall = 3.0  # owner, 30.12 14:27: "5-3", the shelf 5 and the wall 3
     name = "МИКС"
     free: frozenset = KB.ALWAYS_KEPT  # coins taken whatever their turnover; AXIS here too since 30.12 14:03
     jumpy_too = True  # takes the jumpy coins too; owner, 30.12 13:56: here as in Микс 2
@@ -292,7 +292,7 @@ class BookBot(KB.KeyBot):
 
     # ---- texts for the buttons
     def panel_head(self) -> str:
-        return (f"{self.variant.mark} <b>МИКС: бумажный бот только на стакане</b>\nБез ключей. Вход только при перевесе денег в стакане от 2 раз (для AXIS любой перевес), полка позади (в пределах 1%) и стенка впереди 5 и 5. Одна сделка на монету, тейк 1,5%: входит, только когда в стакане чисто до него. "
+        return (f"{self.variant.mark} <b>МИКС: бумажный бот только на стакане</b>\nБез ключей. Вход только при перевесе денег в стакане от 2 раз (для AXIS любой перевес), полка позади (в пределах 1%) от 5 обычных заявок, стенка впереди блокирует от 3. Одна сделка на монету, тейк 1,5%: входит, только когда в стакане чисто до него. "
                 f"Стоп {pct(self.cfg.stop_pct)}. Раз в минуту смотрит стаканы всех монет.\nЛимита на движение монеты за сутки нет. Дёрганые берёт. После стопа монета в бане 4 часа. Перед CPI/NFP/FOMC входов нет. Сделки на бирже не открываются.")
 
     def _report(self) -> Dict[str, Any]:
@@ -379,7 +379,7 @@ class BookBot2(BookBot):
     1% since 30.12 12:04; the trades of both count in one statistics and keep their own take."""
     takes = (1.0,)
     shelf = 5.0
-    wall = 5.0
+    wall = 3.0  # owner, 30.12 14:27: "5-3", the shelf 5 and the wall 3
     back = 0.01  # owner, 30.12 12:59: the shelf within 1% of the price here too (stop 1.5%)
     more = 2.0  # owner, 30.12 12:27: enter only with twice the money on one side within half a percent
     name = "МИКС 2"
@@ -441,4 +441,4 @@ class BookBot2(BookBot):
 
     def panel_head(self) -> str:
         return (f"{self.variant.mark} <b>МИКС 2: бумажный бот только на стакане</b>\nПравила те же, что у МИКСа, но тейк только 1%, перевес денег в стакане от 2 раз (для AXIS любой), "
-                f"стоп {pct(self.cfg.stop_pct)}, полка позади (в пределах 1%) и стенка впереди 5 и 5. Лимита на движение монеты за сутки нет, дёрганые берёт. Сделки на бирже не открываются.")
+                f"стоп {pct(self.cfg.stop_pct)}, полка позади (в пределах 1%) от 5 обычных заявок, стенка впереди блокирует от 3. Лимита на движение монеты за сутки нет, дёрганые берёт. Сделки на бирже не открываются.")

@@ -153,10 +153,10 @@ def test_miks2_takes_one_only_behind_a_shelf_of_five():
     now = 1_798_600_000_000
     cfg = KB.KeyConfig(enabled=True, stop_pct=1.5)
     bot = BB.BookBot2(cfg, Journal(), [].append, api=Api())
-    assert bot.takes == (1.0,) and bot.shelf == bot.wall == 5.0 and bot.variant.open != BB.MIKS.open
+    assert bot.takes == (1.0,) and (bot.shelf, bot.wall) == (5.0, 3.0) and bot.variant.open != BB.MIKS.open
     bot.run(now)
     assert all(t["tp"] == 1.0 and t["sl"] == 1.5 for t in bot.book.open())
-    assert "МИКС 2" in bot.stats() and "Депозит" in bot.money() and "плечо 15" in bot.money() and "5 и 5" in bot.panel_head()
+    assert "МИКС 2" in bot.stats() and "Депозит" in bot.money() and "плечо 15" in bot.money() and "блокирует от 3" in bot.panel_head()
     won = {"win": 1, "tp": 1.5, "sl": 1.5, "end": now, "t": now, "s": "AUSDT", "side": 1, "leg": 1.5}
     assert round(bot._money_of([won]), 2) == round(400 * 0.1 * 15 * (1.5 - KB.COST_TAKE) / 100, 2) and bot.most_open() > 1000
     one = BB.pct(1.0)
@@ -225,8 +225,8 @@ def test_miks_looks_for_the_shelf_within_one_percent():
     assert BB.BookBot.back == 0.01 and BB.BookBot2.back == 0.01
 
 
-def test_miks_wants_five_and_five():
-    assert BB.BookBot.shelf == BB.BookBot.wall == 5.0 and BB.BookBot.takes == (1.5,) and BB.BookBot.max_move == 0.0
+def test_miks_wants_shelf_five_and_wall_three():
+    assert (BB.BookBot.shelf, BB.BookBot.wall) == (5.0, 3.0) and BB.BookBot.takes == (1.5,) and BB.BookBot.max_move == 0.0
 
 
 def test_miks2_takes_the_jumpy_coins_too():
