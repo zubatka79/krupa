@@ -147,3 +147,23 @@ def test_miks_bans_a_coin_for_4_hours_after_its_stop():
 
     assert not set(after(KB.STOP_BAN_MS - 60_000)) & set(coins)
     assert set(after(KB.STOP_BAN_MS + 60_000)) == set(coins)
+
+
+def test_jumpy_coins_are_left_out_and_axis_is_kept():
+    calm = [[0, 100, 100.5, 99.5, 100, 1]] * 96
+    wild = [[0, 100, 102, 99.5, 100, 1]] * BB.JUMPY_COUNT + calm
+    assert BB.jumpy(wild) and not BB.jumpy(calm) and not BB.jumpy(wild[1:])
+
+    class Wild(Api):
+        def symbols(self):
+            return ["AUSDT", "WUSDT2", "AXISUSDT"]
+
+        def turnovers(self):
+            return {s: 2e6 for s in self.symbols()}
+
+        def klines(self, symbol, minutes, end, limit=200):
+            return super().klines(symbol, minutes, end, limit) if symbol in ("BTCUSDT", "AUSDT") else np.array(wild)
+
+    bot = BB.BookBot(KB.KeyConfig(enabled=True, stop_pct=1.5), Journal(), [].append, api=Wild())
+    assert sorted(bot.run(1_798_600_000_000)) == ["AUSDT", "AXISUSDT"]
+    assert "Дёрганые не берём: 1 (WUSDT2)" in bot.status()

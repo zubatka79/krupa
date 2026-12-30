@@ -33,6 +33,12 @@ MIN_TURNOVER = 1_000_000.0  # $ a day
 SYMBOLS_SEC = 3600.0
 MAX_DAY_MOVE = 10.0         # owner, 2026-12-29 21:37: no entry on a coin that rose or fell by more than this % in 24 hours
 M5_MS = 300_000
+# owner, 30.12 02:04: no entries on jumpy coins. Jumpy: in the last 24 hours this many 15-minute candles had a shadow
+# as long as the stop. Looked at once an hour with the list of coins. AXIS is always kept (owner, 02:01).
+JUMPY_BARS = 96
+JUMPY_SHADOW = 1.5         # % of the price
+JUMPY_COUNT = 5
+ALWAYS_KEPT = frozenset({"AXISUSDT"})
 
 
 DAY_PURGE = "miks_day_purge_1"
@@ -82,6 +88,16 @@ def pct(x: float) -> str:
     return f"{x:g}".replace(".", ",") + "%"
 
 
+def jumpy(k: Any) -> bool:
+    """True when the shadows of the candles [time, open, high, low, close, ...] reach the stop too often."""
+    long_ = 0
+    for row in k:
+        o, high, low, c = (float(x) for x in row[1:5])
+        if c > 0 and max(high - max(o, c), min(o, c) - low) / c * 100 >= JUMPY_SHADOW:
+            long_ += 1
+    return long_ >= JUMPY_COUNT
+
+
 def judge(book: Book, take_pct: float) -> Optional[Tuple[int, float, float]]:
     """(side, middle price, lean) when the book allows a trade with this take, else None."""
     bids, asks = book
@@ -115,6 +131,17 @@ class BookBot(KB.KeyBot):
         self._symbols: List[str] = []
         self._symbols_at = 0.0
         self._last = 0
+        self._jumpy: List[str] = []
+
+    @staticmethod
+    def _jumps(api: Any, symbol: str) -> bool:
+        if symbol in ALWAYS_KEPT:
+            return False
+        try:
+            return jumpy(api.klines(symbol, 15, int(time.time() * 1000) // KB.M15_MS * KB.M15_MS, JUMPY_BARS))
+        except Exception as exc:
+            logger.info("Book bot candles %s: %s", symbol, exc)
+            return False
 
     @staticmethod
     def _one(api: Any, symbol: str) -> Optional[Book]:
@@ -129,7 +156,11 @@ class BookBot(KB.KeyBot):
         now = time.monotonic()
         if not self._symbols or now - self._symbols_at > SYMBOLS_SEC:
             turn = api.turnovers()
-            self._symbols = [s for s in api.symbols() if s not in KB.REMOVED and s not in BANNED and turn.get(s, 0.0) >= MIN_TURNOVER]
+            found = [s for s in api.symbols() if s not in KB.REMOVED and s not in BANNED and turn.get(s, 0.0) >= MIN_TURNOVER]
+            with ThreadPoolExecutor(max_workers=max(self.cfg.workers, 1), thread_name_prefix="book-candles") as pool:
+                flags = list(pool.map(lambda s: self._jumps(api, s), found))
+            self._jumpy = [s for s, bad in zip(found, flags) if bad]
+            self._symbols = [s for s, bad in zip(found, flags) if not bad]
             self._symbols_at = now
         symbols = [s for s in self._symbols if s not in skip]
         with ThreadPoolExecutor(max_workers=max(self.cfg.workers, 1), thread_name_prefix="book-load") as pool:
@@ -226,7 +257,7 @@ class BookBot(KB.KeyBot):
         head = f"{self.variant.mark} <b>{when}</b> · стакан · входов {len(lines)} · на бумаге"
         for i in range(0, len(lines), 20):
             self.send_fn("\n".join([head] + lines[i:i + 20]))
-        self.journal.set_kv(self.variant.report, json.dumps({**report, "moved": len(moved.intersection(self._symbols)), "checked": len(data), "allowed": len(allowed), "passed": passed, "signals": len(entered),
+        self.journal.set_kv(self.variant.report, json.dumps({**report, "moved": len(moved.intersection(self._symbols)), "jumpy": self._jumpy, "checked": len(data), "allowed": len(allowed), "passed": passed, "signals": len(entered),
                                                              "stop": list(stop), "sec": int(time.time() - started)}))
         self.journal.set_kv(self.variant.error, "")
         return entered
@@ -234,7 +265,7 @@ class BookBot(KB.KeyBot):
     # ---- texts for the buttons
     def panel_head(self) -> str:
         return (f"{self.variant.mark} <b>МИКС: бумажный бот только на стакане</b>\nБез ключей. Одна сделка на монету: тейк 0,5%, 1% или 1,5%, самый большой, до которого в стакане чисто. "
-                f"Стоп {pct(self.cfg.stop_pct)}. Раз в минуту смотрит стаканы всех монет.\nМонеты, что за сутки выросли или упали больше чем на {pct(MAX_DAY_MOVE)}, не берёт. После стопа монета в бане 4 часа. Перед CPI/NFP/FOMC входов нет. Сделки на бирже не открываются.")
+                f"Стоп {pct(self.cfg.stop_pct)}. Раз в минуту смотрит стаканы всех монет.\nМонеты, что за сутки выросли или упали больше чем на {pct(MAX_DAY_MOVE)}, не берёт. Дёрганые (за сутки {JUMPY_COUNT} и больше свечей с тенью от {pct(JUMPY_SHADOW)}) тоже не берёт, кроме AXIS. После стопа монета в бане 4 часа. Перед CPI/NFP/FOMC входов нет. Сделки на бирже не открываются.")
 
     def _report(self) -> Dict[str, Any]:
         try:
@@ -266,6 +297,9 @@ class BookBot(KB.KeyBot):
             out.append(f"Проверка {when}: стаканов {r['checked']}, подошли {r['allowed']}, вошли {r['signals']}, за {r['sec']} с")
             if "moved" in r:
                 out.append(f"Не смотрели (за сутки больше {pct(MAX_DAY_MOVE)}): {r['moved']}")
+            if "jumpy" in r:
+                names = ", ".join(x.removesuffix("USDT") for x in r["jumpy"][:60])
+                out.append(f"Дёрганые не берём: {len(r['jumpy'])}" + (f" ({html.escape(names)})" if names else ""))
             if r.get("passed"):
                 out.append("Чисто до тейка: " + ", ".join(f"{pct(t)} у {n}" for t, n in zip(TAKES, r["passed"])))
             if any(r["stop"]):
