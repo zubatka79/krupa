@@ -152,9 +152,9 @@ def test_miks_bans_a_coin_for_4_hours_after_its_stop():
 
 
 def test_jumpy_coins_are_left_out_and_axis_is_kept():
-    calm = [[0, 100, 100.5, 99.5, 100, 1]] * 96
-    wild = [[0, 100, 102, 99.5, 100, 1]] * BB.JUMPY_COUNT + calm
-    assert BB.jumpy(wild) and not BB.jumpy(calm) and not BB.jumpy(wild[1:])
+    calm = [[0, 100, 100.4, 99.6, 100, 1]] * 96
+    wild = [[0, 100, 102, 99.5, 100, 1]] * KB.JUMPY_COUNT + calm
+    assert KB.jumpy(wild) and not KB.jumpy(calm) and not KB.jumpy(wild[1:])
 
     class Wild(Api):
         def symbols(self):

@@ -556,6 +556,42 @@ class Candles:
         return have
 
 
+# owner, 30.12 02:04-02:14: no paper bot enters a jumpy coin. Jumpy: in the last 24 hours JUMPY_COUNT 15-minute candles
+# had a shadow of JUMPY_SHADOW % of the price or more. AXIS is always kept.
+JUMPY_BARS = 96
+JUMPY_SHADOW = 0.5         # % of the price
+JUMPY_COUNT = 5
+ALWAYS_KEPT = frozenset({"AXISUSDT"})
+_JUMPY: Dict[str, Tuple[float, bool]] = {}  # coin -> (when looked, jumpy); shared by the bots, an hour old at most
+
+
+def jumpy(k: Any) -> bool:
+    """True when too many candles [time, open, high, low, close, ...] have a long shadow."""
+    long_ = 0
+    for row in k:
+        o, high, low, c = (float(x) for x in row[1:5])
+        if c > 0 and max(high - max(o, c), min(o, c) - low) / c * 100 >= JUMPY_SHADOW:
+            long_ += 1
+    return long_ >= JUMPY_COUNT
+
+
+def jumpy_now(api: Any, symbol: str) -> bool:
+    """A coin whose candles did not load is not held back."""
+    if symbol in ALWAYS_KEPT:
+        return False
+    now = time.monotonic()
+    had = _JUMPY.get(symbol)
+    if had and now - had[0] < 3600:
+        return had[1]
+    try:
+        flag = jumpy(api.klines(symbol, 15, int(time.time() * 1000) // M15_MS * M15_MS, JUMPY_BARS))
+    except Exception as exc:
+        logger.info("Candles for the shadows %s: %s", symbol, exc)
+        return False
+    _JUMPY[symbol] = (now, flag)
+    return flag
+
+
 # ---------------------------------------------------------------- background job
 class KeyBot:
     def __init__(self, cfg: KeyConfig, journal: Any, send_fn: Callable[[str], None],
@@ -609,6 +645,9 @@ class KeyBot:
             row = {a: b for a, b in t.items() if a not in ("until", "skip", "worst")}
             side, sym = t["side"], t["s"]
             if sym in self.removed:  # taken out while it waited
+                self._queue_change(drop=[t])
+                continue
+            if jumpy_now(api, sym):
                 self._queue_change(drop=[t])
                 continue
             off = (now_ms >= t["until"] or not self.is_on() or (side, t["key"]) in self.ban_stopped()
@@ -821,7 +860,7 @@ class KeyBot:
                 if not side:
                     return None
                 key = int(codes[0 if side > 0 else 1])
-                if (side, key) in banned:
+                if (side, key) in banned or jumpy_now(api, sym):
                     return None
                 price = float(k[-1, 4])
                 extra_fields: Dict[str, Any] = {"key": key}
