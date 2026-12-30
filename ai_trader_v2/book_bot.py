@@ -33,12 +33,6 @@ MIN_TURNOVER = 1_000_000.0  # $ a day
 SYMBOLS_SEC = 3600.0
 MAX_DAY_MOVE = 10.0         # owner, 2026-12-29 21:37: no entry on a coin that rose or fell by more than this % in 24 hours
 M5_MS = 300_000
-# owner, 30.12 02:04: no entries on jumpy coins. Jumpy: in the last 24 hours this many 15-minute candles had a shadow
-# of JUMPY_SHADOW or more. Looked at once an hour with the list of coins. AXIS is always kept (owner, 02:01).
-JUMPY_BARS = 96
-JUMPY_SHADOW = 1.0         # % of the price (owner, 30.12 02:13; the first version used the stop, 1.5)
-JUMPY_COUNT = 5
-ALWAYS_KEPT = frozenset({"AXISUSDT"})
 
 
 DAY_PURGE = "miks_day_purge_1"
@@ -88,16 +82,6 @@ def pct(x: float) -> str:
     return f"{x:g}".replace(".", ",") + "%"
 
 
-def jumpy(k: Any) -> bool:
-    """True when the shadows of the candles [time, open, high, low, close, ...] reach the stop too often."""
-    long_ = 0
-    for row in k:
-        o, high, low, c = (float(x) for x in row[1:5])
-        if c > 0 and max(high - max(o, c), min(o, c) - low) / c * 100 >= JUMPY_SHADOW:
-            long_ += 1
-    return long_ >= JUMPY_COUNT
-
-
 def judge(book: Book, take_pct: float) -> Optional[Tuple[int, float, float]]:
     """(side, middle price, lean) when the book allows a trade with this take, else None."""
     bids, asks = book
@@ -135,10 +119,10 @@ class BookBot(KB.KeyBot):
 
     @staticmethod
     def _jumps(api: Any, symbol: str) -> bool:
-        if symbol in ALWAYS_KEPT:
+        if symbol in KB.ALWAYS_KEPT:
             return False
         try:
-            return jumpy(api.klines(symbol, 15, int(time.time() * 1000) // KB.M15_MS * KB.M15_MS, JUMPY_BARS))
+            return KB.jumpy(api.klines(symbol, 15, int(time.time() * 1000) // KB.M15_MS * KB.M15_MS, KB.JUMPY_BARS))
         except Exception as exc:
             logger.info("Book bot candles %s: %s", symbol, exc)
             return False
@@ -265,7 +249,7 @@ class BookBot(KB.KeyBot):
     # ---- texts for the buttons
     def panel_head(self) -> str:
         return (f"{self.variant.mark} <b>МИКС: бумажный бот только на стакане</b>\nБез ключей. Одна сделка на монету: тейк 0,5%, 1% или 1,5%, самый большой, до которого в стакане чисто. "
-                f"Стоп {pct(self.cfg.stop_pct)}. Раз в минуту смотрит стаканы всех монет.\nМонеты, что за сутки выросли или упали больше чем на {pct(MAX_DAY_MOVE)}, не берёт. Дёрганые (за сутки {JUMPY_COUNT} и больше свечей с тенью от {pct(JUMPY_SHADOW)}) тоже не берёт, кроме AXIS. После стопа монета в бане 4 часа. Перед CPI/NFP/FOMC входов нет. Сделки на бирже не открываются.")
+                f"Стоп {pct(self.cfg.stop_pct)}. Раз в минуту смотрит стаканы всех монет.\nМонеты, что за сутки выросли или упали больше чем на {pct(MAX_DAY_MOVE)}, не берёт. Дёрганые (за сутки {KB.JUMPY_COUNT} и больше свечей с тенью от {pct(KB.JUMPY_SHADOW)}) тоже не берёт, кроме AXIS. После стопа монета в бане 4 часа. Перед CPI/NFP/FOMC входов нет. Сделки на бирже не открываются.")
 
     def _report(self) -> Dict[str, Any]:
         try:

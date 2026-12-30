@@ -133,6 +133,8 @@ class MainPaper(KB.KeyBot):
         for sym, side, tf, key in signals:
             if sym in busy or (sym in paused and not OWN.is_own_key(key)) or (no_long if side > 0 else no_short):
                 continue
+            if KB.jumpy_now(api, sym):
+                continue
             try:
                 lean, price, walls, _reach = KB.book_lean(api, sym)
             except Exception as exc:

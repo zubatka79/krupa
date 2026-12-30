@@ -88,3 +88,9 @@ def test_axis_is_taken_on_the_book_alone(monkeypatch):
     b.look_books(SLOT + 60_000)
     b.look_books(SLOT + 120_000)
     assert [(t["s"], t["key"]) for t in b.book.open()] == [("AXISUSDT", MP.BOOK_KEY)]
+
+
+def test_a_jumpy_coin_is_not_taken(monkeypatch):
+    b, _ = bot(monkeypatch, (0, 5.0))
+    monkeypatch.setattr(KB, "jumpy_now", lambda api, sym: True)
+    assert b.take([("BTCUSDT", 1, 15, "K1")], SLOT) == [] and b.queue() == []
