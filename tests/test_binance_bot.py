@@ -1,0 +1,124 @@
+import json
+
+import pytest
+
+from ai_trader_v2 import binance_public as BP
+from ai_trader_v2 import book_bot as BB
+from ai_trader_v2 import key_bot as KB
+from ai_trader_v2 import telegram_ui as TG
+from tests.test_key_bot import Journal
+
+NOW = 1_798_600_000_000
+
+
+class Reply:
+    def __init__(self, body, code=200, headers=None):
+        self.body, self.status_code, self.headers = body, code, headers or {}
+
+    def json(self):
+        return self.body
+
+
+class Session:
+    """Binance with one good coin, one thin, a share and a contract on its way out."""
+    asked = ()
+
+    def get(self, url, params=None, timeout=0):
+        self.asked = (*self.asked, url)
+        path = url.removeprefix(BP.BASE_URL)
+        if path == "/fapi/v1/exchangeInfo":
+            row = lambda s, **k: {"symbol": s + "USDT", "baseAsset": s, "quoteAsset": "USDT", "contractType": "PERPETUAL", "status": "TRADING", "underlyingType": "COIN", **k}
+            return Reply({"symbols": [row("GOOD"), row("THIN"), row("BTC"), row("OUT", status="SETTLING"), row("TSLA", contractType="TRADIFI_PERPETUAL", underlyingType="EQUITY")]})
+        if path == "/fapi/v1/ticker/24hr":
+            return Reply([{"symbol": "GOODUSDT", "quoteVolume": "5000000", "priceChangePercent": "2"}, {"symbol": "THINUSDT", "quoteVolume": "10", "priceChangePercent": "0"}])
+        if path == "/fapi/v1/depth":
+            bids = [[str(99.99 - i * 0.05), "3"] for i in range(45)]
+            bids[1][1] = "80"
+            return Reply({"bids": bids, "asks": [[str(100.01 + i * 0.05), "1"] for i in range(45)]})
+        if path == "/fapi/v1/klines":
+            step = {"5m": 300_000, "15m": 900_000, "1m": 60_000}[params["interval"]]
+            last = params["endTime"] // step * step
+            return Reply([[last - step * i, "100", "100.2", "99.8", str(100 + i % 2 * 0.1), "1", 0] for i in range(params["limit"])][::-1])
+        raise AssertionError(path)
+
+
+@pytest.fixture(autouse=True)
+def fast(monkeypatch):
+    monkeypatch.setattr(BP, "WEIGHT_MIN", 1e9)
+    monkeypatch.setattr(BP.BinancePublic, "_next", 0.0)
+    monkeypatch.setattr(BP.BinancePublic, "_blocked", 0.0)
+
+
+def test_it_trades_the_coins_of_binance_by_the_rules_of_miks():
+    sent, session = [], Session()
+    bot = BB.BinanceBot(KB.KeyConfig(enabled=True, stop_pct=1.5), Journal(), sent.append, api=BP.BinancePublic(session))
+    assert bot.run(NOW) == ["GOODUSDT"]
+    t = bot.book.open()[0]
+    assert t["side"] == 1 and (t["tp"], t["sl"]) == (1.5, 1.5)
+    assert "binance.com/en/futures/GOODUSDT" in sent[0] and "bybit" not in sent[0]
+    assert all(u.startswith("https://fapi.binance.com/") for u in session.asked)
+    same = ("takes", "shelf", "wall", "more", "back", "max_move", "jumpy_too")
+    assert all(getattr(BB.BinanceBot, a) == getattr(BB.BookBot, a) for a in same)
+    assert "BINANCE" in bot.panel_head() and "Binance" in bot.panel_head() and "Сделка: $2, плечо 15" in bot.money() and bot.most_open() == 200
+
+
+def test_only_closed_candles():
+    k = BP.BinancePublic(Session()).klines("GOODUSDT", 5, NOW, 10)
+    assert k[-1, 0] + 300_000 <= NOW and (k[1:, 0] > k[:-1, 0]).all()
+
+
+def test_it_stops_at_once_when_binance_says_too_many():
+    class Angry(Session):
+        n = 0
+
+        def get(self, *a, **k):
+            self.n += 1
+            return Reply({}, 429, {"Retry-After": "30"})
+
+    angry = Angry()
+    api = BP.BinancePublic(angry)
+    for _ in range(3):
+        with pytest.raises(RuntimeError):
+            api.prices()
+    assert angry.n == 1
+
+
+def test_its_records_and_its_group_are_its_own():
+    assert ("/binance", "binance_chat_id", "key_bot_binance") in TG.KEY_GROUPS
+    assert len({v.open for v in (BB.MIKS, BB.MIKS2, BB.BINANCE)}) == 3
+    for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
+        got = json.loads(KB.PACKS_FILE.with_name(name).read_text())["key_bot_binance"]
+        assert (got["take_pct"], got["stop_pct"]) == (1.5, 1.5)
+    asked = Session()
+    bot = BB.BinanceBot(KB.KeyConfig(enabled=True), Journal(), [].append, api=BP.BinancePublic(asked), linked=lambda: False)
+    assert bot.tick(NOW) is False and asked.asked == ()  # nothing is asked before the group is linked
+
+
+def test_the_record_of_a_coin_outlives_the_list_of_trades():
+    j = Journal()
+    bot = BB.BinanceBot(KB.KeyConfig(enabled=True, stop_pct=1.5), j, [].append, api=BP.BinancePublic(Session()))
+    row = lambda i, s, side, win: {"s": s, "side": side, "tf": 5, "name": "x", "t": NOW + i, "at": NOW + i, "end": NOW + i + 7_200_000, "tp": 1.5, "sl": 1.5, "win": win, "leg": 1.5}
+    j.set_kv(bot.book.kv_done, json.dumps([row(1, "AUSDT", 1, 1), row(2, "AUSDT", -1, 1), row(3, "BUSDT", 1, 0)]))
+    before = bot.coins()
+    assert (before["AUSDT"]["lt"], before["AUSDT"]["st"], before["BUSDT"]["ls"]) == (1, 1, 1)
+    bot.settle()
+    bot.settle()  # counted once
+    assert bot.coins() == before
+    assert abs(before["AUSDT"]["usd"] - 2 * 30 * (1.5 - KB.COST_TAKE) / 100) < 1e-3
+    j.set_kv(bot.book.kv_done, "[]")  # the old trades fell off the list
+    assert bot.coins() == before and abs(bot.deposit() - 400 - sum(c["usd"] for c in before.values())) < 1e-9
+    j.set_kv(bot.book.kv_done, json.dumps([row(9, "BUSDT", -1, 1)]))
+    assert bot.coins()["BUSDT"]["st"] == 1 and "Закрыто 4: тейк 3, стоп 1" in bot.stats()
+    text = bot.coins_list()[0]
+    assert text.index("<b>A</b>") < text.index("<b>B</b>") and "сделок 2: тейк 2, стоп 0" in text and "2.0 ч" in text
+
+
+def test_hundreds_of_coins_come_in_parts_and_have_a_button():
+    j = Journal()
+    bot = BB.BinanceBot(KB.KeyConfig(enabled=True, stop_pct=1.5), j, [].append, api=BP.BinancePublic(Session()))
+    j.set_kv(bot.book.kv_done, json.dumps([{"s": f"C{i}USDT", "side": 1, "tf": 5, "name": "x", "t": NOW, "end": NOW, "tp": 1.5, "sl": 1.5, "win": 1} for i in range(300)]))
+    parts = bot.coins_list()
+    assert len(parts) > 3 and all(len(p) < 4000 for p in parts) and sum(p.count("🟢") for p in parts) == 300
+    ui = TG.VikaTelegramUI.__new__(TG.VikaTelegramUI)
+    assert "key_coins" in str(ui._keys_kb(bot))
+    assert "key_coins" not in str(ui._keys_kb(BB.BookBot(KB.KeyConfig(enabled=True), Journal(), [].append)))

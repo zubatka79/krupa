@@ -21,6 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from ai_trader_v2 import binance_public as BP
 from ai_trader_v2 import key_bot as KB
 from ai_trader_v2 import paper_book as PB
 from ai_trader_v2 import reversal_scanner as RS
@@ -46,6 +47,9 @@ MIKS = KB.Variant(KB.PACKS_FILE, "miks_on", "miks_slot", "miks_open_r3", "miks_d
 # owner, 30.12 04:14: "Микс 2" - the same rules, the take 1.5% only, the shelf behind and the wall ahead 5 and 5. Its group: /miks2.
 MIKS2 = KB.Variant(KB.PACKS_FILE, "miks2_on", "miks2_slot", "miks2_open", "miks2_done", "miks2_report", "miks2_error",
                    "Только стакан, тейк 1%, полка 5, стенка 3", "📗", tf=5, leverage=15)
+# owner, 30.12 21:39: the rules of Микс on the coins of Binance futures. Its group: /binance. Paper only.
+BINANCE = KB.Variant(KB.PACKS_FILE, "bin_on", "bin_slot", "bin_open", "bin_done", "bin_report", "bin_error",
+                     "Binance, только стакан, тейк 1,5%", "📙", tf=5, leverage=15, stake=2.0)  # $2 a trade: owner, 30.12 21:47
 
 Book = Tuple[List[Tuple[float, float]], List[Tuple[float, float]]]  # (bids, asks) as (price, quantity)
 
@@ -442,3 +446,112 @@ class BookBot2(BookBot):
     def panel_head(self) -> str:
         return (f"{self.variant.mark} <b>МИКС 2: бумажный бот только на стакане</b>\nПравила те же, что у МИКСа, но тейк только 1%, перевес денег в стакане от 2 раз (для AXIS любой), "
                 f"стоп {pct(self.cfg.stop_pct)}, полка позади (в пределах 0,5%) от 5 обычных заявок, стенка впереди блокирует от 3. Лимита на движение монеты за сутки нет, дёрганые берёт. Сделки на бирже не открываются.")
+
+
+class BinanceBot(BookBot):
+    """The rules of "Микс" on Binance USDT futures: the books, the candles and Bitcoin's RSI are Binance's own."""
+    name = "BINANCE"
+    one_take = False  # it starts with one take, nothing to drop
+    take_price = True
+
+    def __init__(self, cfg: KB.KeyConfig, journal: Any, send_fn: Callable[[str], None],
+                 news_pause: Optional[Callable[[datetime], bool]] = None, api: Any = None,
+                 linked: Optional[Callable[[], bool]] = None) -> None:
+        def send(text: str) -> None:
+            send_fn(text.replace("https://www.bybit.com/trade/usdt/", "https://www.binance.com/en/futures/"))
+        super().__init__(cfg, journal, send, news_pause=news_pause, api=api or BP.BinancePublic(), linked=linked, variant=BINANCE)
+
+    def panel_head(self) -> str:
+        return super().panel_head().replace("МИКС: бумажный бот только на стакане", "BINANCE: бумажный бот только на стакане").replace(
+            "Раз в минуту смотрит стаканы всех монет.", "Монеты, стаканы и свечи фьючерсов Binance, все стаканы обходит за 3-5 минут.")
+
+    # ---- the record of every coin (owner, 30.12 21:55): never cut, while the list of closed trades keeps the newest ones only
+    COINS = "bin_coins"
+
+    def _result(self, t: Dict[str, Any]) -> float:
+        """$ of one closed trade; the stake is the same for all, so the coins can be compared."""
+        return KB.KeyBot._money_of(self, [t])
+
+    def _count(self, coins: Dict[str, Dict[str, Any]], t: Dict[str, Any]) -> None:
+        c = coins.setdefault(t["s"], {"usd": 0.0, "lt": 0, "ls": 0, "st": 0, "ss": 0, "hand": 0, "min": 0, "first": t["end"], "last": 0})
+        c["usd"] = round(c["usd"] + self._result(t), 4)
+        c["min"] += max(t["end"] - t.get("at", t["t"]), 0) // 60_000
+        c["first"], c["last"] = min(c["first"], t["end"]), max(c["last"], t["end"])
+        c["hand" if t.get("manual") else ("l" if t["side"] > 0 else "s") + ("t" if t["win"] else "s")] += 1
+
+    def _saved(self) -> Dict[str, Dict[str, Any]]:
+        return json.loads(self.journal.get_kv(self.COINS, "") or "{}")
+
+    def coins(self) -> Dict[str, Dict[str, Any]]:
+        """The record with the trades closed since it was last written."""
+        with self.book._lock:
+            coins, rows = self._saved(), self.book.done()
+        for t in rows:
+            if not t.get("counted"):
+                self._count(coins, t)
+        return coins
+
+    def settle(self) -> None:
+        """Every closed trade goes into the record of its coin once."""
+        with self.book._lock:
+            rows = self.book.done()
+            fresh = [t for t in rows if not t.get("counted")]
+            if not fresh:
+                return
+            coins = self._saved()
+            for t in fresh:
+                self._count(coins, t)
+                t["counted"] = 1
+            self.journal.set_kv(self.COINS, json.dumps(coins))
+            self.journal.set_kv(self.book.kv_done, json.dumps(rows))
+
+    def run(self, now_ms: int, fresh: bool = True) -> List[str]:
+        self.settle()
+        try:
+            return super().run(now_ms, fresh)
+        finally:
+            self.settle()
+
+    def most_open(self) -> int:
+        return KB.KeyBot.most_open(self)  # as many as the $400 pay for: 200
+
+    def deposit(self) -> float:
+        return KB.DEPOSIT + sum(c["usd"] for c in self.coins().values())
+
+    def money(self, prices: Optional[Dict[str, float]] = None) -> str:
+        dep = self.deposit()
+        return (f"💰 <b>Депозит: ${dep:.2f}</b> (старт ${KB.DEPOSIT:.0f}, {(dep / KB.DEPOSIT - 1) * 100:+.2f}%)\n"
+                f"Сделка: ${self.variant.stake:.0f}, плечо {self.variant.leverage}\n"
+                f"Открыто: {self.coins_open()}, максимум {self.most_open()}")
+
+    def stats(self) -> str:
+        coins = self.coins()
+        total = lambda *keys: sum(c[k] for c in coins.values() for k in keys)
+        wins, stops, hand, take = total("lt", "st"), total("ls", "ss"), total("hand"), self.takes[0]
+        need = (self.cfg.stop_pct + KB.COST_OTHER) / (take - KB.COST_TAKE + self.cfg.stop_pct + KB.COST_OTHER) * 100
+        dep = KB.DEPOSIT + total("usd")
+        out = [f"📊 <b>ИТОГИ {self.name} (на бумаге)</b>", f"Тейк {pct(take)}, стоп {pct(self.cfg.stop_pct)}, комиссии уже вычтены.", "",
+               f"Закрыто {wins + stops}: тейк {wins}, стоп {stops}. Ещё открыто {self.coins_open()}",
+               f"Лонги: тейк {total('lt')}, стоп {total('ls')}", f"Шорты: тейк {total('st')}, стоп {total('ss')}",
+               (f"Тейков из 100: {wins * 100 / (wins + stops):.0f}, для нуля нужно {need:.0f}" if wins + stops else f"Для нуля нужно {need:.0f} тейков из 100"),
+               f"Депозит: ${dep:.2f} ({(dep / KB.DEPOSIT - 1) * 100:+.2f}%)", f"Монет со сделками: {len(coins)}"]
+        return "\n".join(out + ([f"Закрыто вручную: {hand}"] if hand else []))
+
+    def coins_list(self) -> List[str]:
+        """The button: every coin since the launch, the best first, in parts Telegram takes."""
+        coins = sorted(self.coins().items(), key=lambda x: (-x[1]["usd"], x[0]))
+        if not coins:
+            return ["🪙 Закрытых сделок пока нет."]
+        parts = [f"🪙 <b>ВСЕ МОНЕТЫ С ЗАПУСКА: {len(coins)}</b>\nЛучшие сверху. Сделка ${self.variant.stake:.0f}, плечо {self.variant.leverage}, комиссии уже вычтены."]
+        for n, (sym, c) in enumerate(coins, 1):
+            wins, stops = c["lt"] + c["st"], c["ls"] + c["ss"]
+            trades = wins + stops + c["hand"]
+            hours = c["min"] / trades / 60
+            line = (f"\n{n}) {'🟢' if c['usd'] > 0 else '🔴'} <b>{html.escape(sym.removesuffix('USDT'))}</b>: {'+' if c['usd'] >= 0 else '−'}${abs(c['usd']):.2f}\n"
+                    f"сделок {trades}: тейк {wins}, стоп {stops}" + (f", вручную {c['hand']}" if c["hand"] else "")
+                    + f"\nлонги: тейк {c['lt']}, стоп {c['ls']}\nшорты: тейк {c['st']}, стоп {c['ss']}\nсделка длится в среднем {hours:.1f} ч")
+            if len(parts[-1]) + len(line) + 1 > PB.PART:
+                parts.append(line.lstrip())
+            else:
+                parts[-1] += "\n" + line
+        return parts
