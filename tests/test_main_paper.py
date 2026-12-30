@@ -142,3 +142,15 @@ def test_a_removed_trade_leaves_the_lists(monkeypatch):
     b.book.add([PB.trade("DOTUSDT", -1, 15, "K", at, 1.0, 0.985, 1.015), PB.trade("BTCUSDT", 1, 15, "K", at, 100.0, 101.5, 98.5)])
     b.drop_removed()
     assert [t["s"] for t in b.book.open()] == ["BTCUSDT"]
+
+
+def test_axis_has_no_breakeven_the_others_keep_it(monkeypatch):
+    from ai_trader_v2 import paper_book as PB
+    b, _ = bot(monkeypatch, (0, 8.0))
+    b.look_books(SLOT + 60_000)
+    b.take([("BTCUSDT", 1, 15, "K1")], SLOT)
+    assert {t["s"]: t["be"] for t in b.book.open()} == {"AXISUSDT": None, "BTCUSDT": [1.0, 0.3]}
+    b.journal.set_kv(b.book.kv_open, "[]")
+    b.book.add([PB.trade("AXISUSDT", 1, 15, "K", SLOT, 100.0, 101.5, 98.5, be=[1.0, 0.3], armed=True)])
+    b.drop_breakeven()
+    assert "be" not in b.book.open()[0] and "armed" not in b.book.open()[0]
