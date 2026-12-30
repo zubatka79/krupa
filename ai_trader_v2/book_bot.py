@@ -352,7 +352,7 @@ class BookBot2(BookBot):
     takes = (1.0,)
     shelf = 5.0
     wall = 5.0
-    back = 0.0  # its shelf stays within half a percent
+    back = 0.01  # owner, 30.12 12:59: the shelf within 1% of the price here too (stop 1.5%)
     more = 2.0  # owner, 30.12 12:27: enter only with twice the money on one side within half a percent
     name = "МИКС 2"
     free = KB.ALWAYS_KEPT  # owner, 30.12 12:35: AXIS without the turnover limit
@@ -430,4 +430,4 @@ class BookBot2(BookBot):
 
     def panel_head(self) -> str:
         return (f"{self.variant.mark} <b>МИКС 2: бумажный бот только на стакане</b>\nПравила те же, что у МИКСа, но тейк только 1%, перевес денег в стакане от 2 раз, "
-                f"стоп {pct(self.cfg.stop_pct)}, полка позади и стенка впереди 5 и 5. Лимита на движение монеты за сутки нет. Сделки на бирже не открываются.")
+                f"стоп {pct(self.cfg.stop_pct)}, полка позади (в пределах 1%) и стенка впереди 5 и 5. Лимита на движение монеты за сутки нет. Сделки на бирже не открываются.")
