@@ -123,6 +123,7 @@ class BookBot(KB.KeyBot):
     wall = 5.0
     name = "МИКС"
     free: frozenset = frozenset()  # coins taken whatever their turnover
+    jumpy_too = False  # takes the jumpy coins too
     take_price = False  # the price of the take is written in the message of the entry
     max_move = 0.0  # a coin that moved more than this % in 24 hours is left out (0 = no limit); owner, 30.12 13:18: off (was 10)
     one_take = True  # the trades of the removed accounts (0.5% and 1%) leave the records, once
@@ -179,7 +180,7 @@ class BookBot(KB.KeyBot):
             turn = api.turnovers()
             found = [s for s in api.symbols() if s not in KB.REMOVED and s not in BANNED and (s in self.free or turn.get(s, 0.0) >= MIN_TURNOVER)]
             with ThreadPoolExecutor(max_workers=max(self.cfg.workers, 1), thread_name_prefix="book-candles") as pool:
-                flags = list(pool.map(lambda s: self._jumps(api, s), found))
+                flags = list(pool.map(lambda s: not self.jumpy_too and self._jumps(api, s), found))
             self._jumpy = [s for s, bad in zip(found, flags) if bad]
             self._symbols = [s for s, bad in zip(found, flags) if not bad]
             self._symbols_at = now
@@ -322,7 +323,7 @@ class BookBot(KB.KeyBot):
             out.append(f"Проверка {when}: стаканов {r['checked']}, подошли {r['allowed']}, вошли {r['signals']}, за {r['sec']} с")
             if "moved" in r and self.max_move:
                 out.append(f"Не смотрели (за сутки больше {pct(MAX_DAY_MOVE)}): {r['moved']}")
-            if "jumpy" in r:
+            if "jumpy" in r and not self.jumpy_too:
                 names = ", ".join(x.removesuffix("USDT") for x in r["jumpy"][:60])
                 out.append(f"Дёрганые не берём: {len(r['jumpy'])}" + (f" ({html.escape(names)})" if names else ""))
             if r.get("passed"):
@@ -371,6 +372,7 @@ class BookBot2(BookBot):
     back = 0.01  # owner, 30.12 12:59: the shelf within 1% of the price here too (stop 1.5%)
     more = 2.0  # owner, 30.12 12:27: enter only with twice the money on one side within half a percent
     name = "МИКС 2"
+    jumpy_too = True  # owner, 30.12 13:50
     one_take = False  # its trades of the old 1.5% take were counted again and stay
     free = KB.ALWAYS_KEPT  # owner, 30.12 12:35: AXIS without the turnover limit
     take_price = True
@@ -447,4 +449,4 @@ class BookBot2(BookBot):
 
     def panel_head(self) -> str:
         return (f"{self.variant.mark} <b>МИКС 2: бумажный бот только на стакане</b>\nПравила те же, что у МИКСа, но тейк только 1%, перевес денег в стакане от 2 раз, "
-                f"стоп {pct(self.cfg.stop_pct)}, полка позади (в пределах 1%) и стенка впереди 5 и 5. Лимита на движение монеты за сутки нет. Сделки на бирже не открываются.")
+                f"стоп {pct(self.cfg.stop_pct)}, полка позади (в пределах 1%) и стенка впереди 5 и 5. Лимита на движение монеты за сутки нет, дёрганые берёт. Сделки на бирже не открываются.")
