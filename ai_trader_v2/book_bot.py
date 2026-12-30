@@ -7,7 +7,7 @@ The rule (the one of the order book bots):
   * the money waiting within 0.5% of the price leans to the side of the trade;
   * no order WALL_TIMES the usual one stands ahead as far as the take of the trade, and the book reaches that far;
   * an order SHELF_TIMES (3) the usual one stands within 0.5% behind.
-The strongest lean goes first. A coin is busy until its trade ended, at most 40 coins at once; the news pause and
+The strongest lean goes first. A coin is busy until its trade ended, no limit on the coins; the news pause and
 the RSI(9) guard of Bitcoin as on all paper bots.
 """
 from __future__ import annotations
@@ -42,7 +42,7 @@ ONE_TAKE = "miks_one_take_1"
 BANNED = frozenset({"BANANAUSDT", "BANANAS31USDT", "HAEDALUSDT", "METISUSDT", "YBUSDT", "UBUSDT", "ELSAUSDT", "FHEUSDT", "ARCUSDT", "MORPHOUSDT", "B3USDT"})  # MORPHO: owner, 30.12 01:10; ARC: 21:59; FHE: 21:47; HAEDAL: owner, 21:34; METIS: 21:37; YB: 21:40; UB: 21:41; ELSA: 21:46
 # owner, 20:59: with one trade a coin the statistics and the trades start from nothing (the _r3 lists; the old ones stay in the journal)
 MIKS = KB.Variant(KB.PACKS_FILE, "miks_on", "miks_slot", "miks_open_r3", "miks_done_r3", "miks_report", "miks_error",
-                  "Только стакан, тейк 1,5%", "📕", tf=5)
+                  "Только стакан, тейк 1,5%", "📕", tf=5, leverage=15)
 # owner, 30.12 04:14: "Микс 2" - the same rules, the take 1.5% only, the shelf behind and the wall ahead 5 and 5. Its group: /miks2.
 MIKS2 = KB.Variant(KB.PACKS_FILE, "miks2_on", "miks2_slot", "miks2_open", "miks2_done", "miks2_report", "miks2_error",
                    "Только стакан, тейк 1%, полки 5-5", "📗", tf=5, leverage=15)
@@ -117,6 +117,7 @@ RECOUNT_DONE = "miks2_recount_1pct"
 
 class BookBot(KB.KeyBot):
     takes: Tuple[float, ...] = TAKES
+    share = 0.1  # owner, 30.12 13:57: here too a tenth of the deposit a trade, leverage 15, no limit (was $10, x20, 40 coins)
     shelf = 5.0  # its own sizes of the shelf behind and the wall ahead; owner, 30.12 13:19: 5 and 5 here too (were 3 and 3)
     more = 2.0  # how many times the money of one side has to be the money of the other; owner, 30.12 12:41: 2 here too
     back = 0.01  # owner, 30.12 12:42: the shelf behind within 1% of the price (it was half a percent)
@@ -341,12 +342,21 @@ class BookBot(KB.KeyBot):
             out.append((take, rows, sum(t.get("leg") == take for t in open_), KB.DEPOSIT + self._money_of(rows)))
         return out
 
+    def _money_of(self, rows: List[Dict[str, Any]]) -> float:
+        dep = KB.DEPOSIT
+        for r in sorted(PB.current(rows), key=lambda r: r["end"]):
+            move = r["tp"] - (KB.COST_OTHER if r.get("manual") else KB.COST_TAKE) if r["win"] else -r["sl"] - KB.COST_OTHER
+            dep += dep * self.share * self.variant.leverage * move / 100
+        return dep - KB.DEPOSIT
+
+    def most_open(self) -> int:
+        return 1_000_000
+
     def money(self, prices: Optional[Dict[str, float]] = None) -> str:
-        many = len(self.takes) > 1
-        out = [f"💰 <b>Три счёта по ${KB.DEPOSIT:.0f}</b>" if many else f"💰 <b>Счёт ${KB.DEPOSIT:.0f}</b>"]
-        out += [f"тейк {pct(take)}: <b>${dep:.2f}</b>" for take, _rows, _open, dep in self._legs()]
-        out.append(f"Сделка: ${self.variant.stake:.0f}, плечо {self.variant.leverage}. Монет открыто: {self.coins_open()}, максимум {self.most_open()}")
-        return "\n".join(out)
+        dep = self.deposit()
+        return (f"💰 <b>Депозит: ${dep:.2f}</b> (старт ${KB.DEPOSIT:.0f}, {(dep / KB.DEPOSIT - 1) * 100:+.2f}%)\n"
+                f"Сделка: {self.share * 100:.0f}% депозита, плечо {self.variant.leverage}\n"
+                f"Открыто: {self.coins_open()}, без ограничения")
 
     def stats(self) -> str:
         out = [f"📊 <b>ИТОГИ {self.name} (на бумаге)</b>", f"Стоп у всех {pct(self.cfg.stop_pct)}, комиссии уже вычтены."]
@@ -376,7 +386,6 @@ class BookBot2(BookBot):
     free = KB.ALWAYS_KEPT  # owner, 30.12 12:35: AXIS without the turnover limit
     take_price = True
     max_move = 0.0  # owner, 30.12 04:21: no limit on the move of the day here
-    share = 0.1  # owner, 30.12 04:18: $400, a tenth of the deposit a trade, leverage 15, no limit on the trades
 
     def recount_take(self, api: Any, now_ms: int) -> None:
         """Owner, 30.12 12:04, once: every trade taken with the 1.5% take, closed or open, is counted again with 1% from its
@@ -424,22 +433,6 @@ class BookBot2(BookBot):
     def _legs(self) -> List[Tuple[float, List[Dict[str, Any]], int, float]]:
         open_, done = self.paper()
         return [(self.takes[0], done, len(open_), KB.DEPOSIT + self._money_of(done))]
-
-    def _money_of(self, rows: List[Dict[str, Any]]) -> float:
-        dep = KB.DEPOSIT
-        for r in sorted(PB.current(rows), key=lambda r: r["end"]):
-            move = r["tp"] - (KB.COST_OTHER if r.get("manual") else KB.COST_TAKE) if r["win"] else -r["sl"] - KB.COST_OTHER
-            dep += dep * self.share * self.variant.leverage * move / 100
-        return dep - KB.DEPOSIT
-
-    def most_open(self) -> int:
-        return 1_000_000
-
-    def money(self, prices: Optional[Dict[str, float]] = None) -> str:
-        dep = self.deposit()
-        return (f"💰 <b>Депозит: ${dep:.2f}</b> (старт ${KB.DEPOSIT:.0f}, {(dep / KB.DEPOSIT - 1) * 100:+.2f}%)\n"
-                f"Сделка: {self.share * 100:.0f}% депозита, плечо {self.variant.leverage}\n"
-                f"Открыто: {self.coins_open()}, без ограничения")
 
     def __init__(self, cfg: KB.KeyConfig, journal: Any, send_fn: Callable[[str], None],
                  news_pause: Optional[Callable[[datetime], bool]] = None, api: Any = None,
