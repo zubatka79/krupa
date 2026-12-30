@@ -119,3 +119,10 @@ def test_an_open_axis_trade_is_closed_by_the_minute(monkeypatch):
     rows.append([SLOT + 180_000, 100, 101.6, 100, 101.5, 1])
     b.watch_open(SLOT + 4 * 60_000)
     assert b.book.open() == [] and b.book.done()[-1]["win"] == 1
+
+
+def test_the_keys_of_the_main_bot_come_with_none_of_its_filters():
+    from types import SimpleNamespace as N
+    got = MP.raw_signals([N(symbol="A", key="K1", raw_signal="LONG", final_signal=None), N(symbol="B", key="K2", raw_signal="SHORT", final_signal=None),
+                          N(symbol="C", key="K3", raw_signal=None, final_signal=None)])
+    assert got == [("A", 1, 15, "K1"), ("B", -1, 15, "K2")]

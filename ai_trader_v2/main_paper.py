@@ -34,6 +34,12 @@ VARIANT = KB.Variant(KB.PACKS_FILE, "mp_on", "mp_slot", "mp_open", "mp_done", "m
 Signal = Tuple[str, int, int, str]  # coin, side 1 / -1, candle minutes, key
 
 
+def raw_signals(evals: List[Any]) -> List[Signal]:
+    """Owner, 30.12 03:15: what the main bot's keys gave, with none of the trading bot's filters (BTC regime, R3, hours,
+    funding and the rest) and switched-off keys too. The paper book's own rules still apply."""
+    return [(str(ev.symbol), 1 if ev.raw_signal == "LONG" else -1, 15, str(ev.key)) for ev in evals if getattr(ev, "raw_signal", None)]
+
+
 class MainPaper(KB.KeyBot):
     removed = frozenset()  # it has the coins of the main bot, NEAR too: the list of the key bots is not for it
 
@@ -237,7 +243,7 @@ class MainPaper(KB.KeyBot):
     def panel(self) -> str:
         return ("📄 <b>ОСНОВНОЙ БОТ НА БУМАГЕ</b>: " + ("включён" if self.is_on() else "выключен") + "\n"
                 f"Тейк {self.cfg.take_pct:g}%, стоп {self.cfg.stop_pct:g}%, безубыток: с +{BE[0]:g}% стоп на +{BE[1]:g}%, стакан, полки 3 и 3, RSI 9 биткоина 20-80. "
-                f"Депозит ${KB.DEPOSIT:.0f}, сделка {SHARE * 100:.0f}%, плечо {self.variant.leverage}. Выключенные монеты тоже. "
+                f"Депозит ${KB.DEPOSIT:.0f}, сделка {SHARE * 100:.0f}%, плечо {self.variant.leverage}. Выключенные монеты тоже. Фильтры основного бота на его ключи не накладываются, сигнал берётся прямо с ключа. "
                 "После стопа по монете 72 часа без входов основных ключей (свои монеты без паузы), свои монеты закрываются через 72 часа, "
                 "как в основном боте. AXIS без ключей, только по стакану (после стопа пауза 4 часа), её открытые сделки проверяются каждые 5 минут. На бирже ничего не открывается.")
 
