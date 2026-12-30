@@ -44,7 +44,7 @@ MIKS = KB.Variant(KB.PACKS_FILE, "miks_on", "miks_slot", "miks_open_r3", "miks_d
                   "Только стакан, тейки 0,5 / 1 / 1,5%", "📕", tf=5)
 # owner, 30.12 04:14: "Микс 2" - the same rules, the take 1.5% only, the shelf behind and the wall ahead 5 and 5. Its group: /miks2.
 MIKS2 = KB.Variant(KB.PACKS_FILE, "miks2_on", "miks2_slot", "miks2_open", "miks2_done", "miks2_report", "miks2_error",
-                   "Только стакан, тейк 1,5%, полки 5-5", "📗", tf=5, leverage=15)
+                   "Только стакан, тейк 1%, полки 5-5", "📗", tf=5, leverage=15)
 
 Book = Tuple[List[Tuple[float, float]], List[Tuple[float, float]]]  # (bids, asks) as (price, quantity)
 
@@ -107,6 +107,9 @@ def judge(book: Book, take_pct: float, shelf: float = 0.0, wall: float = 0.0) ->
     if max(ahead, default=0.0) >= (wall or KB.WALL_TIMES) * usual or max(behind, default=0.0) < (shelf or KB.SHELF_TIMES) * usual:
         return None
     return side, mid, (buy - sell) / (buy + sell + 1e-12)
+
+
+RECOUNT_DONE = "miks2_recount_1pct"
 
 
 class BookBot(KB.KeyBot):
@@ -184,6 +187,9 @@ class BookBot(KB.KeyBot):
             logger.warning("Book bot tick failed (no trading impact): %s", exc)
             return False
 
+    def recount_take(self, api: Any, now_ms: int) -> None:
+        pass
+
     def paper(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         open_, done = super().paper()
         return [t for t in open_ if t["s"] not in BANNED], [t for t in done if t["s"] not in BANNED]
@@ -208,6 +214,7 @@ class BookBot(KB.KeyBot):
             # owner, 21:47, once: the trades already taken on coins that moved more than the limit leave the records too
             self.purge({s for s, pc in api.day_changes().items() if abs(pc) > MAX_DAY_MOVE})
             self.journal.set_kv(DAY_PURGE, "1")
+        self.recount_take(api, now_ms)
         self.book.advance(api, now_ms // M5_MS * M5_MS)
         report = {"slot": now_ms, "paused": False, "checked": 0, "allowed": 0, "signals": 0, "stop": [False, False], "sec": 0}
         if self.news_pause and self.news_pause(datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc)):
@@ -335,14 +342,62 @@ class BookBot(KB.KeyBot):
 
 
 class BookBot2(BookBot):
-    """"Микс 2" (owner, 30.12 04:14): one take of 1.5%, the shelf and the wall 5 times the usual order."""
-    takes = (1.5,)
+    """"Микс 2" (owner, 30.12 04:14): one take, the shelf and the wall 5 times the usual order. The take was 1.5%,
+    1% since 30.12 12:04; the trades of both count in one statistics and keep their own take."""
+    takes = (1.0,)
     shelf = 5.0
     wall = 5.0
     name = "МИКС 2"
     take_price = True
     max_move = 0.0  # owner, 30.12 04:21: no limit on the move of the day here
     share = 0.1  # owner, 30.12 04:18: $400, a tenth of the deposit a trade, leverage 15, no limit on the trades
+
+    def recount_take(self, api: Any, now_ms: int) -> None:
+        """Owner, 30.12 12:04, once: every trade taken with the 1.5% take, closed or open, is counted again with 1% from its
+        own entry by the candles: what was touched first. The lists as they were are kept in the journal. A coin whose
+        candles did not load is tried again the next time."""
+        if self.journal.get_kv(RECOUNT_DONE, ""):
+            return
+        with self.book._busy:
+            old = {self.book.kv_done: self.book.done(), self.book.kv_open: self.book.open()}
+            for name, rows in old.items():
+                if not self.journal.get_kv(name + "_before_1pct", ""):
+                    self.journal.set_kv(name + "_before_1pct", json.dumps(rows))
+            done, still, failed = [], [], False
+            for name, rows in old.items():
+                for t in rows:
+                    closed = name == self.book.kv_done
+                    if t.get("leg") == self.takes[0]:
+                        (done if closed else still).append(t)
+                        continue
+                    row = {a: b for a, b in t.items() if a not in ("win", "end", "manual")}
+                    row.update(next=t["t"] // M5_MS * M5_MS, take=t["entry"] * (1 + t["side"] * self.takes[0] / 100),
+                               tp=self.takes[0], sl=round(t["side"] * (1 - t["stop"] / t["entry"]) * 100, 3),
+                               leg=self.takes[0], name="тейк " + pct(self.takes[0]), recounted="на новый тейк")
+                    slot = now_ms // M5_MS * M5_MS
+                    try:
+                        k = api.klines(t["s"], 5, slot, int(min((slot - row["next"]) // M5_MS + 2, 1000)))
+                        got = PB.follow(row, k, M5_MS, PB.minute_loader(api, t["s"])) if k is not None and len(k) else None
+                    except Exception as exc:
+                        logger.info("Book bot recount %s: %s", t["s"], exc)
+                        failed = True
+                        (done if closed else still).append(t)
+                        continue
+                    if got and not (t.get("manual") and got["end"] > t["end"]):
+                        done.append(got)
+                    elif closed:
+                        done.append(t)  # closed by hand before either level
+                    else:
+                        still.append(row)
+            with self.book._lock:
+                self.journal.set_kv(self.book.kv_done, json.dumps(done))
+                self.journal.set_kv(self.book.kv_open, json.dumps(still))
+            if not failed:
+                self.journal.set_kv(RECOUNT_DONE, "1")
+
+    def _legs(self) -> List[Tuple[float, List[Dict[str, Any]], int, float]]:
+        open_, done = self.paper()
+        return [(self.takes[0], done, len(open_), KB.DEPOSIT + self._money_of(done))]
 
     def _money_of(self, rows: List[Dict[str, Any]]) -> float:
         dep = KB.DEPOSIT
@@ -366,5 +421,5 @@ class BookBot2(BookBot):
         super().__init__(cfg, journal, send_fn, news_pause=news_pause, api=api, linked=linked, variant=MIKS2)
 
     def panel_head(self) -> str:
-        return (f"{self.variant.mark} <b>МИКС 2: бумажный бот только на стакане</b>\nПравила те же, что у МИКСа, но тейк только 1,5%, "
+        return (f"{self.variant.mark} <b>МИКС 2: бумажный бот только на стакане</b>\nПравила те же, что у МИКСа, но тейк только 1%, "
                 f"стоп {pct(self.cfg.stop_pct)}, полка позади и стенка впереди 5 и 5. Лимита на движение монеты за сутки нет. Сделки на бирже не открываются.")
