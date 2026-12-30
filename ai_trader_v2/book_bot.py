@@ -129,8 +129,9 @@ class BookBot(KB.KeyBot):
     max_move = 0.0  # a coin that moved more than this % in 24 hours is left out (0 = no limit); owner, 30.12 13:18: off (was 10)
     one_take = True  # the trades of the removed accounts (0.5% and 1%) leave the records, once
 
-    def _judge(self, book: Book, take_pct: float) -> Optional[Tuple[int, float, float]]:
-        return judge(book, take_pct, self.shelf, self.wall, self.more, self.back)
+    def _judge(self, sym: str, book: Book, take_pct: float) -> Optional[Tuple[int, float, float]]:
+        more = 0.0 if sym in KB.ALWAYS_KEPT else self.more  # owner, 30.12 14:01: AXIS without the "twice the money" rule
+        return judge(book, take_pct, self.shelf, self.wall, more, self.back)
 
     def __init__(self, cfg: KB.KeyConfig, journal: Any, send_fn: Callable[[str], None],
                  news_pause: Optional[Callable[[datetime], bool]] = None, api: Any = None,
@@ -251,10 +252,10 @@ class BookBot(KB.KeyBot):
         data = self.books(api, skip=moved)
         allowed = []
         for sym, book in data.items():
-            got = self._judge(book, self.takes[0])  # the nearest take has the easiest way: without it there is no other
+            got = self._judge(sym, book, self.takes[0])  # the nearest take has the easiest way: without it there is no other
             if got and not stop[0 if got[0] > 0 else 1]:
                 allowed.append((abs(got[2]), sym, got))
-        passed = [sum(self._judge(data[sym], take) is not None for _s, sym, _g in allowed) for take in self.takes]
+        passed = [sum(self._judge(sym, data[sym], take) is not None for _s, sym, _g in allowed) for take in self.takes]
         busy = {t["s"] for t in self.book.open()}
         busy |= {t["s"] for t in self.book.done()  # a stopped coin is banned for a while
                  if not t["win"] and not t.get("manual") and now_ms - t["end"] < KB.STOP_BAN_MS}
@@ -266,13 +267,13 @@ class BookBot(KB.KeyBot):
             if sym in busy:
                 continue
             book = self._one(api, sym)  # the whole reading takes a while: the price and the book of the entry are read again
-            now = self._judge(book, self.takes[0]) if book else None
+            now = self._judge(sym, book, self.takes[0]) if book else None
             if not now or now[0] != side:
                 continue
             _side, price, lean = now
             at = now_ms + int((time.time() - started) * 1000)
             sl = price * (1 - side * self.cfg.stop_pct / 100)
-            take = max(x for x in self.takes if self._judge(book, x))  # one trade a coin: the farthest clear take
+            take = max(x for x in self.takes if self._judge(sym, book, x))  # one trade a coin: the farthest clear take
             t = PB.trade(sym, side, 5, "тейк " + pct(take), at, price, price * (1 + side * take / 100), sl,
                          leg=take, ob=round(lean, 3), at=at)
             t["next"] = at // M5_MS * M5_MS  # the candle of the entry is looked at too
@@ -291,7 +292,7 @@ class BookBot(KB.KeyBot):
 
     # ---- texts for the buttons
     def panel_head(self) -> str:
-        return (f"{self.variant.mark} <b>МИКС: бумажный бот только на стакане</b>\nБез ключей. Вход только при перевесе денег в стакане от 2 раз, полка позади (в пределах 1%) и стенка впереди 5 и 5. Одна сделка на монету, тейк 1,5%: входит, только когда в стакане чисто до него. "
+        return (f"{self.variant.mark} <b>МИКС: бумажный бот только на стакане</b>\nБез ключей. Вход только при перевесе денег в стакане от 2 раз (для AXIS любой перевес), полка позади (в пределах 1%) и стенка впереди 5 и 5. Одна сделка на монету, тейк 1,5%: входит, только когда в стакане чисто до него. "
                 f"Стоп {pct(self.cfg.stop_pct)}. Раз в минуту смотрит стаканы всех монет.\nЛимита на движение монеты за сутки нет. Дёрганые берёт. После стопа монета в бане 4 часа. Перед CPI/NFP/FOMC входов нет. Сделки на бирже не открываются.")
 
     def _report(self) -> Dict[str, Any]:
@@ -440,5 +441,5 @@ class BookBot2(BookBot):
         super().__init__(cfg, journal, send_fn, news_pause=news_pause, api=api, linked=linked, variant=MIKS2)
 
     def panel_head(self) -> str:
-        return (f"{self.variant.mark} <b>МИКС 2: бумажный бот только на стакане</b>\nПравила те же, что у МИКСа, но тейк только 1%, перевес денег в стакане от 2 раз, "
+        return (f"{self.variant.mark} <b>МИКС 2: бумажный бот только на стакане</b>\nПравила те же, что у МИКСа, но тейк только 1%, перевес денег в стакане от 2 раз (для AXIS любой), "
                 f"стоп {pct(self.cfg.stop_pct)}, полка позади (в пределах 1%) и стенка впереди 5 и 5. Лимита на движение монеты за сутки нет, дёрганые берёт. Сделки на бирже не открываются.")
