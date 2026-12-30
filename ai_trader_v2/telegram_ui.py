@@ -1949,6 +1949,19 @@ class VikaTelegramUI:
     def send_paper(self, text: str, chat_id: Optional[str] = None) -> None:
         self.send_message(text, reply_markup=PAPER_KB, chat_id=chat_id)
 
+    def send_paper_report(self, parts: List[str], chat_id: Optional[str] = None) -> None:
+        """Open and closed trades in one message; a long list is split, the buttons only under the last."""
+        chunks: List[str] = []
+        for part in parts:
+            if chunks and len(chunks[-1]) + len(part) + 2 <= 4000:
+                chunks[-1] += "\n\n" + part
+            else:
+                chunks.append(part)
+        for chunk in chunks[:-1]:
+            self.send_message(chunk, chat_id=chat_id)
+        if chunks:
+            self.send_paper(chunks[-1], chat_id)
+
     def _handle_paper(self, cq: Dict[str, Any], cid: str, cdata: str) -> None:
         """The buttons of the main bot's paper book. They never touch the real trading."""
         bot = self.main_paper
@@ -1961,8 +1974,7 @@ class VikaTelegramUI:
             elif cdata == "mp_stats":
                 self.send_paper(bot.totals(), cid)
             elif cdata == "mp_trades":
-                for part in bot.report():
-                    self.send_paper(part, cid)
+                self.send_paper_report(bot.report(), cid)
             elif cdata == "mp_close":
                 self.send_message(f"Закрыть все бумажные сделки ({len(bot.book.open())}) по текущей цене?", chat_id=cid, reply_markup={"inline_keyboard": [[
                     {"text": "✅ Да, закрыть", "callback_data": "mp_close_yes"}, {"text": "Отмена", "callback_data": "mp_close_no"}]]})
@@ -2261,8 +2273,7 @@ class VikaTelegramUI:
         elif text == BTN_MACRO or cmd == "/macro" or "макро" in low or "паузы" in low:
             self.send_message(self.format_macro_and_pauses(), reply_markup=self._macro_inline_keyboard(), chat_id=cid)
         elif cmd == "/bumaga" and getattr(self, "main_paper", None) is not None:
-            for part in self.main_paper.report():
-                self.send_paper(part, cid)
+            self.send_paper_report(self.main_paper.report(), cid)
         elif text == self.btn_portfolio or cmd == "/portfolio" or "портфель" in low:
             self.send_message(self.format_portfolio(), chat_id=cid)
         elif text == BTN_HISTORY or cmd == "/history" or "история" in low:
