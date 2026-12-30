@@ -210,11 +210,15 @@ class MainPaper(KB.KeyBot):
                 "как в основном боте. AXIS без ключей, только по стакану (после стопа пауза 4 часа). На бирже ничего не открывается.")
 
     def report(self) -> List[str]:
-        """The open and the closed trades."""
+        """The open and the closed trades, then the deposit and what has been earned."""
         try:
             prices = (self.api or RS.BybitPublic(5)).prices()
         except Exception as exc:
             logger.info("Main paper prices: %s", exc)
             prices = {}
         open_, done = self.paper()
-        return PB.trades_text(open_, done, prices)
+        parts = PB.trades_text(open_, done, prices)
+        dep = self.deposit()
+        parts[-1] += (f"\n\n💰 <b>Депозит: ${dep:.2f}</b>\n"
+                      f"Заработано: {'+' if dep >= KB.DEPOSIT else '-'}${abs(dep - KB.DEPOSIT):.2f} (старт ${KB.DEPOSIT:.0f})")
+        return parts
