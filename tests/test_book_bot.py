@@ -212,7 +212,7 @@ def test_miks2_wants_twice_the_money_on_one_side():
 
 
 def test_axis_has_no_turnover_limit_in_miks2():
-    assert "AXISUSDT" in BB.BookBot2.free and not BB.BookBot.free
+    assert "AXISUSDT" in BB.BookBot2.free and "AXISUSDT" in BB.BookBot.free
 
 
 def test_miks_looks_for_the_shelf_within_one_percent():

@@ -123,7 +123,7 @@ class BookBot(KB.KeyBot):
     back = 0.01  # owner, 30.12 12:42: the shelf behind within 1% of the price (it was half a percent)
     wall = 5.0
     name = "МИКС"
-    free: frozenset = frozenset()  # coins taken whatever their turnover
+    free: frozenset = KB.ALWAYS_KEPT  # coins taken whatever their turnover; AXIS here too since 30.12 14:03
     jumpy_too = True  # takes the jumpy coins too; owner, 30.12 13:56: here as in Микс 2
     take_price = False  # the price of the take is written in the message of the entry
     max_move = 0.0  # a coin that moved more than this % in 24 hours is left out (0 = no limit); owner, 30.12 13:18: off (was 10)
@@ -384,7 +384,6 @@ class BookBot2(BookBot):
     more = 2.0  # owner, 30.12 12:27: enter only with twice the money on one side within half a percent
     name = "МИКС 2"
     one_take = False  # its trades of the old 1.5% take were counted again and stay
-    free = KB.ALWAYS_KEPT  # owner, 30.12 12:35: AXIS without the turnover limit
     take_price = True
     max_move = 0.0  # owner, 30.12 04:21: no limit on the move of the day here
 
