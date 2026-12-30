@@ -94,3 +94,10 @@ def test_a_jumpy_coin_is_not_taken(monkeypatch):
     b, _ = bot(monkeypatch, (0, 5.0))
     monkeypatch.setattr(KB, "jumpy_now", lambda api, sym: True)
     assert b.take([("BTCUSDT", 1, 15, "K1")], SLOT) == [] and b.queue() == []
+
+
+def test_a_thin_coin_is_held_back_and_axis_is_not():
+    api = type("A", (), {"turnovers": lambda self: {"THINUSDT": 40_000.0, "AXISUSDT": 10.0, "BIGUSDT": 2e6}})()
+    KB._TURNOVER[:] = [0.0, {}]
+    assert KB.jumpy_now(api, "THINUSDT") and not KB.jumpy_now(api, "AXISUSDT") and not KB.thin_now(api, "BIGUSDT")
+    KB._TURNOVER[:] = [0.0, {}]
