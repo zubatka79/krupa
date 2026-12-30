@@ -468,7 +468,7 @@ def load_extras(api: Any, symbol: str, at_ms: int) -> int:
 BOOK_BAND = 0.005  # the part of the book looked at: this far from the middle price on each side
 
 
-WALL_TIMES = 2.0  # a wall: one order this many times the usual (average) one of the book (owner, 2026-12-29 17:13)
+WALL_TIMES = 3.0  # a wall: one order this many times the usual (average) one of the book; 3 since 30.12 12:54 (it was 2)
 
 
 SHELF_TIMES = 3.0  # the wall behind the trade, that it pushes off from (owner, 2026-12-29 22:03: up from 2)
@@ -499,7 +499,7 @@ def book_lean(api: Any, symbol: str, ahead: float = 0.0, side: int = 0, back: fl
         shelf = max((p * q for p, q in rows if s * (p / mid - 1) >= -back - 1e-12), default=0.0) / (usual + 1e-12)
         walls = (walls[0], shelf) if s > 0 else (shelf, walls[1])
     reach = []
-    for rows in (asks, bids):
+    for rows in (all_asks, all_bids):
         far = [abs(p / mid - 1) * 100 for p, q in rows if abs(p / mid - 1) > BOOK_BAND and p * q >= WALL_TIMES * usual]
         reach.append(min(far, default=float("inf")))
     return (buy - sell) / (buy + sell + 1e-12), mid, walls, (reach[0], reach[1])
@@ -662,12 +662,14 @@ class KeyBot:
         return json.loads(self.journal.get_kv(self.variant.open + "_wait", "") or "[]")
 
     def more_of(self, symbol: str) -> float:
-        """How many times the money of the trade's side has to be the money of the other (0 = any excess)."""
-        return 0.0
+        """How many times the money of the trade's side has to be the money of the other (0 = any excess).
+        Owner, 30.12 12:55: twice on the key bots."""
+        return 2.0
 
     def book_of(self, api: Any, symbol: str, side: int = 0):
-        """The book of a signal; side 0 = the side the book leans to."""
-        return book_lean(api, symbol)
+        """The book of a signal; side 0 = the side the book leans to. No wall all the way to the take (owner, 30.12 12:54)."""
+        # owner, 30.12 12:55: with a stop of 1.5% the shelf behind is looked for within 1% of the price, else within half a percent
+        return book_lean(api, symbol, self.cfg.take_pct / 100, side, 0.01 if self.cfg.stop_pct >= 1.5 else 0.0)
 
     def wall_of(self, symbol: str) -> float:
         """The size of the wall ahead that blocks on this coin (0 = WALL_TIMES)."""
@@ -912,9 +914,9 @@ class KeyBot:
                 price = float(k[-1, 4])
                 extra_fields: Dict[str, Any] = {"key": key}
                 if self.variant.book_filter:
-                    lean, price, walls, _reach = book_lean(api, sym)  # in at the price of the moment the book was read
+                    lean, price, walls, _reach = self.book_of(api, sym, side)  # in at the price of the moment the book was read
                     wall = walls[0 if side > 0 else 1]
-                    extra_fields.update(ob=round(lean, 3), wall=round(wall, 1), skip=book_blocks(side, lean, walls),
+                    extra_fields.update(ob=round(lean, 3), wall=round(wall, 1), skip=book_blocks(side, lean, walls, self.wall_of(sym), self.shelf_of(sym), self.more_of(sym)),
                                         at=int(time.time() * 1000))
                 return PB.trade(sym, side, tf, NAME, slot, price, price * (1 + side * self.cfg.take_pct / 100),
                                 price * (1 - side * self.cfg.stop_pct / 100), **extra_fields)
