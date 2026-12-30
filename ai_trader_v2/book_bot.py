@@ -85,7 +85,7 @@ def pct(x: float) -> str:
     return f"{x:g}".replace(".", ",") + "%"
 
 
-def judge(book: Book, take_pct: float, shelf: float = 0.0, wall: float = 0.0) -> Optional[Tuple[int, float, float]]:
+def judge(book: Book, take_pct: float, shelf: float = 0.0, wall: float = 0.0, more: float = 0.0) -> Optional[Tuple[int, float, float]]:
     """(side, middle price, lean) when the book allows a trade with this take, else None."""
     bids, asks = book
     if not bids or not asks:
@@ -94,7 +94,7 @@ def judge(book: Book, take_pct: float, shelf: float = 0.0, wall: float = 0.0) ->
     near_bids = [p * q for p, q in bids if p >= mid * (1 - KB.BOOK_BAND)]
     near_asks = [p * q for p, q in asks if p <= mid * (1 + KB.BOOK_BAND)]
     buy, sell = sum(near_bids), sum(near_asks)
-    if buy == sell:
+    if buy == sell or max(buy, sell) < more * min(buy, sell):
         return None
     side = 1 if buy > sell else -1
     reach = take_pct / 100
@@ -115,13 +115,14 @@ RECOUNT_DONE = "miks2_recount_1pct"
 class BookBot(KB.KeyBot):
     takes: Tuple[float, ...] = TAKES
     shelf = 0.0  # its own sizes of the shelf behind and the wall ahead (0 = the ones of the order book bots)
+    more = 0.0  # how many times the money of one side has to be the money of the other (0 = any excess)
     wall = 3.0  # owner, 30.12 12:21: the wall ahead of Микс is 3 (it was 2)
     name = "МИКС"
     take_price = False  # the price of the take is written in the message of the entry
     max_move = MAX_DAY_MOVE  # a coin that moved more than this % in 24 hours is left out (0 = no limit)
 
     def _judge(self, book: Book, take_pct: float) -> Optional[Tuple[int, float, float]]:
-        return judge(book, take_pct, self.shelf, self.wall)
+        return judge(book, take_pct, self.shelf, self.wall, self.more)
 
     def __init__(self, cfg: KB.KeyConfig, journal: Any, send_fn: Callable[[str], None],
                  news_pause: Optional[Callable[[datetime], bool]] = None, api: Any = None,
@@ -347,6 +348,7 @@ class BookBot2(BookBot):
     takes = (1.0,)
     shelf = 5.0
     wall = 5.0
+    more = 2.0  # owner, 30.12 12:27: enter only with twice the money on one side within half a percent
     name = "МИКС 2"
     take_price = True
     max_move = 0.0  # owner, 30.12 04:21: no limit on the move of the day here
@@ -421,5 +423,5 @@ class BookBot2(BookBot):
         super().__init__(cfg, journal, send_fn, news_pause=news_pause, api=api, linked=linked, variant=MIKS2)
 
     def panel_head(self) -> str:
-        return (f"{self.variant.mark} <b>МИКС 2: бумажный бот только на стакане</b>\nПравила те же, что у МИКСа, но тейк только 1%, "
+        return (f"{self.variant.mark} <b>МИКС 2: бумажный бот только на стакане</b>\nПравила те же, что у МИКСа, но тейк только 1%, перевес денег в стакане от 2 раз, "
                 f"стоп {pct(self.cfg.stop_pct)}, полка позади и стенка впереди 5 и 5. Лимита на движение монеты за сутки нет. Сделки на бирже не открываются.")
