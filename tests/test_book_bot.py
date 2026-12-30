@@ -239,3 +239,11 @@ def test_miks2_takes_the_jumpy_coins_too():
     cfg = KB.KeyConfig(enabled=True, stop_pct=1.5)
     assert BB.BookBot(cfg, Journal(), [].append, api=Wild()).jumpy_too is True
     assert BB.BookBot2(cfg, Journal(), [].append, api=Wild()).run(1_798_600_000_000) == ["AUSDT"]
+
+
+def test_miks_axis_needs_no_double_money():
+    bot = BB.BookBot(KB.KeyConfig(enabled=True, stop_pct=1.5), Journal(), [].append, api=Api())
+    bids, asks = Api().get("", symbol="AUSDT")["b"], Api().get("", symbol="AUSDT")["a"]
+    book = ([(float(p), float(q)) for p, q in bids], [(float(p), float(q)) for p, q in asks])
+    bot.more = 1000.0
+    assert bot._judge("AUSDT", book, 1.5) is None and bot._judge("AXISUSDT", book, 1.5) is not None
