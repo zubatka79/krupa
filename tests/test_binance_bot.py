@@ -57,9 +57,9 @@ def test_it_trades_the_coins_of_binance_by_the_rules_of_miks():
     assert t["side"] == 1 and (t["tp"], t["sl"]) == (1.5, 1.5)
     assert "binance.com/en/futures/GOODUSDT" in sent[0] and "bybit" not in sent[0]
     assert all(u.startswith("https://fapi.binance.com/") for u in session.asked)
-    same = ("takes", "shelf", "wall", "more", "back", "share", "max_move", "jumpy_too")
+    same = ("takes", "shelf", "wall", "more", "back", "max_move", "jumpy_too")
     assert all(getattr(BB.BinanceBot, a) == getattr(BB.BookBot, a) for a in same)
-    assert "BINANCE" in bot.panel_head() and "Binance" in bot.panel_head() and "10% депозита, плечо 15" in bot.money()
+    assert "BINANCE" in bot.panel_head() and "Binance" in bot.panel_head() and "Сделка: $2, плечо 15" in bot.money() and bot.most_open() == 200
 
 
 def test_only_closed_candles():
@@ -92,3 +92,33 @@ def test_its_records_and_its_group_are_its_own():
     asked = Session()
     bot = BB.BinanceBot(KB.KeyConfig(enabled=True), Journal(), [].append, api=BP.BinancePublic(asked), linked=lambda: False)
     assert bot.tick(NOW) is False and asked.asked == ()  # nothing is asked before the group is linked
+
+
+def test_the_record_of_a_coin_outlives_the_list_of_trades():
+    j = Journal()
+    bot = BB.BinanceBot(KB.KeyConfig(enabled=True, stop_pct=1.5), j, [].append, api=BP.BinancePublic(Session()))
+    row = lambda i, s, side, win: {"s": s, "side": side, "tf": 5, "name": "x", "t": NOW + i, "at": NOW + i, "end": NOW + i + 7_200_000, "tp": 1.5, "sl": 1.5, "win": win, "leg": 1.5}
+    j.set_kv(bot.book.kv_done, json.dumps([row(1, "AUSDT", 1, 1), row(2, "AUSDT", -1, 1), row(3, "BUSDT", 1, 0)]))
+    before = bot.coins()
+    assert (before["AUSDT"]["lt"], before["AUSDT"]["st"], before["BUSDT"]["ls"]) == (1, 1, 1)
+    bot.settle()
+    bot.settle()  # counted once
+    assert bot.coins() == before
+    assert abs(before["AUSDT"]["usd"] - 2 * 30 * (1.5 - KB.COST_TAKE) / 100) < 1e-3
+    j.set_kv(bot.book.kv_done, "[]")  # the old trades fell off the list
+    assert bot.coins() == before and abs(bot.deposit() - 400 - sum(c["usd"] for c in before.values())) < 1e-9
+    j.set_kv(bot.book.kv_done, json.dumps([row(9, "BUSDT", -1, 1)]))
+    assert bot.coins()["BUSDT"]["st"] == 1 and "Закрыто 4: тейк 3, стоп 1" in bot.stats()
+    text = bot.coins_list()[0]
+    assert text.index("<b>A</b>") < text.index("<b>B</b>") and "сделок 2: тейк 2, стоп 0" in text and "2.0 ч" in text
+
+
+def test_hundreds_of_coins_come_in_parts_and_have_a_button():
+    j = Journal()
+    bot = BB.BinanceBot(KB.KeyConfig(enabled=True, stop_pct=1.5), j, [].append, api=BP.BinancePublic(Session()))
+    j.set_kv(bot.book.kv_done, json.dumps([{"s": f"C{i}USDT", "side": 1, "tf": 5, "name": "x", "t": NOW, "end": NOW, "tp": 1.5, "sl": 1.5, "win": 1} for i in range(300)]))
+    parts = bot.coins_list()
+    assert len(parts) > 3 and all(len(p) < 4000 for p in parts) and sum(p.count("🟢") for p in parts) == 300
+    ui = TG.VikaTelegramUI.__new__(TG.VikaTelegramUI)
+    assert "key_coins" in str(ui._keys_kb(bot))
+    assert "key_coins" not in str(ui._keys_kb(BB.BookBot(KB.KeyConfig(enabled=True), Journal(), [].append)))

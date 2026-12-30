@@ -662,6 +662,7 @@ class VikaTelegramUI:
                                     _hold_row(bot or self.key_bot),
                                     [{"text": "📋 Сделки", "callback_data": "key_trades"}, {"text": "📊 Итоги", "callback_data": "key_stats"}],
                                     *stops,
+                                    *([[{"text": "🪙 По монетам", "callback_data": "key_coins"}]] if hasattr(bot, "coins_list") else []),
                                     *([[{"text": "🗑 Выкинутые ключи", "callback_data": "key_banned"}]]
                                       if (bot or self.key_bot).variant.ban_stopped else []),
                                     [{"text": "🛠 Проверка", "callback_data": "key_check"}]]
@@ -794,6 +795,10 @@ class VikaTelegramUI:
             elif cdata == "key_stops":
                 self._answer_callback(cq["id"], "🧾 Собираю сделки")
                 for part in bot.stops_text():
+                    self.send_message(part, chat_id=cid)
+            elif cdata == "key_coins" and hasattr(bot, "coins_list"):
+                self._answer_callback(cq["id"], "🪙 Собираю монеты")
+                for part in bot.coins_list():
                     self.send_message(part, chat_id=cid)
             elif cdata == "key_banned":
                 self._answer_callback(cq["id"])
