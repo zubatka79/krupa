@@ -76,7 +76,7 @@ def test_miks_has_one_account_and_drops_the_removed_ones():
     bot.drop_legs()
     assert [(take, len(rows)) for take, rows, _o, _d in bot._legs()] == [(1.5, 1)] and [t["leg"] for t in bot.book.done()] == [1.5]
     assert journal.get_kv(bot.variant.done + "_before_one_take")  # the old lists are kept
-    assert "Тейк 1,5%" in bot.stats() and "стоп 1" in bot.stats() and "Счёт $400" in bot.money()
+    assert "Тейк 1,5%" in bot.stats() and "стоп 1" in bot.stats() and "старт $400" in bot.money() and "10% депозита, плечо 15" in bot.money() and bot.most_open() > 1000
     assert "стаканов 1" in bot.status() and "МИКС" in bot.panel_head()
     assert ("/miks", "miks_chat_id", "key_bot_miks") in TG.KEY_GROUPS
     for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
