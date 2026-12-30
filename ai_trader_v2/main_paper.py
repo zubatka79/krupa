@@ -58,6 +58,7 @@ class MainPaper(KB.KeyBot):
         self._watched = 0
         try:
             self.drop_removed()
+            self.drop_breakeven()
         except Exception as exc:
             logger.warning("Main paper: the removed trades stayed (no trading impact): %s", exc)
 
@@ -109,6 +110,14 @@ class MainPaper(KB.KeyBot):
                 done = self.book.done() + [row for _key, row in closed]
                 self.journal.set_kv(self.book.kv_done, json.dumps(done[-self.book.keep:]))
                 self.journal.set_kv(self.book.kv_open, json.dumps([t for t in self.book.open() if self.book._key(t) not in keys]))
+
+    def drop_breakeven(self) -> None:
+        """Owner, 30.12 11:54: no breakeven on BOOK_COINS (AXIS), for the trades already open too."""
+        with self.book._lock:
+            rows = self.book.open()
+            left = [{a: b for a, b in t.items() if a not in ("be", "armed")} if t["s"] in BOOK_COINS else t for t in rows]
+            if left != rows:
+                self.journal.set_kv(self.book.kv_open, json.dumps(left))
 
     def drop_removed(self) -> None:
         """Takes the trades the owner had removed (REMOVED) out of the lists, and so out of the statistics and the money."""
@@ -201,7 +210,7 @@ class MainPaper(KB.KeyBot):
                 continue
             busy.add(sym)
             row = PB.trade(sym, side, tf, KB.NAME, slot, price, price * (1 + side * self.cfg.take_pct / 100),
-                           price * (1 - side * self.cfg.stop_pct / 100), key=key, be=BE, ob=round(lean, 3),
+                           price * (1 - side * self.cfg.stop_pct / 100), key=key, be=None if sym in BOOK_COINS else BE, ob=round(lean, 3),
                            wall=round(walls[0 if side > 0 else 1], 1), at=int(time.time() * 1000),
                            skip=KB.book_blocks(side, lean, walls, TIMES, self.shelf_of(sym)))
             if row["skip"]:
@@ -263,7 +272,7 @@ class MainPaper(KB.KeyBot):
 
     def panel(self) -> str:
         return ("📄 <b>ОСНОВНОЙ БОТ НА БУМАГЕ</b>: " + ("включён" if self.is_on() else "выключен") + "\n"
-                f"Тейк {self.cfg.take_pct:g}%, стоп {self.cfg.stop_pct:g}%, безубыток: с +{BE[0]:g}% стоп на +{BE[1]:g}%, стакан: полка позади {SHELF:g}, стенка впереди {TIMES:g} (у AXIS полки 3 и 3), RSI 9 биткоина 20-80. "
+                f"Тейк {self.cfg.take_pct:g}%, стоп {self.cfg.stop_pct:g}%, безубыток: с +{BE[0]:g}% стоп на +{BE[1]:g}%, стакан: полка позади {SHELF:g}, стенка впереди {TIMES:g} (у AXIS полки 3 и 3 и без безубытка), RSI 9 биткоина 20-80. "
                 f"Депозит ${KB.DEPOSIT:.0f}, сделка {SHARE * 100:.0f}%, плечо {self.variant.leverage}. Выключенные монеты тоже. Фильтры основного бота на его ключи не накладываются, сигнал берётся прямо с ключа. "
                 "После стопа по монете 72 часа без входов основных ключей (свои монеты без паузы), свои монеты закрываются через 72 часа, "
                 "как в основном боте. AXIS без ключей, только по стакану (после стопа пауза 4 часа), её открытые сделки проверяются каждые 5 минут. На бирже ничего не открывается.")
