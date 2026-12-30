@@ -171,7 +171,7 @@ def test_jumpy_coins_are_left_out_and_axis_is_kept():
     assert "Дёрганые не берём: 1 (WUSDT2)" in bot.status()
 
 
-def test_miks2_takes_one_and_a_half_only_behind_a_shelf_of_five():
+def test_miks2_takes_one_only_behind_a_shelf_of_five():
     class Shelf(Api):
         def __init__(self, depth):
             self.depth = depth
@@ -183,16 +183,16 @@ def test_miks2_takes_one_and_a_half_only_behind_a_shelf_of_five():
     now = 1_798_600_000_000
     cfg = KB.KeyConfig(enabled=True, stop_pct=1.5)
     bot = BB.BookBot2(cfg, Journal(), [].append, api=Api())
-    assert bot.takes == (1.5,) and bot.shelf == bot.wall == 5.0 and bot.variant.open != BB.MIKS.open
+    assert bot.takes == (1.0,) and bot.shelf == bot.wall == 5.0 and bot.variant.open != BB.MIKS.open
     bot.run(now)
-    assert all(t["tp"] == 1.5 and t["sl"] == 1.5 for t in bot.book.open())
+    assert all(t["tp"] == 1.0 and t["sl"] == 1.5 for t in bot.book.open())
     assert "МИКС 2" in bot.stats() and "Депозит" in bot.money() and "плечо 15" in bot.money() and "5 и 5" in bot.panel_head()
     won = {"win": 1, "tp": 1.5, "sl": 1.5, "end": now, "t": now, "s": "AUSDT", "side": 1, "leg": 1.5}
     assert round(bot._money_of([won]), 2) == round(400 * 0.1 * 15 * (1.5 - KB.COST_TAKE) / 100, 2) and bot.most_open() > 1000
-    one = BB.pct(1.5)
-    assert one == "1,5%" and ("/miks2", "miks2_chat_id", "key_bot_miks2") in TG.KEY_GROUPS
+    one = BB.pct(1.0)
+    assert one == "1%" and ("/miks2", "miks2_chat_id", "key_bot_miks2") in TG.KEY_GROUPS
     for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
-        assert json.loads(KB.PACKS_FILE.with_name(name).read_text())["key_bot_miks2"]["take_pct"] == 1.5
+        assert json.loads(KB.PACKS_FILE.with_name(name).read_text())["key_bot_miks2"]["take_pct"] == 1.0
 
 
 def test_miks2_has_no_limit_on_the_move_of_the_day():
@@ -209,4 +209,25 @@ def test_miks2_writes_the_price_of_the_take():
     sent = []
     bot = BB.BookBot2(KB.KeyConfig(enabled=True, stop_pct=1.5), Journal(), sent.append, api=Api())
     bot.run(1_798_600_000_000)
-    assert "тейк 1,5% " + BB.RS._px(bot.book.open()[0]["take"]) + " · стоп" in sent[0]
+    assert "тейк 1% " + BB.RS._px(bot.book.open()[0]["take"]) + " · стоп" in sent[0]
+
+
+def test_miks2_counts_its_old_trades_again_with_one_percent():
+    import numpy as np
+    start = 1_798_600_200_000
+    old = lambda s, **more: {**BB.PB.trade(s, 1, 5, "тейк 1,5%", start, 100.0, 101.5, 98.5, leg=1.5, at=start), **more}
+
+    class Candles(Api):
+        def klines(self, sym, tf, end, limit):
+            high = {"AUSDT": 101.2, "BUSDT": 100.5, "CUSDT": 101.2}[sym]
+            low = 98.0 if sym == "CUSDT" else 99.8
+            return np.array([[start, 100, 100.2, low, 100, 1], [start + 300_000, 100, high, 99.8, 100, 1]], float)
+
+    bot = BB.BookBot2(KB.KeyConfig(enabled=True, stop_pct=1.5), Journal(), [].append, api=Candles())
+    bot.journal.set_kv(bot.book.kv_done, __import__("json").dumps([old("CUSDT", win=0, end=start + 300_000)]))
+    bot.journal.set_kv(bot.book.kv_open, __import__("json").dumps([old("AUSDT"), old("BUSDT")]))
+    bot.recount_take(bot.api, start + 3_600_000)
+    done = {t["s"]: t for t in bot.book.done()}
+    assert done["AUSDT"]["win"] == 1 and done["AUSDT"]["tp"] == 1.0 and done["CUSDT"]["win"] == 0
+    assert [(t["s"], t["take"], t["leg"]) for t in bot.book.open()] == [("BUSDT", 101.0, 1.0)]
+    assert "Закрыто 2: тейк 1, стоп 1" in bot.stats() and "пересчитана на новый тейк" in BB.PB._row(done["AUSDT"])
