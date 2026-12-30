@@ -27,7 +27,7 @@
   "r3_btc_rsi_filter": {"enabled": true, "period": 56, "threshold": 48.98, "bars": 1000, "min_bars": 600},
   "btc_chase_filter": {"enabled": true, "bars": 4, "max_move_pct": 0.7},
   "btc_oversold_long": {"enabled": true, "period": 14, "k_max": 26.05},
-  "mode_alerts": {"enabled": true, "r3": true},
+  "mode_alerts": {"enabled": false, "r3": true},
   "own_coins": {"enabled": true, "margin_pct": 15.0, "max_hold_hours": 72, "strategies": [
     {"symbol": "XLMUSDT", "side": "LONG", "tf_min": 15, "trig": "dz4.0", "filt": "below800", "sl_pct": 6.0, "tp_pct": 1.5, "be_pct": [1.0, 0.3]},
     {"symbol": "AAVEUSDT", "off": true, "side": "LONG", "tf_min": 60, "trig": "bb_ext2.5&pump16_0.03", "filt": "below800", "sl_pct": 6.0, "tp_pct": 1.5, "be_pct": [0, 0]},
