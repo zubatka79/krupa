@@ -1297,7 +1297,6 @@ class VikaRunner:
 
                     executor_skips: Dict[Tuple[str, str], str] = {}
                     opened_pairs: List[Tuple[str, str]] = []
-                    on_paper: List[Tuple[str, int, int, str]] = []
                     for ev in candidates:
                         ev_side = str(ev.final_signal or "")
                         if V7.night_blocks(self.executor.v7, self.journal, int(getattr(ev, "bar_ts", 0) or 0)):
@@ -1326,7 +1325,6 @@ class VikaRunner:
                             executor_skips[(str(ev.symbol), str(ev.final_signal or ""))] = "BTC_OVERSOLD_LONG"
                             logger.info("Skip %s LONG (%s): BTC 15m %%K=%.1f — BTC oversold, no long", ev.symbol, ev.key, self.last_btc_stochk)
                             continue
-                        on_paper.append((str(ev.symbol), 1 if str(ev.final_signal or "").upper() == "LONG" else -1, 15, str(ev.key)))
                         try:
                             pid = self.executor.open_signal(ev, btc_regime=btc_regime)
                             sig_side = str(ev.final_signal or "")
@@ -1345,10 +1343,8 @@ class VikaRunner:
                                 f"Причина: <code>{safe_err}</code>",
                             )
 
-                    for ev in [*long_evals.values(), *short_evals.values(), *q4_cands]:
-                        if getattr(ev, "off_signal", None):  # a switched-off key: on paper only
-                            on_paper.append((str(ev.symbol), 1 if ev.off_signal == "LONG" else -1, 15, str(ev.key)))
-                    self.main_paper.feed(on_paper, bar_close_ms)
+                    # the paper book takes what the keys gave, before every filter of the trading bot
+                    self.main_paper.feed(MPAPER.raw_signals([*long_evals.values(), *short_evals.values(), *q4_cands]), bar_close_ms)
 
                     self.diagnostics.record_scan(
                         bar_ts_ms=bar_close_ms,
