@@ -133,3 +133,12 @@ def test_the_shelf_behind_is_seven_for_every_coin_but_axis():
     assert not KB.book_blocks(-1, -0.2, (5.0, 1.0), MP.TIMES, 3.0)
     assert KB.book_blocks(-1, -0.2, (5.0, 1.0), MP.TIMES, 7.0)
     assert not KB.book_blocks(-1, -0.2, (8.0, 1.0), MP.TIMES, 7.0)
+
+
+def test_a_removed_trade_leaves_the_lists(monkeypatch):
+    from ai_trader_v2 import paper_book as PB
+    b, _ = bot(monkeypatch, (0, 8.0))
+    at = MP.REMOVED[0][1] + 3_600_000
+    b.book.add([PB.trade("DOTUSDT", -1, 15, "K", at, 1.0, 0.985, 1.015), PB.trade("BTCUSDT", 1, 15, "K", at, 100.0, 101.5, 98.5)])
+    b.drop_removed()
+    assert [t["s"] for t in b.book.open()] == ["BTCUSDT"]

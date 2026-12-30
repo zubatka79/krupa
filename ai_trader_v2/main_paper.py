@@ -41,6 +41,11 @@ def raw_signals(evals: List[Any]) -> List[Signal]:
     return [(str(ev.symbol), 1 if ev.raw_signal == "LONG" else -1, 15, str(ev.key)) for ev in evals if getattr(ev, "raw_signal", None)]
 
 
+# owner, 30.12 11:44: "delete this DOT from the statistics and from the trades" (the short of 30.12, stopped):
+# (coin, from ms, to ms) of the signal, 30.12 00:00 - 11:45 Warsaw
+REMOVED = (("DOTUSDT", 1_798_585_200_000, 1_798_627_500_000),)
+
+
 class MainPaper(KB.KeyBot):
     removed = frozenset()  # it has the coins of the main bot, NEAR too: the list of the key bots is not for it
 
@@ -51,6 +56,10 @@ class MainPaper(KB.KeyBot):
         self._book_at = 0
         self._book_busy = False
         self._watched = 0
+        try:
+            self.drop_removed()
+        except Exception as exc:
+            logger.warning("Main paper: the removed trades stayed (no trading impact): %s", exc)
 
     def tick(self, now_ms: int) -> bool:
         """The queue and the open trades as on the key bots; once a minute also the books of BOOK_COINS. Never raises."""
@@ -100,6 +109,14 @@ class MainPaper(KB.KeyBot):
                 done = self.book.done() + [row for _key, row in closed]
                 self.journal.set_kv(self.book.kv_done, json.dumps(done[-self.book.keep:]))
                 self.journal.set_kv(self.book.kv_open, json.dumps([t for t in self.book.open() if self.book._key(t) not in keys]))
+
+    def drop_removed(self) -> None:
+        """Takes the trades the owner had removed (REMOVED) out of the lists, and so out of the statistics and the money."""
+        with self.book._lock:
+            for name, rows in ((self.book.kv_done, self.book.done()), (self.book.kv_open, self.book.open())):
+                left = [t for t in rows if not any(t["s"] == s and a <= t["t"] < b for s, a, b in REMOVED)]
+                if len(left) != len(rows):
+                    self.journal.set_kv(name, json.dumps(left))
 
     def shelf_of(self, symbol: str) -> float:
         return TIMES if symbol in BOOK_COINS else SHELF
