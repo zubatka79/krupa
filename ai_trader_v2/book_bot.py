@@ -44,7 +44,7 @@ MIKS = KB.Variant(KB.PACKS_FILE, "miks_on", "miks_slot", "miks_open_r3", "miks_d
                   "Только стакан, тейки 0,5 / 1 / 1,5%", "📕", tf=5)
 # owner, 30.12 04:14: "Микс 2" - the same rules, the take 1.5% only, the shelf behind and the wall ahead 5 and 5. Its group: /miks2.
 MIKS2 = KB.Variant(KB.PACKS_FILE, "miks2_on", "miks2_slot", "miks2_open", "miks2_done", "miks2_report", "miks2_error",
-                   "Только стакан, тейк 1,5%, полки 5-5", "📗", tf=5)
+                   "Только стакан, тейк 1,5%, полки 5-5", "📗", tf=5, leverage=15)
 
 Book = Tuple[List[Tuple[float, float]], List[Tuple[float, float]]]  # (bids, asks) as (price, quantity)
 
@@ -338,6 +338,23 @@ class BookBot2(BookBot):
     shelf = 5.0
     wall = 5.0
     name = "МИКС 2"
+    share = 0.1  # owner, 30.12 04:18: $400, a tenth of the deposit a trade, leverage 15, no limit on the trades
+
+    def _money_of(self, rows: List[Dict[str, Any]]) -> float:
+        dep = KB.DEPOSIT
+        for r in sorted(PB.current(rows), key=lambda r: r["end"]):
+            move = r["tp"] - (KB.COST_OTHER if r.get("manual") else KB.COST_TAKE) if r["win"] else -r["sl"] - KB.COST_OTHER
+            dep += dep * self.share * self.variant.leverage * move / 100
+        return dep - KB.DEPOSIT
+
+    def most_open(self) -> int:
+        return 1_000_000
+
+    def money(self, prices: Optional[Dict[str, float]] = None) -> str:
+        dep = self.deposit()
+        return (f"💰 <b>Депозит: ${dep:.2f}</b> (старт ${KB.DEPOSIT:.0f}, {(dep / KB.DEPOSIT - 1) * 100:+.2f}%)\n"
+                f"Сделка: {self.share * 100:.0f}% депозита, плечо {self.variant.leverage}\n"
+                f"Открыто: {self.coins_open()}, без ограничения")
 
     def __init__(self, cfg: KB.KeyConfig, journal: Any, send_fn: Callable[[str], None],
                  news_pause: Optional[Callable[[datetime], bool]] = None, api: Any = None,

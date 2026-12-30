@@ -186,7 +186,9 @@ def test_miks2_takes_one_and_a_half_only_behind_a_shelf_of_five():
     assert bot.takes == (1.5,) and bot.shelf == bot.wall == 5.0 and bot.variant.open != BB.MIKS.open
     bot.run(now)
     assert all(t["tp"] == 1.5 and t["sl"] == 1.5 for t in bot.book.open())
-    assert "МИКС 2" in bot.stats() and "Счёт" in bot.money() and "5 и 5" in bot.panel_head()
+    assert "МИКС 2" in bot.stats() and "Депозит" in bot.money() and "плечо 15" in bot.money() and "5 и 5" in bot.panel_head()
+    won = {"win": 1, "tp": 1.5, "sl": 1.5, "end": now, "t": now, "s": "AUSDT", "side": 1, "leg": 1.5}
+    assert round(bot._money_of([won]), 2) == round(400 * 0.1 * 15 * (1.5 - KB.COST_TAKE) / 100, 2) and bot.most_open() > 1000
     one = BB.pct(1.5)
     assert one == "1,5%" and ("/miks2", "miks2_chat_id", "key_bot_miks2") in TG.KEY_GROUPS
     for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
