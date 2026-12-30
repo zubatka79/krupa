@@ -56,7 +56,7 @@ PACKS_ALL_FILE = Path(__file__).with_name("key_packs_all.npz")
 # taken out by the owner on 28.12.2026: jumpy coins, NEAR, the thin H and HOME
 REMOVED = frozenset(c + "USDT" for c in ("EVAA BTW AKE INIT JCT BLESS FIGHT SKYAI1 IDOL POWER O EDEN RIVER UAI ICNT PIEVERSE MMT "
                                         "ESPORTS Q STRK CAP CASHCAT JELLYJELLY AT NEAR H HOME "
-                                        "ARC").split())  # ARC: owner, 2026-12-29 22:01
+                                        "ARC B3").split())  # ARC: owner, 2026-12-29 22:01; B3: 30.12 01:59
 
 
 @dataclass(frozen=True)
@@ -608,7 +608,7 @@ class KeyBot:
         for t in self.queue():
             row = {a: b for a, b in t.items() if a not in ("until", "skip", "worst")}
             side, sym = t["side"], t["s"]
-            if sym in REMOVED:  # taken out while it waited
+            if sym in self.removed:  # taken out while it waited
                 self._queue_change(drop=[t])
                 continue
             off = (now_ms >= t["until"] or not self.is_on() or (side, t["key"]) in self.ban_stopped()
@@ -1052,9 +1052,11 @@ class KeyBot:
             out.append("⏸ <b>Новые сделки не берутся: включена защита</b>")
         return "\n".join(out)
 
+    removed = REMOVED  # coins this bot takes and shows nothing of
+
     def paper(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         """Removed coins are left out of the lists and totals; their open trades are still followed. So are DROPPED trades."""
-        keep = lambda rows: [t for t in rows if t["s"] not in REMOVED]
+        keep = lambda rows: [t for t in rows if t["s"] not in self.removed]
         done = [t for t in keep(self.book.done())
                 if (self.variant.done, t["s"], t.get("side"), t.get("end")) not in DROPPED and not self._hidden(t)
                 and t.get("t", self.variant.since) >= self.variant.since]

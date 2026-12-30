@@ -34,6 +34,8 @@ Signal = Tuple[str, int, int, str]  # coin, side 1 / -1, candle minutes, key
 
 
 class MainPaper(KB.KeyBot):
+    removed = frozenset()  # it has the coins of the main bot, NEAR too: the list of the key bots is not for it
+
     def __init__(self, cfg: KB.KeyConfig, journal: Any, send_fn: Any, news_pause: Any = None, api: Any = None,
                  candles: Any = None) -> None:
         super().__init__(cfg, journal, send_fn, news_pause=news_pause, api=api, variant=VARIANT, candles=candles)
