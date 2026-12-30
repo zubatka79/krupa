@@ -23,7 +23,7 @@ class Candles:
 
 
 def bot(monkeypatch, walls):
-    monkeypatch.setattr(KB, "book_lean", lambda api, sym, *a: (0.3, 100.0, walls, (9.0, 9.0)))
+    monkeypatch.setattr(KB, "book_lean", lambda api, sym, *a: (0.4, 100.0, walls, (9.0, 9.0)))
     sent = []
     return MP.MainPaper(KB.KeyConfig(enabled=True), Journal(), sent.append, api=object(), candles=Candles()), sent
 
@@ -190,3 +190,17 @@ def test_a_wall_near_the_take_is_in_the_way():
     up = KB.book_lean(Api(), "X", 0.015, 1)[2]
     down = KB.book_lean(Api(), "X", 0.015, -1)[2]
     assert near[0] < 2 and up[0] > 5 and up[1] == near[1] and down[0] == near[0]
+
+
+def test_money_twice_and_shelf_within_one_percent():
+    assert KB.book_blocks(1, 0.2, (1.0, 8.0), 5.0, 5.0, MP.MORE)        # 1.5 times: not enough
+    assert not KB.book_blocks(1, 1 / 3, (1.0, 8.0), 5.0, 5.0, MP.MORE)  # exactly twice
+    assert not KB.book_blocks(-1, -0.5, (8.0, 1.0), 5.0, 5.0, MP.MORE)
+    assert not KB.book_blocks(1, 0.01, (1.0, 8.0), 5.0, 5.0)            # the key bots: any excess
+
+    class Api:
+        def get(self, *a, **k):  # the only big bid stands 0.8% under the price
+            return {"b": [[99.99, 1], [99.2, 50]] + [[99.0 - i / 100, 1] for i in range(30)],
+                    "a": [[100.01 + i / 100, 1] for i in range(200)]}
+
+    assert KB.book_lean(Api(), "X", 0.015, 1)[2][1] < 5.0 <= KB.book_lean(Api(), "X", 0.015, 1, MP.BACK)[2][1]

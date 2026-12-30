@@ -474,7 +474,7 @@ WALL_TIMES = 2.0  # a wall: one order this many times the usual (average) one of
 SHELF_TIMES = 3.0  # the wall behind the trade, that it pushes off from (owner, 2026-12-29 22:03: up from 2)
 
 
-def book_lean(api: Any, symbol: str, ahead: float = 0.0, side: int = 0) -> Tuple[float, float, Tuple[float, float], Tuple[float, float]]:
+def book_lean(api: Any, symbol: str, ahead: float = 0.0, side: int = 0, back: float = 0.0) -> Tuple[float, float, Tuple[float, float], Tuple[float, float]]:
     """(lean, middle price, walls, reach), right now. Lean from -1 to 1: the money waiting to buy against the money waiting to sell within
     BOOK_BAND. Walls: the biggest order in the way of a long (above the price) and of a short (below), within BOOK_BAND, counted in
     usual orders. Reach: how far in %, above and below, the first wall beyond BOOK_BAND stands; infinity with no wall seen."""
@@ -493,6 +493,11 @@ def book_lean(api: Any, symbol: str, ahead: float = 0.0, side: int = 0) -> Tuple
         rows = all_asks if s > 0 else all_bids
         far_wall = max((p * q for p, q in rows if s * (p / mid - 1) <= way + 1e-12), default=0.0) / (usual + 1e-12)
         walls = (far_wall, walls[1]) if s > 0 else (walls[0], far_wall)
+    if back:  # the shelf behind is looked for up to `back` (a share of the price) instead of BOOK_BAND
+        s = side or (1 if buy > sell else -1)
+        rows = all_bids if s > 0 else all_asks
+        shelf = max((p * q for p, q in rows if s * (p / mid - 1) >= -back - 1e-12), default=0.0) / (usual + 1e-12)
+        walls = (walls[0], shelf) if s > 0 else (shelf, walls[1])
     reach = []
     for rows in (asks, bids):
         far = [abs(p / mid - 1) * 100 for p, q in rows if abs(p / mid - 1) > BOOK_BAND and p * q >= WALL_TIMES * usual]
@@ -511,11 +516,12 @@ QUEUE_BOUNCE_PCT = 0.2
 
 
 def book_blocks(side: int, lean: float, walls: Tuple[float, float], wall_times: float = 0.0,
-                shelf_times: float = 0.0) -> bool:
+                shelf_times: float = 0.0, more: float = 0.0) -> bool:
     """The book says no: it leans against the trade, or a wall stands in its way, or no wall stands behind it to push the price
     off towards the take (owner, 2026-12-29 17:31): below the price for a long, above it for a short."""
     ahead, behind = walls if side > 0 else (walls[1], walls[0])
-    return bool(side * lean <= 0 or ahead >= (wall_times or WALL_TIMES) or behind < (shelf_times or SHELF_TIMES))
+    short = bool(more) and side * lean < (more - 1) / (more + 1) - 1e-9  # the money of its side is not `more` times the other
+    return bool(short or side * lean <= 0 or ahead >= (wall_times or WALL_TIMES) or behind < (shelf_times or SHELF_TIMES))
 
 
 def side_of(codes: Tuple[int, int], fired: Tuple[bool, bool], pack: Tuple[np.ndarray, np.ndarray]) -> int:
@@ -655,6 +661,10 @@ class KeyBot:
         """The signals waiting for the book to clear the way; kept in the journal, so a restart does not lose them."""
         return json.loads(self.journal.get_kv(self.variant.open + "_wait", "") or "[]")
 
+    def more_of(self, symbol: str) -> float:
+        """How many times the money of the trade's side has to be the money of the other (0 = any excess)."""
+        return 0.0
+
     def book_of(self, api: Any, symbol: str, side: int = 0):
         """The book of a signal; side 0 = the side the book leans to."""
         return book_lean(api, symbol)
@@ -704,7 +714,7 @@ class KeyBot:
                         self._queue_change(add=[t], drop=[t])
                     falling = (side * (t["entry"] - worst) / t["entry"] * 100 >= QUEUE_BOUNCE_PCT - 1e-9
                                and side * (price - worst) / worst * 100 < QUEUE_BOUNCE_PCT - 1e-9)
-                    if falling or book_blocks(side, lean, walls, self.wall_of(sym), self.shelf_of(sym)):
+                    if falling or book_blocks(side, lean, walls, self.wall_of(sym), self.shelf_of(sym), self.more_of(sym)):
                         continue
             if not off and (sym in {x["s"] for x in self.book.open()} or len(self.paper()[0]) >= self.most_open()):
                 off = True
