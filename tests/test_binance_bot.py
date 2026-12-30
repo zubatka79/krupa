@@ -109,7 +109,7 @@ def test_the_record_of_a_coin_outlives_the_list_of_trades():
     assert bot.coins() == before and abs(bot.deposit() - 400 - sum(c["usd"] for c in before.values())) < 1e-9
     j.set_kv(bot.book.kv_done, json.dumps([row(9, "BUSDT", -1, 1)]))
     assert bot.coins()["BUSDT"]["st"] == 1 and "Закрыто 4: тейк 3, стоп 1" in bot.stats()
-    text = bot.coins_list()[0]
+    text = bot.coins_list()[1]
     assert text.index("<b>A</b>") < text.index("<b>B</b>") and "сделок 2: тейк 2, стоп 0" in text and "2.0 ч" in text
 
 
@@ -122,3 +122,14 @@ def test_hundreds_of_coins_come_in_parts_and_have_a_button():
     ui = TG.VikaTelegramUI.__new__(TG.VikaTelegramUI)
     assert "key_coins" in str(ui._keys_kb(bot))
     assert "key_coins" not in str(ui._keys_kb(BB.BookBot(KB.KeyConfig(enabled=True), Journal(), [].append)))
+
+
+def test_the_top_is_the_coins_that_earned_most_and_not_one_lucky_take():
+    j = Journal()
+    bot = BB.BinanceBot(KB.KeyConfig(enabled=True, stop_pct=1.5), j, [].append, api=BP.BinancePublic(Session()))
+    rows = lambda s, wins, stops: [{"s": s + "USDT", "side": 1, "tf": 5, "name": "x", "t": NOW + i, "end": NOW + i, "tp": 1.5, "sl": 1.5, "win": int(i < wins)} for i in range(wins + stops)]
+    j.set_kv(bot.book.kv_done, json.dumps(rows("LUCKY", 1, 0) + rows("GOOD", 6, 1) + rows("BEST", 9, 1) + rows("BAD", 1, 6)))
+    top = bot.coins_list()[0]
+    assert top.index("BEST") < top.index("GOOD") and "LUCKY" not in top and "BAD" not in top and "в плюсе 9 из 10" in top
+    j.set_kv(bot.book.kv_done, json.dumps(rows("LUCKY", 1, 0)))
+    assert "Пока рано" in bot.coins_list()[0]
