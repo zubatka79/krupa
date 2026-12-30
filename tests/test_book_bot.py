@@ -169,3 +169,25 @@ def test_jumpy_coins_are_left_out_and_axis_is_kept():
     bot = BB.BookBot(KB.KeyConfig(enabled=True, stop_pct=1.5), Journal(), [].append, api=Wild())
     assert sorted(bot.run(1_798_600_000_000)) == ["AUSDT", "AXISUSDT"]
     assert "Дёрганые не берём: 1 (WUSDT2)" in bot.status()
+
+
+def test_miks2_takes_one_and_a_half_only_behind_a_shelf_of_five():
+    class Shelf(Api):
+        def __init__(self, depth):
+            self.depth = depth
+
+        def get(self, path, **p):
+            bids, asks = book(depth=self.depth)
+            return {"b": bids, "a": asks}
+
+    now = 1_798_600_000_000
+    cfg = KB.KeyConfig(enabled=True, stop_pct=1.5)
+    bot = BB.BookBot2(cfg, Journal(), [].append, api=Api())
+    assert bot.takes == (1.5,) and bot.shelf == bot.wall == 5.0 and bot.variant.open != BB.MIKS.open
+    bot.run(now)
+    assert all(t["tp"] == 1.5 and t["sl"] == 1.5 for t in bot.book.open())
+    assert "МИКС 2" in bot.stats() and "Счёт" in bot.money() and "5 и 5" in bot.panel_head()
+    one = BB.pct(1.5)
+    assert one == "1,5%" and ("/miks2", "miks2_chat_id", "key_bot_miks2") in TG.KEY_GROUPS
+    for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
+        assert json.loads(KB.PACKS_FILE.with_name(name).read_text())["key_bot_miks2"]["take_pct"] == 1.5

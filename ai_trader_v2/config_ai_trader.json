@@ -102,6 +102,7 @@
   "key_bot_5_half": {"enabled": true, "take_pct": 0.5, "stop_pct": 1.0, "delay_sec": 100, "workers": 3},
   "key_bot_stakan15": {"enabled": true, "take_pct": 0.5, "stop_pct": 1.0, "delay_sec": 200, "workers": 3},
   "key_bot_miks": {"enabled": true, "take_pct": 0.5, "stop_pct": 1.5, "delay_sec": 60, "workers": 3},
+  "key_bot_miks2": {"enabled": true, "take_pct": 1.5, "stop_pct": 1.5, "delay_sec": 60, "workers": 3},
   "main_paper": {"enabled": true, "take_pct": 1.5, "stop_pct": 1.5, "delay_sec": 90},
   "news_watch": {"enabled": true, "model": "claude-haiku-5-5", "fallback_model": "claude-haiku-4-5", "max_llm_calls_per_day": 120, "max_headlines_per_call": 25, "lookback_hours": 6, "freeze_hours": [24, 72], "use_bybit_announcements": true, "poll_minutes": 5, "auto_freeze_hours": 2},
   "cooldown_bars_long": 2,
