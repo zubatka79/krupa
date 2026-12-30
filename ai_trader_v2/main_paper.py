@@ -30,7 +30,7 @@ OWN_MAX_MS = 72 * 3_600_000   # as on the main bot: an own-coin trade is closed 
 TIMES = 5.0    # BOOK_COINS: "5-5" too since 30.12 12:18 (was "3-3")
 SHELF = 5.0      # owner, 30.12 12:15: "5-5" for every coin but BOOK_COINS (they stay 3-3); the shelf behind was 7 from 11:43
 WALL = 5.0       # and the wall ahead that blocks
-MORE = 2.0       # owner, 30.12 12:32: the money of the trade's side within half a percent at least twice the other
+MORE = 0.0       # owner, 30.12 12:37: no "twice the money" here, any excess on the trade's side (it was 2 from 12:32)
 BACK = 0.01      # and the shelf behind is looked for within 1% of the price (it was half a percent)
 VARIANT = KB.Variant(KB.PACKS_FILE, "mp_on", "mp_slot", "mp_open", "mp_done", "mp_report", "mp_error",
                      "Основной бот на бумаге", "📄", leverage=15, book_filter=True, wall_times=TIMES)
@@ -311,7 +311,7 @@ class MainPaper(KB.KeyBot):
 
     def panel(self) -> str:
         return ("📄 <b>ОСНОВНОЙ БОТ НА БУМАГЕ</b>: " + ("включён" if self.is_on() else "выключен") + "\n"
-                f"Тейк {self.cfg.take_pct:g}%, стоп {self.cfg.stop_pct:g}%, безубыток: с +{BE[0]:g}% стоп на +{BE[1]:g}%, стакан: денег на стороне сделки от {MORE:g} раз больше, полка позади {SHELF:g} в пределах {BACK * 100:g}%, стенка впереди {WALL:g} на всём пути до тейка (у AXIS так же, только без безубытка), RSI 9 биткоина 20-80. "
+                f"Тейк {self.cfg.take_pct:g}%, стоп {self.cfg.stop_pct:g}%, безубыток: с +{BE[0]:g}% стоп на +{BE[1]:g}%, стакан: денег на стороне сделки больше, полка позади {SHELF:g} в пределах {BACK * 100:g}%, стенка впереди {WALL:g} на всём пути до тейка (у AXIS так же, только без безубытка), RSI 9 биткоина 20-80. "
                 f"Депозит ${KB.DEPOSIT:.0f}, сделка {SHARE * 100:.0f}%, плечо {self.variant.leverage}. Выключенные монеты тоже. Фильтры основного бота на его ключи не накладываются, сигнал берётся прямо с ключа. "
                 "После стопа по монете 72 часа без входов основных ключей (свои монеты без паузы), свои монеты закрываются через 72 часа, "
                 "как в основном боте. AXIS без ключей, только по стакану (после стопа пауза 4 часа), её открытые сделки проверяются каждые 5 минут. На бирже ничего не открывается.")
