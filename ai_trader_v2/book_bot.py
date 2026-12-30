@@ -42,6 +42,9 @@ BANNED = frozenset({"BANANAUSDT", "BANANAS31USDT", "HAEDALUSDT", "METISUSDT", "Y
 # owner, 20:59: with one trade a coin the statistics and the trades start from nothing (the _r3 lists; the old ones stay in the journal)
 MIKS = KB.Variant(KB.PACKS_FILE, "miks_on", "miks_slot", "miks_open_r3", "miks_done_r3", "miks_report", "miks_error",
                   "Только стакан, тейки 0,5 / 1 / 1,5%", "📕", tf=5)
+# owner, 30.12 04:14: "Микс 2" - the same rules, the take 1.5% only, the shelf behind and the wall ahead 5 and 5. Its group: /miks2.
+MIKS2 = KB.Variant(KB.PACKS_FILE, "miks2_on", "miks2_slot", "miks2_open", "miks2_done", "miks2_report", "miks2_error",
+                   "Только стакан, тейк 1,5%, полки 5-5", "📗", tf=5)
 
 Book = Tuple[List[Tuple[float, float]], List[Tuple[float, float]]]  # (bids, asks) as (price, quantity)
 
@@ -82,7 +85,7 @@ def pct(x: float) -> str:
     return f"{x:g}".replace(".", ",") + "%"
 
 
-def judge(book: Book, take_pct: float) -> Optional[Tuple[int, float, float]]:
+def judge(book: Book, take_pct: float, shelf: float = 0.0, wall: float = 0.0) -> Optional[Tuple[int, float, float]]:
     """(side, middle price, lean) when the book allows a trade with this take, else None."""
     bids, asks = book
     if not bids or not asks:
@@ -101,17 +104,25 @@ def judge(book: Book, take_pct: float) -> Optional[Tuple[int, float, float]]:
     ahead = [p * q for p, q in ahead_rows if side * (p / mid - 1) <= reach + 1e-12]
     behind = near_bids if side > 0 else near_asks
     usual = sum(p * q for p, q in bids + asks) / len(bids + asks)
-    if max(ahead, default=0.0) >= KB.WALL_TIMES * usual or max(behind, default=0.0) < KB.SHELF_TIMES * usual:
+    if max(ahead, default=0.0) >= (wall or KB.WALL_TIMES) * usual or max(behind, default=0.0) < (shelf or KB.SHELF_TIMES) * usual:
         return None
     return side, mid, (buy - sell) / (buy + sell + 1e-12)
 
 
 class BookBot(KB.KeyBot):
+    takes: Tuple[float, ...] = TAKES
+    shelf = 0.0  # its own sizes of the shelf behind and the wall ahead (0 = the ones of the order book bots)
+    wall = 0.0
+    name = "МИКС"
+
+    def _judge(self, book: Book, take_pct: float) -> Optional[Tuple[int, float, float]]:
+        return judge(book, take_pct, self.shelf, self.wall)
+
     def __init__(self, cfg: KB.KeyConfig, journal: Any, send_fn: Callable[[str], None],
                  news_pause: Optional[Callable[[datetime], bool]] = None, api: Any = None,
                  linked: Optional[Callable[[], bool]] = None, variant: KB.Variant = MIKS) -> None:
         super().__init__(cfg, journal, send_fn, news_pause=news_pause, api=api, linked=linked, variant=variant)
-        self.book.keep = PB.KEEP_DONE * len(TAKES)  # one list for three takes
+        self.book.keep = PB.KEEP_DONE * len(self.takes)  # one list for all takes
         self._symbols: List[str] = []
         self._symbols_at = 0.0
         self._last = 0
@@ -208,10 +219,10 @@ class BookBot(KB.KeyBot):
         data = self.books(api, skip=moved)
         allowed = []
         for sym, book in data.items():
-            got = judge(book, TAKES[0])  # the nearest take has the easiest way: without it there is no other
+            got = self._judge(book, self.takes[0])  # the nearest take has the easiest way: without it there is no other
             if got and not stop[0 if got[0] > 0 else 1]:
                 allowed.append((abs(got[2]), sym, got))
-        passed = [sum(judge(data[sym], take) is not None for _s, sym, _g in allowed) for take in TAKES]
+        passed = [sum(self._judge(data[sym], take) is not None for _s, sym, _g in allowed) for take in self.takes]
         busy = {t["s"] for t in self.book.open()}
         busy |= {t["s"] for t in self.book.done()  # a stopped coin is banned for a while
                  if not t["win"] and not t.get("manual") and now_ms - t["end"] < KB.STOP_BAN_MS}
@@ -223,13 +234,13 @@ class BookBot(KB.KeyBot):
             if sym in busy:
                 continue
             book = self._one(api, sym)  # the whole reading takes a while: the price and the book of the entry are read again
-            now = judge(book, TAKES[0]) if book else None
+            now = self._judge(book, self.takes[0]) if book else None
             if not now or now[0] != side:
                 continue
             _side, price, lean = now
             at = now_ms + int((time.time() - started) * 1000)
             sl = price * (1 - side * self.cfg.stop_pct / 100)
-            take = max(x for x in TAKES if judge(book, x))  # one trade a coin: the farthest clear take
+            take = max(x for x in self.takes if self._judge(book, x))  # one trade a coin: the farthest clear take
             t = PB.trade(sym, side, 5, "тейк " + pct(take), at, price, price * (1 + side * take / 100), sl,
                          leg=take, ob=round(lean, 3), at=at)
             t["next"] = at // M5_MS * M5_MS  # the candle of the entry is looked at too
@@ -285,7 +296,7 @@ class BookBot(KB.KeyBot):
                 names = ", ".join(x.removesuffix("USDT") for x in r["jumpy"][:60])
                 out.append(f"Дёрганые не берём: {len(r['jumpy'])}" + (f" ({html.escape(names)})" if names else ""))
             if r.get("passed"):
-                out.append("Чисто до тейка: " + ", ".join(f"{pct(t)} у {n}" for t, n in zip(TAKES, r["passed"])))
+                out.append("Чисто до тейка: " + ", ".join(f"{pct(t)} у {n}" for t, n in zip(self.takes, r["passed"])))
             if any(r["stop"]):
                 out.append("RSI биткоина на краю: " + ("лонги остановлены" if r["stop"][0] else "шорты остановлены"))
         return "\n".join(out)
@@ -294,19 +305,20 @@ class BookBot(KB.KeyBot):
         """(take, closed trades, open ones, deposit) of each take."""
         open_, done = self.paper()
         out = []
-        for take in TAKES:
+        for take in self.takes:
             rows = [t for t in done if t.get("leg") == take]
             out.append((take, rows, sum(t.get("leg") == take for t in open_), KB.DEPOSIT + self._money_of(rows)))
         return out
 
     def money(self, prices: Optional[Dict[str, float]] = None) -> str:
-        out = [f"💰 <b>Три счёта по ${KB.DEPOSIT:.0f}</b>"]
+        many = len(self.takes) > 1
+        out = [f"💰 <b>Три счёта по ${KB.DEPOSIT:.0f}</b>" if many else f"💰 <b>Счёт ${KB.DEPOSIT:.0f}</b>"]
         out += [f"тейк {pct(take)}: <b>${dep:.2f}</b>" for take, _rows, _open, dep in self._legs()]
         out.append(f"Сделка: ${self.variant.stake:.0f}, плечо {self.variant.leverage}. Монет открыто: {self.coins_open()}, максимум {self.most_open()}")
         return "\n".join(out)
 
     def stats(self) -> str:
-        out = ["📊 <b>ИТОГИ МИКС (на бумаге)</b>", f"Стоп у всех {pct(self.cfg.stop_pct)}, комиссии уже вычтены."]
+        out = [f"📊 <b>ИТОГИ {self.name} (на бумаге)</b>", f"Стоп у всех {pct(self.cfg.stop_pct)}, комиссии уже вычтены."]
         for take, rows, still, dep in self._legs():
             auto = [r for r in rows if not r.get("manual")]
             wins = sum(r["win"] for r in auto)
@@ -318,3 +330,20 @@ class BookBot(KB.KeyBot):
             if len(rows) > len(auto):
                 out.append(f"Закрыто вручную: {len(rows) - len(auto)}")
         return "\n".join(out)
+
+
+class BookBot2(BookBot):
+    """"Микс 2" (owner, 30.12 04:14): one take of 1.5%, the shelf and the wall 5 times the usual order."""
+    takes = (1.5,)
+    shelf = 5.0
+    wall = 5.0
+    name = "МИКС 2"
+
+    def __init__(self, cfg: KB.KeyConfig, journal: Any, send_fn: Callable[[str], None],
+                 news_pause: Optional[Callable[[datetime], bool]] = None, api: Any = None,
+                 linked: Optional[Callable[[], bool]] = None) -> None:
+        super().__init__(cfg, journal, send_fn, news_pause=news_pause, api=api, linked=linked, variant=MIKS2)
+
+    def panel_head(self) -> str:
+        return (f"{self.variant.mark} <b>МИКС 2: бумажный бот только на стакане</b>\nПравила те же, что у МИКСа, но тейк только 1,5%, "
+                f"стоп {pct(self.cfg.stop_pct)}, полка позади и стенка впереди 5 и 5. Сделки на бирже не открываются.")
