@@ -471,7 +471,7 @@ BOOK_BAND = 0.005  # the part of the book looked at: this far from the middle pr
 WALL_TIMES = 3.0  # a wall: one order this many times the usual (average) one of the book; 3 since 30.12 12:54 (it was 2)
 
 
-SHELF_TIMES = 3.0  # the wall behind the trade, that it pushes off from (owner, 2026-12-29 22:03: up from 2)
+SHELF_TIMES = 5.0  # the wall behind the trade, that it pushes off from; owner, 30.12 14:38: "5-3" on the key bots too (was 3)
 
 
 def book_lean(api: Any, symbol: str, ahead: float = 0.0, side: int = 0, back: float = 0.0) -> Tuple[float, float, Tuple[float, float], Tuple[float, float]]:

@@ -619,7 +619,8 @@ def test_the_book_totals_split_the_trades_by_the_size_of_the_wall():
         assert line in text
 
 
-def test_a_signal_turned_down_by_the_book_waits_and_enters_when_the_way_is_clear():
+def test_a_signal_turned_down_by_the_book_waits_and_enters_when_the_way_is_clear(monkeypatch):
+    monkeypatch.setattr(KB, "SHELF_TIMES", 3.0)  # the little books here are built for a shelf of three
     class Journal:
         def __init__(self):
             self.kv = {}
@@ -660,13 +661,15 @@ def test_a_signal_turned_down_by_the_book_waits_and_enters_when_the_way_is_clear
     assert bot.look_queue(600_000 + KB.QUEUE_MS, api) == [] and not bot.queue() and len(bot.skipped.open()) == 3   # waited too long
 
 
-def test_the_book_wants_a_clear_way_ahead_and_a_wall_behind():
+def test_the_book_wants_a_clear_way_ahead_and_a_wall_behind(monkeypatch):
+    monkeypatch.setattr(KB, "SHELF_TIMES", 3.0)
     assert not KB.book_blocks(1, 0.2, (1.0, 3.0)) and not KB.book_blocks(-1, -0.2, (3.0, 1.0)) and KB.book_blocks(1, 0.2, (1.0, 1.9))
     assert KB.book_blocks(1, 0.2, (1.0, 1.5)) and KB.book_blocks(-1, -0.2, (1.5, 1.0))   # nothing to push off
     assert KB.book_blocks(1, 0.2, (3.0, 3.0)) and KB.book_blocks(1, -0.2, (1.0, 3.0))
 
 
-def test_after_waiting_the_take_goes_to_the_next_wall_or_the_first_take_whichever_is_nearer():
+def test_after_waiting_the_take_goes_to_the_next_wall_or_the_first_take_whichever_is_nearer(monkeypatch):
+    monkeypatch.setattr(KB, "SHELF_TIMES", 3.0)  # the little books here are built for a shelf of three
     class Journal:
         def __init__(self):
             self.kv = {}
@@ -702,8 +705,8 @@ def test_the_15m_bots_wait_45_minutes_in_the_queue_and_the_5m_bots_25():
         assert bot.queue_ms() == (45 if variant.tf == 15 else 25) * 60_000 and variant.book_filter and variant.done.endswith("_done_r3")
 
 
-def test_the_key_bots_want_three_and_three_and_a_clear_way_to_the_take():
-    assert KB.WALL_TIMES == 3.0 and KB.SHELF_TIMES == 3.0
+def test_the_key_bots_want_five_and_three_and_a_clear_way_to_the_take():
+    assert KB.WALL_TIMES == 3.0 and KB.SHELF_TIMES == 5.0
 
     class Api:
         def get(self, path, **params):  # a big sell order 1.2% above the price
