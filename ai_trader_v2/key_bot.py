@@ -474,18 +474,25 @@ WALL_TIMES = 2.0  # a wall: one order this many times the usual (average) one of
 SHELF_TIMES = 3.0  # the wall behind the trade, that it pushes off from (owner, 2026-12-29 22:03: up from 2)
 
 
-def book_lean(api: Any, symbol: str) -> Tuple[float, float, Tuple[float, float], Tuple[float, float]]:
+def book_lean(api: Any, symbol: str, ahead: float = 0.0, side: int = 0) -> Tuple[float, float, Tuple[float, float], Tuple[float, float]]:
     """(lean, middle price, walls, reach), right now. Lean from -1 to 1: the money waiting to buy against the money waiting to sell within
     BOOK_BAND. Walls: the biggest order in the way of a long (above the price) and of a short (below), within BOOK_BAND, counted in
     usual orders. Reach: how far in %, above and below, the first wall beyond BOOK_BAND stands; infinity with no wall seen."""
-    got = api.get("/v5/market/orderbook", category="linear", symbol=symbol, limit=200)
-    bids, asks = [(float(p), float(q)) for p, q in got["b"]], [(float(p), float(q)) for p, q in got["a"]]
+    got = api.get("/v5/market/orderbook", category="linear", symbol=symbol, limit=1000 if ahead else 200)
+    all_bids, all_asks = [(float(p), float(q)) for p, q in got["b"]], [(float(p), float(q)) for p, q in got["a"]]
+    bids, asks = all_bids[:200], all_asks[:200]  # the lean, the usual order and the shelf behind: as ever on these
     mid = (max(p for p, _q in bids) + min(p for p, _q in asks)) / 2
     near_bids = [p * q for p, q in bids if p >= mid * (1 - BOOK_BAND)]
     near_asks = [p * q for p, q in asks if p <= mid * (1 + BOOK_BAND)]
     buy, sell = sum(near_bids), sum(near_asks)
     usual = sum(p * q for p, q in bids + asks) / len(bids + asks)
     walls = (max(near_asks, default=0.0) / (usual + 1e-12), max(near_bids, default=0.0) / (usual + 1e-12))
+    if ahead:  # the wall in the way is looked for up to `ahead` (a share of the price), as far as the book goes
+        way = max(ahead, BOOK_BAND)
+        s = side or (1 if buy > sell else -1)
+        rows = all_asks if s > 0 else all_bids
+        far_wall = max((p * q for p, q in rows if s * (p / mid - 1) <= way + 1e-12), default=0.0) / (usual + 1e-12)
+        walls = (far_wall, walls[1]) if s > 0 else (walls[0], far_wall)
     reach = []
     for rows in (asks, bids):
         far = [abs(p / mid - 1) * 100 for p, q in rows if abs(p / mid - 1) > BOOK_BAND and p * q >= WALL_TIMES * usual]
@@ -648,6 +655,10 @@ class KeyBot:
         """The signals waiting for the book to clear the way; kept in the journal, so a restart does not lose them."""
         return json.loads(self.journal.get_kv(self.variant.open + "_wait", "") or "[]")
 
+    def book_of(self, api: Any, symbol: str, side: int = 0):
+        """The book of a signal; side 0 = the side the book leans to."""
+        return book_lean(api, symbol)
+
     def wall_of(self, symbol: str) -> float:
         """The size of the wall ahead that blocks on this coin (0 = WALL_TIMES)."""
         return self.variant.wall_times
@@ -680,7 +691,7 @@ class KeyBot:
                    or bool(self.news_pause and self.news_pause(datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc))))
             if not off:
                 try:
-                    lean, price, walls, reach = book_lean(api, sym)
+                    lean, price, walls, reach = self.book_of(api, sym, side)
                 except Exception as exc:
                     logger.info("Key bot queue %s: %s", sym, exc)
                     continue
