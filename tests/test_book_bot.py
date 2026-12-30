@@ -224,3 +224,15 @@ def test_miks_looks_for_the_shelf_within_one_percent():
 
 def test_miks_wants_five_and_five():
     assert BB.BookBot.shelf == BB.BookBot.wall == 5.0 and BB.BookBot.takes == (1.5,) and BB.BookBot.max_move == 0.0
+
+
+def test_miks2_takes_the_jumpy_coins_too():
+    class Wild(Api):
+        def klines(self, symbol, minutes, end, limit=200):
+            if symbol == "AUSDT":
+                return np.array([[0, 100, 102, 99.5, 100, 1]] * 96)
+            return super().klines(symbol, minutes, end, limit)
+
+    cfg = KB.KeyConfig(enabled=True, stop_pct=1.5)
+    assert BB.BookBot(cfg, Journal(), [].append, api=Wild()).jumpy_too is False
+    assert BB.BookBot2(cfg, Journal(), [].append, api=Wild()).run(1_798_600_000_000) == ["AUSDT"]
