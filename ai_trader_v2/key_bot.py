@@ -559,7 +559,7 @@ class Candles:
 # owner, 30.12 02:04-02:14: no paper bot enters a jumpy coin. Jumpy: in the last 24 hours JUMPY_COUNT 15-minute candles
 # had a shadow of JUMPY_SHADOW % of the price or more. AXIS is always kept.
 JUMPY_BARS = 96
-JUMPY_SHADOW = 0.5         # % of the price
+JUMPY_SHADOW = 0.8         # % of the price (owner, 30.12 02:26)
 JUMPY_COUNT = 5
 ALWAYS_KEPT = frozenset({"AXISUSDT"})
 _JUMPY: Dict[str, Tuple[float, bool]] = {}  # coin -> (when looked, jumpy); shared by the bots, an hour old at most
