@@ -192,7 +192,7 @@ def test_a_wall_near_the_take_is_in_the_way():
     assert near[0] < 2 and up[0] > 5 and up[1] == near[1] and down[0] == near[0]
 
 
-def test_money_twice_and_shelf_within_one_percent():
+def test_money_twice_and_shelf_within_half_a_percent():
     assert MP.MainPaper.more_of(None, "DOTUSDT") == 2.0 and MP.MainPaper.more_of(None, "AXISUSDT") == 0.0
     assert KB.book_blocks(1, 0.2, (1.0, 8.0), 5.0, 5.0, 2.0)        # 1.5 times: not enough
     assert not KB.book_blocks(1, 1 / 3, (1.0, 8.0), 5.0, 5.0, 2.0)  # exactly twice
@@ -204,4 +204,7 @@ def test_money_twice_and_shelf_within_one_percent():
             return {"b": [[99.99, 1], [99.2, 50]] + [[99.0 - i / 100, 1] for i in range(30)],
                     "a": [[100.01 + i / 100, 1] for i in range(200)]}
 
-    assert KB.book_lean(Api(), "X", 0.015, 1)[2][1] < 5.0 <= KB.book_lean(Api(), "X", 0.015, 1, MP.BACK)[2][1]
+    cfg = KB.KeyConfig(enabled=True, take_pct=1.5, stop_pct=1.5)
+    for b in (MP.MainPaper(cfg, Journal(), [].append, api=Api(), candles=Candles()), KB.KeyBot(cfg, Journal(), [].append, variant=KB.STRONG)):
+        assert b.book_of(Api(), "X", 1)[2][1] < 1.0  # that far shelf does not count
+    assert MP.BACK == KB.BOOK_BAND == 0.005
