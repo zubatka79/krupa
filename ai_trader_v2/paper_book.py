@@ -294,7 +294,8 @@ def _when(ms: int) -> str:
 
 def _row(t: Dict[str, Any]) -> str:
     what = t["name"] if "leg" in t else TF_NAME.get(t['tf'], t['tf'])  # "Микс": the take tells its three trades apart
-    return f"{'лонг' if t['side'] > 0 else 'шорт'} <b>{t['s'].removesuffix('USDT')}</b> · {what}"
+    note = " · пересчитана без безубытка" if t.get("recounted") else ""
+    return f"{'лонг' if t['side'] > 0 else 'шорт'} <b>{t['s'].removesuffix('USDT')}</b> · {what}{note}"
 
 
 def trades_text(open_: List[Dict[str, Any]], done: List[Dict[str, Any]], prices: Dict[str, float], every: int = 15,

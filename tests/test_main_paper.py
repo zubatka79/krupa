@@ -154,3 +154,25 @@ def test_axis_has_no_breakeven_the_others_keep_it(monkeypatch):
     b.book.add([PB.trade("AXISUSDT", 1, 15, "K", SLOT, 100.0, 101.5, 98.5, be=[1.0, 0.3], armed=True)])
     b.drop_breakeven()
     assert "be" not in b.book.open()[0] and "armed" not in b.book.open()[0]
+
+
+def test_the_axis_trade_is_counted_again_by_the_candles(monkeypatch):
+    import numpy as np
+    from ai_trader_v2 import paper_book as PB
+    b, _ = bot(monkeypatch, (0, 8.0))
+    t = MP.RECOUNT[1] - 4 * KB.M15_MS
+    row = PB.trade("AXISUSDT", 1, 15, "K", t, 100.0, 101.5, 98.5)
+    row.pop("next")
+    row.update(be=[1.0, 0.3], armed=True, win=1, tp=0.3, sl=0.0, be_out=True, end=MP.RECOUNT[1] + 60_000)
+    b.journal.set_kv(b.book.kv_done, __import__("json").dumps([row]))
+    high = [101.2, 100.9, 101.6]
+
+    class Api:
+        def klines(self, sym, tf, end, limit):
+            return np.array([[t + KB.M15_MS * i, 100, h, 100.1, 100.5, 1] for i, h in enumerate(high)], float)
+
+    b.api = Api()
+    b.recount_without_breakeven(t + 10 * KB.M15_MS)
+    got = b.book.done()[0]
+    assert got["win"] == 1 and got["tp"] == 1.5 and got["recounted"] and "be_out" not in got
+    assert got["end"] == t + 3 * KB.M15_MS and "пересчитана" in PB._row(got)
