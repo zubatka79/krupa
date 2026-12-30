@@ -700,3 +700,14 @@ def test_the_15m_bots_wait_45_minutes_in_the_queue_and_the_5m_bots_25():
     for variant in (KB.STRONG, KB.ALL, KB.ALL_HALF, KB.FIVE, KB.FIVE_ALL, KB.FIVE_HALF, KB.STAKAN15):
         bot = KB.KeyBot(KB.KeyConfig(), Journal(), [].append, variant=variant)
         assert bot.queue_ms() == (45 if variant.tf == 15 else 25) * 60_000 and variant.book_filter and variant.done.endswith("_done_r3")
+
+
+def test_the_key_bots_want_three_and_three_and_a_clear_way_to_the_take():
+    assert KB.WALL_TIMES == 3.0 and KB.SHELF_TIMES == 3.0
+
+    class Api:
+        def get(self, path, **params):  # a big sell order 1.2% above the price
+            return {"b": [[str(99.99 - n * 0.01), "1"] for n in range(200)],
+                    "a": [[str(100.01 + n * 0.01), "50" if n == 120 else "1"] for n in range(300)]}
+
+    assert KB.book_lean(Api(), "X", 0.015, 1)[2][0] >= 3.0 > KB.book_lean(Api(), "X", 0.005, 1)[2][0]
