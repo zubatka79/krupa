@@ -45,6 +45,9 @@ def raw_signals(evals: List[Any]) -> List[Signal]:
 # (coin, from ms, to ms) of the signal, 30.12 00:00 - 11:45 Warsaw
 REMOVED = (("DOTUSDT", 1_798_585_200_000, 1_798_627_500_000),)
 
+# owner, 30.12 11:55: (coin, from ms, to ms) of the exit counted again without breakeven: 30.12 05:20 - 05:35 Warsaw
+RECOUNT = ("AXISUSDT", 1_798_604_400_000, 1_798_605_300_000)
+
 
 class MainPaper(KB.KeyBot):
     removed = frozenset()  # it has the coins of the main bot, NEAR too: the list of the key bots is not for it
@@ -78,6 +81,7 @@ class MainPaper(KB.KeyBot):
             if now_ms // WATCH_MS > self._watched:
                 self.watch_open(now_ms)
                 self._watched = now_ms // WATCH_MS
+            self.recount_without_breakeven(now_ms)
             if self.is_on():
                 self.look_books(now_ms)
         except Exception as exc:
@@ -118,6 +122,28 @@ class MainPaper(KB.KeyBot):
             left = [{a: b for a, b in t.items() if a not in ("be", "armed")} if t["s"] in BOOK_COINS else t for t in rows]
             if left != rows:
                 self.journal.set_kv(self.book.kv_open, json.dumps(left))
+
+    def recount_without_breakeven(self, now_ms: int) -> None:
+        """Owner, 30.12 11:55: the AXIS long that left at breakeven at 05:26 is counted again as if it had none. The result is
+        what the candles show (take or stop, whichever was touched first), and the row says it was counted again."""
+        due = lambda t: t["s"] == RECOUNT[0] and bool(t.get("be_out")) and RECOUNT[1] <= t.get("end", 0) < RECOUNT[2]
+        old = [t for t in self.book.done() if due(t)]
+        if not old:
+            return
+        api = self.api or RS.BybitPublic(self.cfg.requests_per_sec)
+        slot = now_ms // KB.M15_MS * KB.M15_MS
+        fresh = {}
+        for t in old:
+            row = {a: b for a, b in t.items() if a not in ("be", "armed", "be_out", "win", "end")}
+            row.update(next=t["t"], tp=round(t["side"] * (t["take"] / t["entry"] - 1) * 100, 3),
+                       sl=round(t["side"] * (1 - t["stop"] / t["entry"]) * 100, 3))
+            k = api.klines(t["s"], 15, slot, int((slot - t["t"]) // KB.M15_MS + 2))
+            got = PB.follow(row, k, KB.M15_MS, PB.minute_loader(api, t["s"])) if k is not None and len(k) else None
+            if got:
+                fresh[self.book._key(t)] = {**got, "recounted": True}
+        with self.book._lock:
+            rows = [fresh.get(self.book._key(t), t) if due(t) else t for t in self.book.done()]
+            self.journal.set_kv(self.book.kv_done, json.dumps(rows))
 
     def drop_removed(self) -> None:
         """Takes the trades the owner had removed (REMOVED) out of the lists, and so out of the statistics and the money."""
