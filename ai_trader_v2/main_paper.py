@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 HOUR_WAIT_MS = 60 * 60_000  # in the queue an hourly signal waits one candle of its own, a 15m one three (45 minutes)
 BOOK_COINS = ("AXISUSDT",)  # owner, 30.12 01:47: taken on the order book alone, no keys, both sides
 BOOK_LOOK_MS = 60_000
+WATCH_MS = 300_000           # owner, 30.12 02:58: the open trades of BOOK_COINS are checked this often, by the minute candles
 BOOK_KEY = "OWN_BOOK"       # counted with the own coins: no 72h pause, closed by time after 72h
 SHARE = 0.10   # of the deposit in one trade
 BE = [1.0, 0.3]  # breakeven as on the main bot: at +1% the stop goes to +0.3%
@@ -42,6 +43,7 @@ class MainPaper(KB.KeyBot):
         self._feeding = threading.Lock()
         self._book_at = 0
         self._book_busy = False
+        self._watched = 0
 
     def tick(self, now_ms: int) -> bool:
         """The queue and the open trades as on the key bots; once a minute also the books of BOOK_COINS. Never raises."""
@@ -56,7 +58,9 @@ class MainPaper(KB.KeyBot):
 
     def _book_safe(self, now_ms: int) -> None:
         try:
-            self.watch_open(now_ms)
+            if now_ms // WATCH_MS > self._watched:
+                self.watch_open(now_ms)
+                self._watched = now_ms // WATCH_MS
             if self.is_on():
                 self.look_books(now_ms)
         except Exception as exc:
@@ -65,7 +69,7 @@ class MainPaper(KB.KeyBot):
             self._book_busy = False
 
     def watch_open(self, now_ms: int) -> None:
-        """Owner, 30.12 02:57: the open trades of BOOK_COINS are checked every minute, by the closed 1m candles. A trade
+        """Owner, 30.12 02:57: the open trades of BOOK_COINS are checked every 5 minutes (WATCH_MS), by the touch on the closed 1m candles. A trade
         that touched nothing stays as it is, the 15m pass goes on with it."""
         if not any(t["s"] in BOOK_COINS for t in self.book.open()):
             return
@@ -235,7 +239,7 @@ class MainPaper(KB.KeyBot):
                 f"Тейк {self.cfg.take_pct:g}%, стоп {self.cfg.stop_pct:g}%, безубыток: с +{BE[0]:g}% стоп на +{BE[1]:g}%, стакан, полки 3 и 3, RSI 9 биткоина 20-80. "
                 f"Депозит ${KB.DEPOSIT:.0f}, сделка {SHARE * 100:.0f}%, плечо {self.variant.leverage}. Выключенные монеты тоже. "
                 "После стопа по монете 72 часа без входов основных ключей (свои монеты без паузы), свои монеты закрываются через 72 часа, "
-                "как в основном боте. AXIS без ключей, только по стакану (после стопа пауза 4 часа), её открытые сделки проверяются каждую минуту. На бирже ничего не открывается.")
+                "как в основном боте. AXIS без ключей, только по стакану (после стопа пауза 4 часа), её открытые сделки проверяются каждые 5 минут. На бирже ничего не открывается.")
 
     def report(self) -> List[str]:
         """The open and the closed trades, then the deposit and what has been earned."""
@@ -246,7 +250,7 @@ class MainPaper(KB.KeyBot):
             prices = {}
         open_, done = self.paper()
         parts = PB.trades_text(open_, done, prices)
-        parts = [x.replace("Проверка каждые 15 минут.", "Проверка каждые 15 минут, AXIS каждую минуту.") for x in parts]
+        parts = [x.replace("Проверка каждые 15 минут.", "Проверка каждые 15 минут, AXIS каждые 5 минут.") for x in parts]
         dep = self.deposit()
         parts[-1] += (f"\n\n💰 <b>Депозит: ${dep:.2f}</b>\n"
                       f"Заработано: {'+' if dep >= KB.DEPOSIT else '-'}${abs(dep - KB.DEPOSIT):.2f} (старт ${KB.DEPOSIT:.0f})")
