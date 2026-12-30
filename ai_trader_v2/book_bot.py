@@ -36,12 +36,13 @@ M5_MS = 300_000
 
 
 DAY_PURGE = "miks_day_purge_1"
-TAKES = (0.5, 1.0, 1.5)    # % of the price; the largest clear one is taken
+TAKES = (1.5,)             # % of the price; owner, 30.12 13:18: the accounts of 0.5% and 1% are removed
+ONE_TAKE = "miks_one_take_1"
 # owner, 2026-12-29 21:14: no entries on these and nothing of them in the lists and totals of Микс ("банана"; two tickers carry it)
 BANNED = frozenset({"BANANAUSDT", "BANANAS31USDT", "HAEDALUSDT", "METISUSDT", "YBUSDT", "UBUSDT", "ELSAUSDT", "FHEUSDT", "ARCUSDT", "MORPHOUSDT", "B3USDT"})  # MORPHO: owner, 30.12 01:10; ARC: 21:59; FHE: 21:47; HAEDAL: owner, 21:34; METIS: 21:37; YB: 21:40; UB: 21:41; ELSA: 21:46
 # owner, 20:59: with one trade a coin the statistics and the trades start from nothing (the _r3 lists; the old ones stay in the journal)
 MIKS = KB.Variant(KB.PACKS_FILE, "miks_on", "miks_slot", "miks_open_r3", "miks_done_r3", "miks_report", "miks_error",
-                  "Только стакан, тейки 0,5 / 1 / 1,5%", "📕", tf=5)
+                  "Только стакан, тейк 1,5%", "📕", tf=5)
 # owner, 30.12 04:14: "Микс 2" - the same rules, the take 1.5% only, the shelf behind and the wall ahead 5 and 5. Its group: /miks2.
 MIKS2 = KB.Variant(KB.PACKS_FILE, "miks2_on", "miks2_slot", "miks2_open", "miks2_done", "miks2_report", "miks2_error",
                    "Только стакан, тейк 1%, полки 5-5", "📗", tf=5, leverage=15)
@@ -116,14 +117,15 @@ RECOUNT_DONE = "miks2_recount_1pct"
 
 class BookBot(KB.KeyBot):
     takes: Tuple[float, ...] = TAKES
-    shelf = 0.0  # its own sizes of the shelf behind and the wall ahead (0 = the ones of the order book bots)
+    shelf = 5.0  # its own sizes of the shelf behind and the wall ahead; owner, 30.12 13:19: 5 and 5 here too (were 3 and 3)
     more = 2.0  # how many times the money of one side has to be the money of the other; owner, 30.12 12:41: 2 here too
     back = 0.01  # owner, 30.12 12:42: the shelf behind within 1% of the price (it was half a percent)
-    wall = 3.0  # owner, 30.12 12:21: the wall ahead of Микс is 3 (it was 2)
+    wall = 5.0
     name = "МИКС"
     free: frozenset = frozenset()  # coins taken whatever their turnover
     take_price = False  # the price of the take is written in the message of the entry
-    max_move = MAX_DAY_MOVE  # a coin that moved more than this % in 24 hours is left out (0 = no limit)
+    max_move = 0.0  # a coin that moved more than this % in 24 hours is left out (0 = no limit); owner, 30.12 13:18: off (was 10)
+    one_take = True  # the trades of the removed accounts (0.5% and 1%) leave the records, once
 
     def _judge(self, book: Book, take_pct: float) -> Optional[Tuple[int, float, float]]:
         return judge(book, take_pct, self.shelf, self.wall, self.more, self.back)
@@ -137,6 +139,20 @@ class BookBot(KB.KeyBot):
         self._symbols_at = 0.0
         self._last = 0
         self._jumpy: List[str] = []
+        if self.one_take:
+            self.drop_legs()
+
+    def drop_legs(self) -> None:
+        """Once: open and closed trades of the takes that are no more; the lists as they were stay in the journal."""
+        if self.journal.get_kv(ONE_TAKE, ""):
+            return
+        with self.book._busy, self.book._lock:
+            for name, rows in ((self.book.kv_open, self.book.open()), (self.book.kv_done, self.book.done())):
+                kept = [t for t in rows if t.get("leg") in self.takes]
+                if len(kept) != len(rows):
+                    self.journal.set_kv(name + "_before_one_take", json.dumps(rows))
+                    self.journal.set_kv(name, json.dumps(kept))
+            self.journal.set_kv(ONE_TAKE, "1")
 
     @staticmethod
     def _jumps(api: Any, symbol: str) -> bool:
@@ -215,7 +231,7 @@ class BookBot(KB.KeyBot):
         api = self.api or RS.BybitPublic(self.cfg.requests_per_sec)
         started = time.time()
         self.purge()
-        if not self.journal.get_kv(DAY_PURGE, ""):
+        if self.max_move and not self.journal.get_kv(DAY_PURGE, ""):
             # owner, 21:47, once: the trades already taken on coins that moved more than the limit leave the records too
             self.purge({s for s, pc in api.day_changes().items() if abs(pc) > MAX_DAY_MOVE})
             self.journal.set_kv(DAY_PURGE, "1")
@@ -273,8 +289,8 @@ class BookBot(KB.KeyBot):
 
     # ---- texts for the buttons
     def panel_head(self) -> str:
-        return (f"{self.variant.mark} <b>МИКС: бумажный бот только на стакане</b>\nБез ключей. Вход только при перевесе денег в стакане от 2 раз, полка позади в пределах 1%. Одна сделка на монету: тейк 0,5%, 1% или 1,5%, самый большой, до которого в стакане чисто. "
-                f"Стоп {pct(self.cfg.stop_pct)}. Раз в минуту смотрит стаканы всех монет.\nМонеты, что за сутки выросли или упали больше чем на {pct(MAX_DAY_MOVE)}, не берёт. Дёрганые (за сутки {KB.JUMPY_COUNT} и больше свечей с тенью от {pct(KB.JUMPY_SHADOW)}) тоже не берёт, кроме AXIS. После стопа монета в бане 4 часа. Перед CPI/NFP/FOMC входов нет. Сделки на бирже не открываются.")
+        return (f"{self.variant.mark} <b>МИКС: бумажный бот только на стакане</b>\nБез ключей. Вход только при перевесе денег в стакане от 2 раз, полка позади (в пределах 1%) и стенка впереди 5 и 5. Одна сделка на монету, тейк 1,5%: входит, только когда в стакане чисто до него. "
+                f"Стоп {pct(self.cfg.stop_pct)}. Раз в минуту смотрит стаканы всех монет.\nЛимита на движение монеты за сутки нет. Дёрганые (за сутки {KB.JUMPY_COUNT} и больше свечей с тенью от {pct(KB.JUMPY_SHADOW)}) тоже не берёт, кроме AXIS. После стопа монета в бане 4 часа. Перед CPI/NFP/FOMC входов нет. Сделки на бирже не открываются.")
 
     def _report(self) -> Dict[str, Any]:
         try:
@@ -355,6 +371,7 @@ class BookBot2(BookBot):
     back = 0.01  # owner, 30.12 12:59: the shelf within 1% of the price here too (stop 1.5%)
     more = 2.0  # owner, 30.12 12:27: enter only with twice the money on one side within half a percent
     name = "МИКС 2"
+    one_take = False  # its trades of the old 1.5% take were counted again and stay
     free = KB.ALWAYS_KEPT  # owner, 30.12 12:35: AXIS without the turnover limit
     take_price = True
     max_move = 0.0  # owner, 30.12 04:21: no limit on the move of the day here
