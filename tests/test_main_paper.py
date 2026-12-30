@@ -193,7 +193,7 @@ def test_a_wall_near_the_take_is_in_the_way():
 
 
 def test_money_twice_and_shelf_within_one_percent():
-    assert MP.MORE == 0.0  # off in the main paper bot
+    assert MP.MainPaper.more_of(None, "DOTUSDT") == 2.0 and MP.MainPaper.more_of(None, "AXISUSDT") == 0.0
     assert KB.book_blocks(1, 0.2, (1.0, 8.0), 5.0, 5.0, 2.0)        # 1.5 times: not enough
     assert not KB.book_blocks(1, 1 / 3, (1.0, 8.0), 5.0, 5.0, 2.0)  # exactly twice
     assert not KB.book_blocks(-1, -0.5, (8.0, 1.0), 5.0, 5.0, 2.0)
