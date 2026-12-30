@@ -47,7 +47,7 @@ class MainPaper(KB.KeyBot):
         """The queue and the open trades as on the key bots; once a minute also the books of BOOK_COINS. Never raises."""
         done = super().tick(now_ms)
         try:
-            if self.cfg.enabled and self.is_on() and not self._book_busy and now_ms - self._book_at >= BOOK_LOOK_MS:
+            if self.cfg.enabled and not self._book_busy and now_ms - self._book_at >= BOOK_LOOK_MS:
                 self._book_busy, self._book_at = True, now_ms
                 threading.Thread(target=self._book_safe, args=(now_ms,), name="main-paper-book", daemon=True).start()
         except Exception as exc:
@@ -56,11 +56,39 @@ class MainPaper(KB.KeyBot):
 
     def _book_safe(self, now_ms: int) -> None:
         try:
-            self.look_books(now_ms)
+            self.watch_open(now_ms)
+            if self.is_on():
+                self.look_books(now_ms)
         except Exception as exc:
             logger.warning("Main paper book look failed (no trading impact): %s", exc)
         finally:
             self._book_busy = False
+
+    def watch_open(self, now_ms: int) -> None:
+        """Owner, 30.12 02:57: the open trades of BOOK_COINS are checked every minute, by the closed 1m candles. A trade
+        that touched nothing stays as it is, the 15m pass goes on with it."""
+        if not any(t["s"] in BOOK_COINS for t in self.book.open()):
+            return
+        api = self.api or RS.BybitPublic(self.cfg.requests_per_sec)
+        end = now_ms // 60_000 * 60_000
+        with self.book._busy:
+            closed = []
+            for t in self.book.open():
+                if t["s"] not in BOOK_COINS or end <= t["next"]:
+                    continue
+                k = api.klines(t["s"], 1, end, int(min((end - t["next"]) // 60_000 + 1, 1000)))
+                if k is None or not len(k) or k[0, 0] > max(t["next"], t.get("at", 0)) + 60_000:
+                    continue  # the minutes do not reach back that far: the 15m pass decides
+                row = PB.follow(dict(t), k, 60_000, PB.minute_loader(api, t["s"]))
+                if row is not None:
+                    closed.append((self.book._key(t), row))
+            if not closed:
+                return
+            keys = [key for key, _row in closed]
+            with self.book._lock:
+                done = self.book.done() + [row for _key, row in closed]
+                self.journal.set_kv(self.book.kv_done, json.dumps(done[-self.book.keep:]))
+                self.journal.set_kv(self.book.kv_open, json.dumps([t for t in self.book.open() if self.book._key(t) not in keys]))
 
     def look_books(self, now_ms: int) -> None:
         """A coin without keys: entered to the side its book leans to, once the shelf stands and the way is clear."""
@@ -207,7 +235,7 @@ class MainPaper(KB.KeyBot):
                 f"Тейк {self.cfg.take_pct:g}%, стоп {self.cfg.stop_pct:g}%, безубыток: с +{BE[0]:g}% стоп на +{BE[1]:g}%, стакан, полки 3 и 3, RSI 9 биткоина 20-80. "
                 f"Депозит ${KB.DEPOSIT:.0f}, сделка {SHARE * 100:.0f}%, плечо {self.variant.leverage}. Выключенные монеты тоже. "
                 "После стопа по монете 72 часа без входов основных ключей (свои монеты без паузы), свои монеты закрываются через 72 часа, "
-                "как в основном боте. AXIS без ключей, только по стакану (после стопа пауза 4 часа). На бирже ничего не открывается.")
+                "как в основном боте. AXIS без ключей, только по стакану (после стопа пауза 4 часа), её открытые сделки проверяются каждую минуту. На бирже ничего не открывается.")
 
     def report(self) -> List[str]:
         """The open and the closed trades, then the deposit and what has been earned."""
@@ -218,6 +246,7 @@ class MainPaper(KB.KeyBot):
             prices = {}
         open_, done = self.paper()
         parts = PB.trades_text(open_, done, prices)
+        parts = [x.replace("Проверка каждые 15 минут.", "Проверка каждые 15 минут, AXIS каждую минуту.") for x in parts]
         dep = self.deposit()
         parts[-1] += (f"\n\n💰 <b>Депозит: ${dep:.2f}</b>\n"
                       f"Заработано: {'+' if dep >= KB.DEPOSIT else '-'}${abs(dep - KB.DEPOSIT):.2f} (старт ${KB.DEPOSIT:.0f})")

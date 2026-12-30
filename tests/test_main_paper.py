@@ -101,3 +101,21 @@ def test_a_thin_coin_is_held_back_and_axis_is_not():
     KB._TURNOVER[:] = [0.0, {}]
     assert KB.jumpy_now(api, "THINUSDT") and not KB.jumpy_now(api, "AXISUSDT") and not KB.thin_now(api, "BIGUSDT")
     KB._TURNOVER[:] = [0.0, {}]
+
+
+def test_an_open_axis_trade_is_closed_by_the_minute(monkeypatch):
+    from ai_trader_v2 import paper_book as PB
+    b, _ = bot(monkeypatch, (0, 5.0))
+    b.book.add([PB.trade("AXISUSDT", 1, 15, "K", SLOT, 100.0, 101.5, 98.5, at=SLOT + 30_000)])
+    rows = [[SLOT + 60_000 * i, 100, 100.4, 99.8, 100, 1] for i in range(3)]
+
+    class Api:
+        def klines(self, sym, tf, end, limit):
+            return np.array([x for x in rows if x[0] + 60_000 <= end], float)
+
+    b.api = Api()
+    b.watch_open(SLOT + 3 * 60_000)
+    assert len(b.book.open()) == 1 and b.book.open()[0]["next"] == SLOT
+    rows.append([SLOT + 180_000, 100, 101.6, 100, 101.5, 1])
+    b.watch_open(SLOT + 4 * 60_000)
+    assert b.book.open() == [] and b.book.done()[-1]["win"] == 1
