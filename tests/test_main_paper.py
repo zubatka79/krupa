@@ -80,3 +80,11 @@ def test_a_trade_out_of_the_queue_keeps_its_breakeven(monkeypatch):
     now = b.queue()[0]["until"] - 60_000
     b.look_queue(now, None)
     assert b.book.open()[0]["be"] == [1.0, 0.3]
+
+
+def test_axis_is_taken_on_the_book_alone(monkeypatch):
+    from ai_trader_v2 import main_paper as MP
+    b, _ = bot(monkeypatch, (0, 5.0))
+    b.look_books(SLOT + 60_000)
+    b.look_books(SLOT + 120_000)
+    assert [(t["s"], t["key"]) for t in b.book.open()] == [("AXISUSDT", MP.BOOK_KEY)]
