@@ -21,6 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from ai_trader_v2 import binance_public as BP
 from ai_trader_v2 import key_bot as KB
 from ai_trader_v2 import paper_book as PB
 from ai_trader_v2 import reversal_scanner as RS
@@ -46,6 +47,9 @@ MIKS = KB.Variant(KB.PACKS_FILE, "miks_on", "miks_slot", "miks_open_r3", "miks_d
 # owner, 30.12 04:14: "Микс 2" - the same rules, the take 1.5% only, the shelf behind and the wall ahead 5 and 5. Its group: /miks2.
 MIKS2 = KB.Variant(KB.PACKS_FILE, "miks2_on", "miks2_slot", "miks2_open", "miks2_done", "miks2_report", "miks2_error",
                    "Только стакан, тейк 1%, полка 5, стенка 3", "📗", tf=5, leverage=15)
+# owner, 30.12 21:39: the rules of Микс on the coins of Binance futures. Its group: /binance. Paper only.
+BINANCE = KB.Variant(KB.PACKS_FILE, "bin_on", "bin_slot", "bin_open", "bin_done", "bin_report", "bin_error",
+                     "Binance, только стакан, тейк 1,5%", "📙", tf=5, leverage=15)
 
 Book = Tuple[List[Tuple[float, float]], List[Tuple[float, float]]]  # (bids, asks) as (price, quantity)
 
@@ -442,3 +446,21 @@ class BookBot2(BookBot):
     def panel_head(self) -> str:
         return (f"{self.variant.mark} <b>МИКС 2: бумажный бот только на стакане</b>\nПравила те же, что у МИКСа, но тейк только 1%, перевес денег в стакане от 2 раз (для AXIS любой), "
                 f"стоп {pct(self.cfg.stop_pct)}, полка позади (в пределах 0,5%) от 5 обычных заявок, стенка впереди блокирует от 3. Лимита на движение монеты за сутки нет, дёрганые берёт. Сделки на бирже не открываются.")
+
+
+class BinanceBot(BookBot):
+    """The rules of "Микс" on Binance USDT futures: the books, the candles and Bitcoin's RSI are Binance's own."""
+    name = "BINANCE"
+    one_take = False  # it starts with one take, nothing to drop
+    take_price = True
+
+    def __init__(self, cfg: KB.KeyConfig, journal: Any, send_fn: Callable[[str], None],
+                 news_pause: Optional[Callable[[datetime], bool]] = None, api: Any = None,
+                 linked: Optional[Callable[[], bool]] = None) -> None:
+        def send(text: str) -> None:
+            send_fn(text.replace("https://www.bybit.com/trade/usdt/", "https://www.binance.com/en/futures/"))
+        super().__init__(cfg, journal, send, news_pause=news_pause, api=api or BP.BinancePublic(), linked=linked, variant=BINANCE)
+
+    def panel_head(self) -> str:
+        return super().panel_head().replace("МИКС: бумажный бот только на стакане", "BINANCE: бумажный бот только на стакане").replace(
+            "Раз в минуту смотрит стаканы всех монет.", "Монеты, стаканы и свечи фьючерсов Binance, все стаканы обходит за 3-5 минут.")

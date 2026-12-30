@@ -82,7 +82,8 @@ KEY_GROUPS = ((KEYS_CMD, KV_KEYS_CHAT, "key_bot"), (KEYS3_CMD, KV_KEYS3_CHAT, "k
               ("/klyuchi505", "keys505_chat_id", "key_bot_5_half"),
               ("/stakan15", "stakan15_chat_id", "key_bot_stakan15"),
               ("/miks", "miks_chat_id", "key_bot_miks"),
-              ("/miks2", "miks2_chat_id", "key_bot_miks2"))
+              ("/miks2", "miks2_chat_id", "key_bot_miks2"),
+              ("/binance", "binance_chat_id", "key_bot_binance"))
 # the main bot on paper lives in the main chat, so its buttons have their own names: "stop" here stops the paper only
 PAPER_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки", "callback_data": "mp_panel"}, {"text": "📋 Сделки", "callback_data": "mp_trades"}, {"text": "📊 Итоги", "callback_data": "mp_stats"}],
                                              [{"text": "⏯ Бумага вкл/выкл", "callback_data": "mp_toggle"}, {"text": "❌ Закрыть все (бумага)", "callback_data": "mp_close"}]]}
@@ -158,6 +159,7 @@ class VikaTelegramUI:
         self.key_bot_stakan15: Any = None  # the order book on the 15m keys
         self.key_bot_miks: Any = None  # the order book alone, three takes
         self.key_bot_miks2: Any = None  # the same with one take and a stricter shelf
+        self.key_bot_binance: Any = None  # the order book alone on Binance futures
         self.main_paper: Any = None  # the main bot's entries on paper, /bumaga in the main chat
         self.pattern_scanner: Any = None  # PatternScanner (4h doji/hammer, 1d engulfing)
         self.rev_big: Dict[str, Any] = {}  # day / week / month scanners by "1d", "1w", "1mo"
@@ -381,7 +383,8 @@ class VikaTelegramUI:
                     "keys505": lambda t: self.send_keys(t, "keys505_chat_id"),
                     "stakan15": lambda t: self.send_keys(t, "stakan15_chat_id"),
                     "miks": lambda t: self.send_keys(t, "miks_chat_id"),
-                    "miks2": lambda t: self.send_keys(t, "miks2_chat_id")}.get(kind, self.send_message)
+                    "miks2": lambda t: self.send_keys(t, "miks2_chat_id"),
+                    "binance": lambda t: self.send_keys(t, "binance_chat_id")}.get(kind, self.send_message)
             try:
                 if not send(text):
                     self._note_send_error(text)
@@ -731,6 +734,9 @@ class VikaTelegramUI:
 
     def enqueue_miks2(self, text: str) -> None:
         self.enqueue_keys(text, "miks2")
+
+    def enqueue_binance(self, text: str) -> None:
+        self.enqueue_keys(text, "binance")
 
     def _handle_keys_chat(self, upd: Dict[str, Any]) -> bool:
         """Linking the groups of the paper bots and everything typed or pressed there."""
