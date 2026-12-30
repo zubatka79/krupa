@@ -575,10 +575,27 @@ def jumpy(k: Any) -> bool:
     return long_ >= JUMPY_COUNT
 
 
+MIN_TURNOVER = 1_000_000.0  # $ in 24 hours; owner, 30.12 02:29: all the paper bots, as Микс had from the start
+_TURNOVER: List[Any] = [0.0, {}]  # when looked, coin -> turnover; shared by the bots, an hour old at most
+
+
+def thin_now(api: Any, symbol: str) -> bool:
+    """A coin whose turnover is not known is not held back."""
+    now = time.monotonic()
+    if not _TURNOVER[1] or now - _TURNOVER[0] >= 3600:
+        try:
+            _TURNOVER[:] = [now, api.turnovers()]
+        except Exception as exc:
+            logger.info("Turnovers: %s", exc)
+    return _TURNOVER[1].get(symbol, MIN_TURNOVER) < MIN_TURNOVER
+
+
 def jumpy_now(api: Any, symbol: str) -> bool:
-    """A coin whose candles did not load is not held back."""
+    """True for a coin no paper bot may enter: traded under MIN_TURNOVER or jumpy. Candles that did not load hold nothing back."""
     if symbol in ALWAYS_KEPT:
         return False
+    if thin_now(api, symbol):
+        return True
     now = time.monotonic()
     had = _JUMPY.get(symbol)
     if had and now - had[0] < 3600:
