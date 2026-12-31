@@ -148,7 +148,9 @@ class BookBot(KB.KeyBot):
     # a row find the way to it closed and the way to SPARE_TAKE clear, on one side, the coin is taken with SPARE_TAKE. The stop is the same.
     SPARE_TAKE, SPARE_LOOKS, SPARE_GAP_MS = 1.0, 3, 15 * 60_000
 
-    volume_from = 0.0  # the volume of the last 5 minutes against the usual one that an entry needs; 0 = not looked at
+    # the volume of the last 5 minutes against the usual one that an entry needs, the spare one too; 0 = not looked at.
+    # owner, 31.12 23:20: "and on Микс"; AXIS keeps its own rules
+    volume_from = 1.0
 
     @staticmethod
     def _volume(api: Any, sym: str, at: int) -> Optional[float]:
@@ -384,8 +386,9 @@ class BookBot(KB.KeyBot):
             at = now_ms + int((time.time() - started) * 1000)
             if KB.resting(sym, at):
                 continue
-            volume = self._volume(api, sym, at) if self.volume_from else None
-            if self.volume_from and (volume is None or volume < self.volume_from):
+            by_volume = self.volume_from and sym not in KB.ALWAYS_KEPT
+            volume = self._volume(api, sym, at) if by_volume else None
+            if by_volume and (volume is None or volume < self.volume_from):
                 quiet += 1
                 continue
             sl = price * (1 - side * self.cfg.stop_pct / 100)
@@ -410,7 +413,7 @@ class BookBot(KB.KeyBot):
     # ---- texts for the buttons
     def panel_head(self) -> str:
         return (f"{self.variant.mark} <b>МИКС: бумажный бот только на стакане</b>\nБез ключей. Вход только при перевесе денег в стакане от 2 раз (для AXIS любой перевес), полка позади (в пределах 0,5%) от 5 обычных заявок, стенка впереди блокирует от 3. Одна сделка на монету, тейк 1,5%: входит, только когда в стакане чисто до него. Если 3 проверки подряд до 1,5% закрыто, а до 1% чисто, входит с тейком 1%. "
-                f"Стоп {pct(self.cfg.stop_pct)}. Раз в минуту смотрит стаканы всех монет.\nЛимита на движение монеты за сутки нет. Дёрганые берёт. После стопа бана нет. Монета, у которой стопов больше {self.OUT_SHARE * 100:.0f}% от всех сделок, выкидывается (кроме AXIS). AXIS с 5:00 до 6:30 по Варшаве не входит. Перед CPI/NFP/FOMC входов нет. "
+                f"Стоп {pct(self.cfg.stop_pct)}. Раз в минуту смотрит стаканы всех монет.\nВходит, только если объём за последние 5 минут не меньше обычного (среднего за сутки), кроме AXIS. Лимита на движение монеты за сутки нет. Дёрганые берёт. После стопа бана нет. Монета, у которой стопов больше {self.OUT_SHARE * 100:.0f}% от всех сделок, выкидывается (кроме AXIS). AXIS с 5:00 до 6:30 по Варшаве не входит. Перед CPI/NFP/FOMC входов нет. "
                 + ("RSI 9 биткоина: выше 80 не берёт лонги, ниже 20 шорты. " if self.guard else "Датчика RSI биткоина нет. ") + "Сделки на бирже не открываются.")
 
     def _report(self) -> Dict[str, Any]:
@@ -585,6 +588,8 @@ class BookBot2(BookBot):
     take_price = True
     max_move = 0.0  # owner, 30.12 04:21: no limit on the move of the day here
 
+    volume_from = 0.0  # on this bot it changed nothing in the check of 31.12
+
     def recount_take(self, api: Any, now_ms: int) -> None:
         """Owner, 30.12 12:04, once: every trade taken with the 1.5% take, closed or open, is counted again with 1% from its
         own entry by the candles: what was touched first. The lists as they were are kept in the journal. A coin whose
@@ -648,7 +653,6 @@ class BinanceBot(BookBot):
     one_take = False  # it starts with one take, nothing to drop
     take_price = True
     own: KB.Variant = BINANCE
-    volume_from = 1.0  # owner, 31.12 23:20: only when the last 5 minutes trade more than usual, the spare entry too
     banned = removed = frozenset()  # owner, 31.12 20:25: the coins switched off on Bybit are free here, the books of Binance are others
 
     def __init__(self, cfg: KB.KeyConfig, journal: Any, send_fn: Callable[[str], None],
@@ -660,8 +664,7 @@ class BinanceBot(BookBot):
 
     def panel_head(self) -> str:
         return super().panel_head().replace("МИКС: бумажный бот только на стакане", "BINANCE: бумажный бот только на стакане").replace(
-            "Раз в минуту смотрит стаканы всех монет.", "Монеты, стаканы и свечи фьючерсов Binance, все стаканы обходит за 3-5 минут. "
-            "Входит, только если объём за последние 5 минут не меньше обычного (среднего за сутки).")
+            "Раз в минуту смотрит стаканы всех монет.", "Монеты, стаканы и свечи фьючерсов Binance, все стаканы обходит за 3-5 минут.")
 
     coins_kv = "bin_coins_2"
 

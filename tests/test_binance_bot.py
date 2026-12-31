@@ -182,7 +182,7 @@ def test_the_coins_switched_off_on_bybit_are_free_on_binance():
     assert "HAEDALUSDT" in BB.BookBot.banned and "FIGHTUSDT" in BB.BookBot.removed  # as they were on Микс
 
 
-def test_it_enters_only_when_the_volume_is_not_below_the_usual():
+def test_it_enters_only_when_the_volume_is_not_below_the_usual(monkeypatch):
     class Volume(Session):
         last = 1.0
 
@@ -201,6 +201,9 @@ def test_it_enters_only_when_the_volume_is_not_below_the_usual():
     assert got == ["GOODUSDT"] and bot.book.open()[0]["vol"] == 1.5
     got, bot = run(BB.BinanceBot, 0.1)
     assert got == [] and bot._report()["quiet"] == 1
-    assert run(BB.BookBot, 0.1)[0] == ["GOODUSDT"] and "vol" not in run(BB.BookBot, 0.1)[1].book.open()[0]
-    assert (BB.BinanceBot.volume_from, BB.BookBot.volume_from, BB.BookBot2.volume_from, BB.BounceBot.volume_from) == (1.0, 0.0, 0.0, 0.0)
+    assert run(BB.BookBot, 0.1)[0] == [] and run(BB.BookBot, 0.3)[0] == ["GOODUSDT"]
+    assert run(BB.BookBot2, 0.1)[0] == ["GOODUSDT"] and "vol" not in run(BB.BookBot2, 0.1)[1].book.open()[0]
+    monkeypatch.setattr(KB, "ALWAYS_KEPT", frozenset({"GOODUSDT"}))
+    assert run(BB.BookBot, 0.1)[0] == ["GOODUSDT"]  # AXIS keeps its own rules
+    assert (BB.BinanceBot.volume_from, BB.BookBot.volume_from, BB.BookBot2.volume_from, BB.BounceBot.volume_from) == (1.0, 1.0, 0.0, 0.0)
     assert "объём" in bot.panel_head() and BB.BookBot._volume(None, "X", NOW) is None
