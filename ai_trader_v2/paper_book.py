@@ -6,6 +6,7 @@ entry, take, stop, tp / sl in %. A finished one also has win 1/0 and end. No acc
 from __future__ import annotations
 
 import json
+import math
 import logging
 import threading
 from datetime import datetime
@@ -62,10 +63,54 @@ def minute_loader(api: Any, symbol: str) -> Callable[[int, int], Optional[np.nda
     return lambda start, end: api.klines(symbol, 1, end, (end - start) // 60_000)
 
 
+def step_level(best: float, steps: Any) -> Optional[float]:
+    """Where the way out stands, % from the entry, once the price has been best % in plus. steps = [first at, first to, trail
+    from, up]: at +1 it goes to +0.5; the trail is on from +1.5, and every whole percent above it adds 0.5: +2.5 -> +2,
+    +3.5 -> +2.5, +4.5 -> +3."""
+    first_at, first_to, trail_from, up = steps
+    n = math.floor(best - trail_from + 1e-9)
+    return trail_from + up * n if n >= 1 else first_to if best >= first_at - 1e-9 else None
+
+
+def _follow_steps(t: Dict[str, Any], k: np.ndarray, step_ms: int,
+                  minutes: Optional[Callable[[int, int], Optional[np.ndarray]]] = None) -> Optional[Dict[str, Any]]:
+    """A trade without a take whose way out goes up by steps. A candle in which it moves is gone through minute by minute,
+    so the new place holds at once. In one minute the old place is looked at first."""
+    sd, entry = t["side"], t["entry"]
+    gain = lambda p: round(sd * (p / entry - 1) * 100, 6)
+    for x in k[k[:, 0] >= t["next"]]:
+        start = int(x[0])
+        t["next"] = start + step_ms
+        if start + step_ms <= t.get("at", 0):
+            continue
+        partial, at_level = start < t.get("at", 0), gain(t["stop"])
+        new = step_level(gain(x[2] if sd > 0 else x[3]), t["steps"])
+        bars = x[None, :]
+        if partial or (new is not None and new > at_level):
+            m = minutes(start, start + step_ms) if minutes else None
+            m = m[(m[:, 0] >= max(start, t.get("at", 0))) & (m[:, 0] < start + step_ms)] if m is not None and len(m) else None
+            bars = m if m is not None and (len(m) or partial) else bars[:0] if partial else bars
+        for c in bars:
+            low, best = gain(c[3] if sd > 0 else c[2]), gain(c[2] if sd > 0 else c[3])
+            out = low <= at_level
+            if not out:
+                new = step_level(best, t["steps"])
+                if new is not None and new > at_level:
+                    at_level, t["trailed"] = new, True
+                    t["stop"] = entry * (1 + sd * new / 100)
+                    out = gain(c[4]) <= at_level  # it went up to the step and back below the new place in this same minute
+            if out:
+                return {**{a: b for a, b in t.items() if a != "next"}, "win": int(at_level > 0), "end": t["next"],
+                        "tp": round(max(at_level, 0.0), 3), "sl": round(max(-at_level, 0.0), 3)}
+    return None
+
+
 def follow(t: Dict[str, Any], k: np.ndarray, step_ms: int,
            minutes: Optional[Callable[[int, int], Optional[np.ndarray]]] = None) -> Optional[Dict[str, Any]]:
     """Closed candles after the entry: the finished trade, or None while it is open. What was touched first counts."""
     sd = t["side"]
+    if t.get("steps"):
+        return _follow_steps(t, k, step_ms, minutes)
     for x in k[k[:, 0] >= t["next"]]:
         # breakeven (only trades that carry "be" = [trigger %, lock %]): once armed, the stop stands in profit
         stop = t["entry"] * (1 + sd * t["be"][1] / 100) if t.get("armed") else t["stop"]
@@ -75,28 +120,12 @@ def follow(t: Dict[str, Any], k: np.ndarray, step_ms: int,
             done = {**{a: b for a, b in t.items() if a != "next"}, "win": int(hit == "take"), "end": t["next"]}
             if hit == "stop" and t.get("armed"):
                 done.update(win=1, tp=float(t["be"][1]), sl=0.0, be_out=True)
-            elif hit == "stop" and t.get("trailed"):
-                move = round(sd * (t["stop"] / t["entry"] - 1) * 100, 3)
-                done.update(win=int(move > 0), tp=max(move, 0.0), sl=max(-move, 0.0))
             return done
         # armed for the candles after this one; a candle that began before the entry does not count
         if t.get("be") and int(x[0]) >= t.get("at", 0):
             best = x[2] if sd > 0 else x[3]
             if sd * (best / t["entry"] - 1) * 100 >= t["be"][0]:
                 t["armed"] = True
-        # the stop that follows the price (only trades that carry "trail" = [starts at +%, stays so many % behind the best price]);
-        # moved by the closed candles, it holds from the next one on and never goes back
-        if t.get("trail") and int(x[0]) + step_ms > t.get("at", 0):
-            bars = x[None, :]
-            if int(x[0]) < t.get("at", 0):  # the candle of the entry: only its minutes after the entry
-                m = minutes(int(x[0]), int(x[0]) + step_ms) if minutes else None
-                bars = m[m[:, 0] >= t["at"]] if m is not None and len(m) else x[None, :][:0]
-            if len(bars):
-                best = float(bars[:, 2].max()) if sd > 0 else float(bars[:, 3].min())
-                t["peak"] = best if "peak" not in t else max(t["peak"], best) if sd > 0 else min(t["peak"], best)
-                level = t["peak"] * (1 - sd * t["trail"][1] / 100)
-                if sd * (t["peak"] / t["entry"] - 1) * 100 >= t["trail"][0] and sd * (level - t["stop"]) > 0:
-                    t["stop"], t["trailed"] = level, True
     return None
 
 
@@ -232,7 +261,7 @@ class PaperBook:
     @staticmethod
     def _moved(t: Dict[str, Any]) -> Dict[str, Any]:
         """What following a trade changed in it: the breakeven and the stop that goes after the price."""
-        return {**({"armed": True} if t.get("armed") else {}), **{a: t[a] for a in ("peak", "stop", "trailed") if t.get("trail") and a in t}}
+        return {**({"armed": True} if t.get("armed") else {}), **{a: t[a] for a in ("stop", "trailed") if t.get("steps") and a in t}}
 
     def advance(self, api: Any, slot: int, at_of: Optional[Callable[[Dict[str, Any]], Optional[int]]] = None,
                 skip: Optional[Callable[[Dict[str, Any]], bool]] = None) -> List[Tuple[Dict[str, Any], Dict[str, Any]]]:

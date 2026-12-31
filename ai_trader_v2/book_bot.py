@@ -815,13 +815,14 @@ class BounceBot(BinanceBot):
 class SurgeBot(BinanceBot):
     """Owner, 31.12 23:14-23:38: "the same robot, only on Binance", by the volume alone, no shelves and walls. After every 5m candle all
     the coins are looked at. In: the money of the candle is at least SURGE_X times that of an average 5 minutes of the last day and
-    the price rose by RISE percent, no more: what has flown away is not chased. Longs only. No take: the stop follows the price.
+    the price rose by RISE percent, no more: what has flown away is not chased. Longs only. No take: the way out goes up
+    by STEPS, his words of 23:54: at +1% it stands at +0.5%, from +1.5% the trail is on, +2.5% -> +2%, +3.5% -> +2.5% and so on.
     The numbers are from the check on 145 coins of Bybit, a year to 27.12.2026 (0.05% worse price and the fees of Binance taken):
-    990 variants, 40 with a plus both in the first 7 months and in the last 5; this one +0.33% and +0.52% a trade, 478 trades,
+    990 variants, 40 with a plus both in the first 7 months and in the last 5; the best, with a stop 4% behind from +8% (not his steps), +0.33% and +0.52% a trade, 478 trades,
     one in five in plus, the five best trades made almost all of it. A surge of 3-10 times lost everywhere, so did shorts."""
     name = "ОБЪЁМ"
     own = SURGE
-    SURGE_X, RISE, TRAIL = 40.0, (1.0, 3.0), (8.0, 4.0)
+    SURGE_X, RISE, STEPS = 40.0, (1.0, 3.0), (1.0, 0.5, 1.5, 0.5)
     MAX_SPREAD = 0.3       # % between the best bid and ask: the entry would lose it at once
     LATE_MS = 200_000      # a candle closed longer ago is not entered any more
     volume_from = SPARE_TAKE = 0.0
@@ -834,6 +835,10 @@ class SurgeBot(BinanceBot):
     def __init__(self, *args: Any, **kw: Any) -> None:
         self._seen = 0
         super().__init__(*args, **kw)
+        with self.book._lock:  # the trades opened in the first minutes, before his steps, go by the steps too
+            rows = self.book.open()
+            if any("trail" in t for t in rows):
+                self.journal.set_kv(self.book.kv_open, json.dumps([{**{a: b for a, b in t.items() if a not in ("trail", "peak")}, "steps": list(self.STEPS)} if "trail" in t else t for t in rows]))
 
     def throw_out(self, now_ms: int) -> Dict[str, List[int]]:
         return {}  # four stops of five are usual here, nothing to throw a coin out for
@@ -884,10 +889,10 @@ class SurgeBot(BinanceBot):
                 continue  # a wide gap, or the price has already left the close it was judged by
             at = now_ms + int((time.time() - started) * 1000)
             stop = ask * (1 - self.cfg.stop_pct / 100)
-            t = PB.trade(sym, 1, 5, f"объём ×{times:.0f}", at, ask, ask * 11, stop, leg=0, at=at, vol=round(times, 1), trail=list(self.TRAIL))
+            t = PB.trade(sym, 1, 5, f"объём ×{times:.0f}", at, ask, ask * 11, stop, leg=0, at=at, vol=round(times, 1), steps=list(self.STEPS))
             t["next"] = at // M5_MS * M5_MS
             trades.append(t)
-            lines.append(f"🟢 лонг {RS._link(sym)} <code>{RS._px(ask)}</code> · объём ×{times:.0f} · стоп {RS._px(stop)}, с +{self.TRAIL[0]:g}% идёт за ценой")
+            lines.append(f"🟢 лонг {RS._link(sym)} <code>{RS._px(ask)}</code> · объём ×{times:.0f} · стоп {RS._px(stop)}, с +1% уже на +0,5%")
         self.book.add(trades)
         when = datetime.fromtimestamp(now_ms / 1000, tz=RS.WARSAW).strftime("%d.%m %H:%M")
         for i in range(0, len(lines), 20):
@@ -905,14 +910,24 @@ class SurgeBot(BinanceBot):
         done = [r for r in self.paper()[1] if not r.get("manual")]
         mean = lambda rows, k: sum(r[k] for r in rows) / len(rows) if rows else 0.0
         up, down = [r for r in done if r["win"]], [r for r in done if not r["win"]]
-        return "\n".join([f"📊 <b>ИТОГИ {self.name} (на бумаге)</b>", f"Стоп {pct(self.cfg.stop_pct)}, с +{self.TRAIL[0]:g}% идёт за ценой в {self.TRAIL[1]:g}% от вершины. Комиссии уже вычтены из депозита.", "",
+        return "\n".join([f"📊 <b>ИТОГИ {self.name} (на бумаге)</b>", f"Стоп {pct(self.cfg.stop_pct)}, на +1% встаёт на +0,5%, с +1,5% включается трейл. Комиссии уже вычтены из депозита.", "",
                           f"Закрыто {wins + stops}: в плюс {wins}, в минус {stops}. Ещё открыто {self.coins_open()}",
                           f"Средний плюс: +{mean(up, 'tp'):.1f}%", f"Средний минус: −{mean(down, 'sl'):.1f}%",
                           f"Лучшая сделка: +{max((r['tp'] for r in up), default=0.0):.1f}%",
                           f"Депозит: ${dep:.2f} ({(dep / KB.DEPOSIT - 1) * 100:+.2f}%)", f"Монет со сделками: {len(coins)}"] + ([f"Закрыто вручную: {hand}"] if hand else []))
 
     def panel_head(self) -> str:
-        return (f"{self.variant.mark} <b>ОБЪЁМ: бумажный бот на Binance</b>\nСтакан, полки и стенки не смотрит, только объём. Каждые 5 минут проверяет все монеты с оборотом от миллиона. "
-                f"Вход в лонг: за 5 минут денег прошло в {self.SURGE_X:g} и больше раз больше обычного (среднего за сутки), а цена выросла на {self.RISE[0]:g}-{self.RISE[1]:g}%. Улетело дальше: не догоняет. Шортов нет.\n"
-                f"Стоп {pct(self.cfg.stop_pct)}. Тейка нет: с +{self.TRAIL[0]:g}% стоп идёт за ценой, на {self.TRAIL[1]:g}% ниже самой высокой, назад не отходит. Двигается по закрытым свечам 5 минут.\n"
-                f"Не берёт, если между покупкой и продажей больше {pct(self.MAX_SPREAD)}. Одна сделка на монету. Перед CPI/NFP/FOMC входов нет. Большинство сделок кончается стопом, держится на редких больших движениях. Сделки на бирже не открываются.")
+        return (f"{self.variant.mark} <b>ОБЪЁМ: бумажный бот на Binance</b>\n\n"
+                "<b>Вход</b>\n"
+                "Каждые 5 минут смотрит все монеты Binance с оборотом от миллиона. Полок и стенок нет.\n"
+                f"Входит в лонг, если за 5 минут прошло в {self.SURGE_X:g} раз больше денег, чем обычно, и цена выросла на {self.RISE[0]:g}-{self.RISE[1]:g}%. Шортов нет.\n\n"
+                "<b>Выход</b>\n"
+                f"1) Вошли: стоп −{pct(self.cfg.stop_pct)}\n"
+                "2) Цена дошла до +1%: стоп сразу на +0,5% и там остаётся\n"
+                "3) Дошла до +1,5%: включился трейл\n"
+                "4) Дошла до +2,5%: трейл на +2%\n"
+                "5) Дошла до +3,5%: трейл на +2,5%\n"
+                "6) Дальше каждый процент цены поднимает трейл на полпроцента: +4,5% и трейл +3%, +5,5% и трейл +3,5%\n"
+                "Назад не отходит. Тейка нет: выходим по трейлу, когда цена пошла обратно.\n\n"
+                "<b>Остальное</b>\n"
+                f"Не берёт, если между покупкой и продажей больше {pct(self.MAX_SPREAD)}. Одна сделка на монету. Перед CPI/NFP/FOMC входов нет. Сделки на бирже не открываются.")
