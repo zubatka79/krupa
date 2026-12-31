@@ -164,6 +164,20 @@ class BookBot(KB.KeyBot):
         self._looks: Dict[str, Tuple[int, int, int]] = {}  # coin: (side, looks in a row with the spare way clear, the last look)
         if self.one_take:
             self.drop_legs()
+        self.drop_old_open()
+
+    def drop_old_open(self) -> None:
+        """Owner, 31.12 14:30, once: the trades still open from before the new start are taken out; the list as it was stays in the journal."""
+        mark = f"{self.variant.on}_new_start_{self.count_no}"
+        if self.journal.get_kv(mark, ""):
+            return
+        with self.book._busy, self.book._lock:
+            rows = self.book.open()
+            kept = [t for t in rows if self._new(t)]
+            if len(kept) != len(rows):
+                self.journal.set_kv(self.book.kv_open + "_before_new_start", json.dumps(rows))
+                self.journal.set_kv(self.book.kv_open, json.dumps(kept))
+            self.journal.set_kv(mark, "1")
 
     def drop_legs(self) -> None:
         """Once: open and closed trades of the takes that are no more; the lists as they were stay in the journal."""
