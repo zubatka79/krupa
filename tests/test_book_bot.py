@@ -62,7 +62,8 @@ def test_miks_does_not_enter_when_the_way_to_one_and_a_half_is_walled():
     assert bot.takes == (1.5,) and bot.run(1_798_600_000_000) == [] and bot.book.open() == []
 
 
-def test_miks_has_one_account_and_drops_the_removed_ones():
+def test_miks_has_one_account_and_drops_the_removed_ones(monkeypatch):
+    monkeypatch.setattr(BB.BookBot, "out_since", 0)  # the trades here are old ones
     journal, sent = Journal(), []
     cfg = KB.KeyConfig(enabled=True, stop_pct=1.5)
     bot = BB.BookBot(cfg, journal, sent.append, api=Api())
@@ -83,7 +84,8 @@ def test_miks_has_one_account_and_drops_the_removed_ones():
         assert json.loads(KB.PACKS_FILE.with_name(name).read_text())["key_bot_miks"]["stop_pct"] == 1.5
 
 
-def test_miks_leaves_banana_out_of_entries_and_statistics():
+def test_miks_leaves_banana_out_of_entries_and_statistics(monkeypatch):
+    monkeypatch.setattr(BB.BookBot, "out_since", 0)  # the trades here are old ones
     class Banana(Api):
         def symbols(self):
             return ["AUSDT", "BANANAUSDT"]
@@ -204,7 +206,8 @@ def test_miks2_writes_the_price_of_the_take():
     assert "тейк 1% " + BB.RS._px(bot.book.open()[0]["take"]) + " · стоп" in sent[0]
 
 
-def test_miks2_counts_its_old_trades_again_with_one_percent():
+def test_miks2_counts_its_old_trades_again_with_one_percent(monkeypatch):
+    monkeypatch.setattr(BB.BookBot, "out_since", 0)  # the trades here are old ones
     import numpy as np
     start = 1_798_600_200_000
     old = lambda s, **more: {**BB.PB.trade(s, 1, 5, "тейк 1,5%", start, 100.0, 101.5, 98.5, leg=1.5, at=start), **more}
@@ -269,3 +272,23 @@ def test_miks_axis_needs_no_double_money():
     book = ([(float(p), float(q)) for p, q in bids], [(float(p), float(q)) for p, q in asks])
     bot.more = 1000.0
     assert bot._judge("AUSDT", book, 1.5) is None and bot._judge("AXISUSDT", book, 1.5) is not None
+
+
+def test_miks_has_the_statistics_of_binance_from_the_last_update_on():
+    since = BB.BookBot.out_since
+    for cls, take in ((BB.BookBot, 1.5), (BB.BookBot2, 1.0)):
+        bot = cls(KB.KeyConfig(enabled=True, stop_pct=1.5), Journal(), [].append, api=Api())
+        bot.journal.set_kv(bot.variant.done, json.dumps(closed("AUSDT", [0] * 7, since - 1000) + closed("AUSDT", [1] * 6 + [0], since, tp=take)
+                                                        + closed("BUSDT", [0], since)))
+        before = bot.coins()
+        assert (before["AUSDT"]["lt"], before["AUSDT"]["ls"], before["BUSDT"]["ls"]) == (6, 1, 1)  # the seven old stops are not counted
+        dep = bot.deposit()
+        bot.settle()
+        bot.settle()
+        assert bot.coins() == before and bot.deposit() == dep and len(bot.book.done()) == 15
+        text = bot.stats()
+        assert "Закрыто 8: тейк 6, стоп 2" in text and f"Депозит: ${dep:.2f}" in text and "Лонги: тейк 6, стоп 2" in text
+        top, full = bot.coins_list()
+        assert "в плюсе 6 из 7" in top and "С 31.12, 10:30: 2" in full
+    kv = {c.coins_kv for c in (BB.BookBot, BB.BookBot2, BB.BinanceBot)}
+    assert len(kv) == 3 and BB.BinanceBot.coins_kv == "bin_coins" and BB.BinanceBot.out_since == 0  # Binance goes on as it was
