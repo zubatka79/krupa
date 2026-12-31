@@ -109,7 +109,7 @@ def closed(sym, results, at, **k):
              "entry": 100.0, "exit": 98.5, "take": 101.5, "stop": 98.5, "end": at + i, **k} for i, w in enumerate(results)]
 
 
-def test_no_ban_after_a_stop_and_five_stops_of_ten_throw_the_coin_out():
+def test_no_ban_after_a_stop_and_more_than_40_percent_of_stops_throw_the_coin_out():
     from ai_trader_v2 import binance_public as BP
     from tests.test_binance_bot import Session
     cfg, now, at = KB.KeyConfig(enabled=True, stop_pct=1.5), BB.BookBot.out_since + 9_000_000, BB.BookBot.out_since + 1
@@ -118,31 +118,32 @@ def test_no_ban_after_a_stop_and_five_stops_of_ten_throw_the_coin_out():
         def symbols(self):
             return ["AUSDT", "AXISUSDT"]
 
-    def run(cls, rows, api=None):
+    def run(cls, rows):
         journal, sent = Journal(), []
-        bot = cls(cfg, journal, sent.append, api=api or Coins())
+        bot = cls(cfg, journal, sent.append, api=Coins())
         journal.set_kv(BB.RECOUNT_DONE, "1")
         journal.set_kv(bot.variant.done, json.dumps(rows))
-        return sorted(bot.run(now)), bot, sent
+        return "AUSDT" in bot.run(now), bot, sent
 
     for cls in (BB.BookBot, BB.BookBot2):
-        assert run(cls, closed("AUSDT", [0], now - 60_000))[0] == ["AUSDT", "AXISUSDT"]              # at once after a stop
-        assert run(cls, closed("AUSDT", [0] * 4 + [1] * 6, at))[0] == ["AUSDT", "AXISUSDT"]          # four of ten stay
-        assert run(cls, closed("AUSDT", [0] * 5 + [1] * 10, at))[0] == ["AUSDT", "AXISUSDT"]         # only the last ten count
-        assert run(cls, closed("AUSDT", [0] * 9, at - 1000))[0] == ["AUSDT", "AXISUSDT"]             # trades of the old rules do not
-        got, bot, sent = run(cls, closed("AUSDT", [1, 0, 1, 1, 0, 1, 0, 0, 0, 1], at) + closed("AXISUSDT", [0] * 10, at))
-        assert got == ["AXISUSDT"] and "Выкинуты" in sent[0] and "стопов 5, сделок 10" in sent[0]
-        assert "Выкинуты (стопов 5 из 10): 1 (A)" in bot.status() and len(bot.book.done()) == 20      # the statistics stay
+        stays = lambda results, start=at: run(cls, closed("AUSDT", results, start))[0]
+        assert stays([0]) and stays([0] * 4)                       # at once after a stop; the first ones say nothing yet
+        assert not stays([0] * 5)                                  # five are over 40% of ten whatever comes next
+        assert stays([0] * 4 + [1] * 6) and not stays([0] * 5 + [1] * 6)   # exactly 40% stays, 45% goes
+        assert stays([1] * 25 + [0] * 5)                           # a good coin with one bad day stays
+        assert not stays([0] * 9 + [1] * 13) and stays([0] * 8 + [1] * 14)  # all the trades count, not the last ten
+        assert stays([0] * 9, at - 1000)                           # trades of the old rules do not
+        ok, bot, sent = run(cls, closed("AUSDT", [1, 0, 1, 1, 0, 1, 0, 0, 0, 1], at) + closed("AXISUSDT", [0] * 10, at))
+        assert not ok and "AXISUSDT" in {t["s"] for t in bot.book.open()}
+        assert "Выкинуты" in sent[0] and "стопов 5, сделок 10" in sent[0]
+        assert "Выкинуты (стопов больше 40%): 1 (A)" in bot.status() and len(bot.book.done()) == 20      # the statistics stay
         sent.clear()
-        bot.journal.set_kv(bot.variant.on + "_out", json.dumps({**bot.thrown(), "CUSDT": [now, 4, 9]}))
-        assert list(bot.thrown()) == ["AUSDT"]                                                        # out by the limit of 4: back
-        assert bot.throw_out(now + 1) and sent == []                                                 # told once
+        assert list(bot.throw_out(now + 1)) == ["AUSDT"] and sent == []                                  # told once
     sent = []
     bot = BB.BinanceBot(cfg, Journal(), sent.append, api=BP.BinancePublic(Session()))
     bot.journal.set_kv(bot.variant.done, json.dumps(closed("GOODUSDT", [0] * 6, 1000)))  # all its trades since the launch count
-    assert (BB.BookBot.OUT_STOPS, BB.BookBot2.OUT_STOPS, bot.OUT_STOPS) == (5, 5, 5) and "стопов 5 из 10" in bot.panel_head()
+    assert "стопов больше 40%" in bot.panel_head()
     assert list(bot.throw_out(now)) == ["GOODUSDT"] and bot.coins()["GOODUSDT"]["ls"] == 6 and "binance.com" in sent[0]
-
 
 
 def test_jumpy_coins_are_left_out_and_axis_is_kept():
