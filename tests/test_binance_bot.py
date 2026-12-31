@@ -62,10 +62,10 @@ def test_it_trades_the_coins_of_binance_by_the_rules_of_miks():
     assert "BINANCE" in bot.panel_head() and "Binance" in bot.panel_head() and "Сделка: $2, плечо 15" in bot.money() and bot.most_open() == 200
 
 
-def test_the_guard_of_bitcoin_is_off_on_the_bots_of_the_book(monkeypatch):
+def test_the_guard_of_bitcoin_is_on_on_the_bots_of_the_book(monkeypatch):
     monkeypatch.setattr(KB, "guard_blocks", lambda close: (True, True))
     run = lambda cls: cls(KB.KeyConfig(enabled=True, stop_pct=1.5), Journal(), [].append, api=BP.BinancePublic(Session())).run(NOW)
-    assert run(BB.BinanceBot) == run(BB.BookBot2) == run(BB.BookBot) == ["GOODUSDT"]
+    assert run(BB.BinanceBot) == run(BB.BookBot2) == run(BB.BookBot) == []
 
 
 def test_only_closed_candles():

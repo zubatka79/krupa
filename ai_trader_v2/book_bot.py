@@ -8,7 +8,7 @@ The rule (the one of the order book bots):
   * no order WALL_TIMES the usual one stands ahead as far as the take of the trade, and the book reaches that far;
   * an order SHELF_TIMES (3) the usual one stands within 0.5% behind.
 The strongest lean goes first. A coin is busy until its trade ended, no limit on the coins; the news pause and
-without the RSI(9) guard of Bitcoin since 31.12.
+the RSI(9) guard of Bitcoin as on all paper bots.
 """
 from __future__ import annotations
 
@@ -121,7 +121,7 @@ RECOUNT_DONE = "miks2_recount_1pct"
 
 class BookBot(KB.KeyBot):
     takes: Tuple[float, ...] = TAKES
-    guard = False  # Bitcoin's RSI(9) 20-80 stopped one side; off on Микс, Микс 2 and Binance: owner, 31.12 02:16
+    guard = True  # Bitcoin's RSI(9) 20-80 stops one side on Микс, Микс 2 and Binance; owner, 31.12 10:04 (off from 02:16)
     share = 0.1  # owner, 30.12 13:57: here too a tenth of the deposit a trade, leverage 15, no limit (was $10, x20, 40 coins)
     shelf = 5.0  # its own sizes of the shelf behind and the wall ahead; owner, 30.12 13:19: 5 and 5 here too (were 3 and 3)
     more = 2.0  # how many times the money of one side has to be the money of the other; owner, 30.12 12:41: 2 here too
@@ -447,7 +447,7 @@ class BookBot2(BookBot):
 
     def panel_head(self) -> str:
         return (f"{self.variant.mark} <b>МИКС 2: бумажный бот только на стакане</b>\nПравила те же, что у МИКСа, но тейк только 1%, перевес денег в стакане от 2 раз (для AXIS любой), "
-                f"стоп {pct(self.cfg.stop_pct)}, полка позади (в пределах 0,5%) от 5 обычных заявок, стенка впереди блокирует от 3. Лимита на движение монеты за сутки нет, дёрганые берёт. Датчика RSI биткоина нет. Сделки на бирже не открываются.")
+                f"стоп {pct(self.cfg.stop_pct)}, полка позади (в пределах 0,5%) от 5 обычных заявок, стенка впереди блокирует от 3. Лимита на движение монеты за сутки нет, дёрганые берёт. RSI 9 биткоина: выше 80 не берёт лонги, ниже 20 шорты. Сделки на бирже не открываются.")
 
 
 class BinanceBot(BookBot):
