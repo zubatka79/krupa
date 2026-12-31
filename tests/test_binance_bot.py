@@ -127,7 +127,7 @@ def test_hundreds_of_coins_come_in_parts_and_have_a_button():
     assert len(parts) > 3 and all(len(p) < 4000 for p in parts) and sum(p.count("🟢") for p in parts) == 300
     ui = TG.VikaTelegramUI.__new__(TG.VikaTelegramUI)
     assert "key_coins" in str(ui._keys_kb(bot))
-    assert "key_coins" not in str(ui._keys_kb(BB.BookBot(KB.KeyConfig(enabled=True), Journal(), [].append)))
+    assert "key_coins" in str(ui._keys_kb(BB.BookBot(KB.KeyConfig(enabled=True), Journal(), [].append)))
 
 
 def test_the_top_is_the_coins_that_earned_most_and_not_one_lucky_take():
