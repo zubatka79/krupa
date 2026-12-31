@@ -236,7 +236,7 @@ class BookBot(KB.KeyBot):
 
     # owner, 31.12 10:23: no ban after a stop any more; a coin with 6 stops in its last 10 trades is thrown out for good.
     # Its trades stay in the statistics. AXIS is never thrown out.
-    OUT_OF, OUT_STOPS = 10, 6
+    OUT_OF, OUT_STOPS = 10, 4  # Микс and Микс 2: 4 stops since 31.12 12:24 (was 6); Binance keeps 6
     # Микс and Микс 2 count everything from the trades taken after the update of 31.12 10:30: before it the rules were others
     # (owner, 31.12 12:13). The old trades stay in the journal. Binance counts all of its own.
     out_since = 1_798_709_400_000
@@ -265,7 +265,7 @@ class BookBot(KB.KeyBot):
         if fresh:
             self.journal.set_kv(self.variant.on + "_out", json.dumps(out))
             for i in range(0, len(fresh), 30):
-                self.send_fn("\n".join([f"🚫 <b>Выкинуты, не слушаются стакана</b> ({self.OUT_STOPS} стопов из {self.OUT_OF} последних сделок)"] + fresh[i:i + 30]))
+                self.send_fn("\n".join([f"🚫 <b>Выкинуты, не слушаются стакана</b> (стопов {self.OUT_STOPS} из {self.OUT_OF} последних сделок)"] + fresh[i:i + 30]))
         return out
 
     def run(self, now_ms: int, fresh: bool = True) -> List[str]:
@@ -339,7 +339,7 @@ class BookBot(KB.KeyBot):
     # ---- texts for the buttons
     def panel_head(self) -> str:
         return (f"{self.variant.mark} <b>МИКС: бумажный бот только на стакане</b>\nБез ключей. Вход только при перевесе денег в стакане от 2 раз (для AXIS любой перевес), полка позади (в пределах 0,5%) от 5 обычных заявок, стенка впереди блокирует от 3. Одна сделка на монету, тейк 1,5%: входит, только когда в стакане чисто до него. "
-                f"Стоп {pct(self.cfg.stop_pct)}. Раз в минуту смотрит стаканы всех монет.\nЛимита на движение монеты за сутки нет. Дёрганые берёт. После стопа бана нет. Монета, у которой 6 стопов из 10 последних сделок, выкидывается (кроме AXIS). AXIS с 5:00 до 6:30 по Варшаве не входит. Перед CPI/NFP/FOMC входов нет. "
+                f"Стоп {pct(self.cfg.stop_pct)}. Раз в минуту смотрит стаканы всех монет.\nЛимита на движение монеты за сутки нет. Дёрганые берёт. После стопа бана нет. Монета, у которой стопов {self.OUT_STOPS} из {self.OUT_OF} последних сделок, выкидывается (кроме AXIS). AXIS с 5:00 до 6:30 по Варшаве не входит. Перед CPI/NFP/FOMC входов нет. "
                 + ("RSI 9 биткоина: выше 80 не берёт лонги, ниже 20 шорты. " if self.guard else "Датчика RSI биткоина нет. ") + "Сделки на бирже не открываются.")
 
     def _report(self) -> Dict[str, Any]:
@@ -379,7 +379,7 @@ class BookBot(KB.KeyBot):
                 out.append("Чисто до тейка: " + ", ".join(f"{pct(t)} у {n}" for t, n in zip(self.takes, r["passed"])))
             out_names = sorted(x.removesuffix("USDT") for x in self.thrown())
             if out_names:
-                out.append(f"Выкинуты ({self.OUT_STOPS} стопов из {self.OUT_OF}): {len(out_names)} ({html.escape(', '.join(out_names[:60]))})")
+                out.append(f"Выкинуты (стопов {self.OUT_STOPS} из {self.OUT_OF}): {len(out_names)} ({html.escape(', '.join(out_names[:60]))})")
             if any(r["stop"]):
                 out.append("RSI биткоина на краю: " + ("лонги остановлены" if r["stop"][0] else "шорты остановлены"))
         return "\n".join(out)
@@ -561,7 +561,7 @@ class BookBot2(BookBot):
 
     def panel_head(self) -> str:
         return (f"{self.variant.mark} <b>МИКС 2: бумажный бот только на стакане</b>\nПравила те же, что у МИКСа, но тейк только 1%, перевес денег в стакане от 2 раз (для AXIS любой), "
-                f"стоп {pct(self.cfg.stop_pct)}, полка позади (в пределах 0,5%) от 5 обычных заявок, стенка впереди блокирует от 3. Лимита на движение монеты за сутки нет, дёрганые берёт. После стопа бана нет, монета с 6 стопами из 10 последних сделок выкидывается (кроме AXIS). AXIS с 5:00 до 6:30 по Варшаве не входит. RSI 9 биткоина: выше 80 не берёт лонги, ниже 20 шорты. Сделки на бирже не открываются.")
+                f"стоп {pct(self.cfg.stop_pct)}, полка позади (в пределах 0,5%) от 5 обычных заявок, стенка впереди блокирует от 3. Лимита на движение монеты за сутки нет, дёрганые берёт. После стопа бана нет, монета, у которой стопов {self.OUT_STOPS} из {self.OUT_OF} последних сделок, выкидывается (кроме AXIS). AXIS с 5:00 до 6:30 по Варшаве не входит. RSI 9 биткоина: выше 80 не берёт лонги, ниже 20 шорты. Сделки на бирже не открываются.")
 
 
 class BinanceBot(BookBot):
@@ -581,6 +581,7 @@ class BinanceBot(BookBot):
         return super().panel_head().replace("МИКС: бумажный бот только на стакане", "BINANCE: бумажный бот только на стакане").replace(
             "Раз в минуту смотрит стаканы всех монет.", "Монеты, стаканы и свечи фьючерсов Binance, все стаканы обходит за 3-5 минут.")
 
+    OUT_STOPS = 6
     out_since = 0  # all its trades since the launch
     since_text = "С ЗАПУСКА"
     coins_kv = "bin_coins"
