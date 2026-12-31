@@ -237,6 +237,7 @@ class BookBot(KB.KeyBot):
     # owner, 31.12 10:23: no ban after a stop any more, a bad coin is thrown out for good. Since 12:35 bad is: more than 40% stops
     # among ALL its trades (a bad day does not throw out a good coin). Fewer than 10 trades count as 10: one stop at the
     # start says nothing, five are enough at once. Its trades stay in the statistics. AXIS is never thrown out.
+    # The share goes by the take and the stop: zero is at 43% stops with 1.5/1.5, at 32% with 1/1.5 (Микс 2: 30%).
     OUT_SHARE, OUT_MIN = 0.4, 10
     # Микс and Микс 2 count everything from the trades taken after the update of 31.12 10:30: before it the rules were others
     # (owner, 31.12 12:13). The old trades stay in the journal. Binance counts all of its own.
@@ -501,6 +502,7 @@ class BookBot2(BookBot):
     more = 2.0  # owner, 30.12 12:27: enter only with twice the money on one side within half a percent
     name = "МИКС 2"
     coins_kv = "miks2_coins"
+    OUT_SHARE = 0.3  # owner, 31.12 12:38: by its own take and stop, 1% against 1.5%
     one_take = False  # its trades of the old 1.5% take were counted again and stay
     take_price = True
     max_move = 0.0  # owner, 30.12 04:21: no limit on the move of the day here

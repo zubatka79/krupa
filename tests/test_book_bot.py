@@ -125,7 +125,7 @@ def test_no_ban_after_a_stop_and_more_than_40_percent_of_stops_throw_the_coin_ou
         journal.set_kv(bot.variant.done, json.dumps(rows))
         return "AUSDT" in bot.run(now), bot, sent
 
-    for cls in (BB.BookBot, BB.BookBot2):
+    for cls in (BB.BookBot,):
         stays = lambda results, start=at: run(cls, closed("AUSDT", results, start))[0]
         assert stays([0]) and stays([0] * 4)                       # at once after a stop; the first ones say nothing yet
         assert not stays([0] * 5)                                  # five are over 40% of ten whatever comes next
@@ -139,6 +139,13 @@ def test_no_ban_after_a_stop_and_more_than_40_percent_of_stops_throw_the_coin_ou
         assert "Выкинуты (стопов больше 40%): 1 (A)" in bot.status() and len(bot.book.done()) == 20      # the statistics stay
         sent.clear()
         assert list(bot.throw_out(now + 1)) == ["AUSDT"] and sent == []                                  # told once
+    stays = lambda results: run(BB.BookBot2, closed("AUSDT", results, at))[0]
+    assert stays([0] * 3) and stays([0] * 3 + [1] * 7) and stays([0] * 6 + [1] * 14)      # Микс 2, take 1%: 30% stays
+    assert not stays([0] * 4) and not stays([0] * 4 + [1] * 8) and not stays([0] * 7 + [1] * 13)
+    assert run(BB.BookBot2, closed("AXISUSDT", [0] * 10, at))[1].thrown() == {}
+    for cls in (BB.BookBot, BB.BookBot2, BB.BinanceBot):                                     # just under the zero of its take and stop
+        up, down = cls.takes[0] - KB.COST_TAKE, 1.5 + KB.COST_OTHER
+        assert 0 < up / (up + down) - cls.OUT_SHARE < 0.05
     sent = []
     bot = BB.BinanceBot(cfg, Journal(), sent.append, api=BP.BinancePublic(Session()))
     bot.journal.set_kv(bot.variant.done, json.dumps(closed("GOODUSDT", [0] * 6, 1000)))  # all its trades since the launch count
