@@ -130,7 +130,8 @@ def test_the_keys_of_the_main_bot_come_with_none_of_its_filters():
 
 def test_the_shelf_behind_is_five_for_every_coin_but_axis():
     assert MP.MainPaper.shelf_of(None, "DOTUSDT") == 5.0 and MP.MainPaper.shelf_of(None, "AXISUSDT") == 3.0
-    assert MP.MainPaper.wall_of(None, "DOTUSDT") == 3.0 and MP.MainPaper.wall_of(None, "AXISUSDT") == 3.0
+    assert MP.MainPaper.wall_of(None, "DOTUSDT") == 3.0 and MP.MainPaper.wall_of(None, "AXISUSDT") == 6.0
+    assert MP.MainPaper.back_of(None, "AXISUSDT") == 0.01 and MP.MainPaper.back_of(None, "DOTUSDT") == 0.0
     assert not KB.book_blocks(-1, -0.2, (5.0, 1.0), MP.TIMES, 3.0)
     assert KB.book_blocks(-1, -0.2, (5.0, 1.0), MP.TIMES, 7.0)
     assert not KB.book_blocks(-1, -0.2, (8.0, 1.0), MP.TIMES, 7.0)
@@ -266,7 +267,7 @@ def test_axis_takes_one_percent_only_after_three_looks_with_the_long_way_closed(
         return way["lean"], 100.0, ((ahead_wall, way["shelf"]) if up else (way["shelf"], ahead_wall)), (9.0, 9.0)
 
     def fresh():
-        way.update(far=4.0, near=1.0, lean=0.4, shelf=8.0)
+        way.update(far=7.0, near=1.0, lean=0.4, shelf=8.0)
         sent = []
         b = MP.MainPaper(KB.KeyConfig(enabled=True, take_pct=1.5, stop_pct=1.5), Journal(), sent.append, api=object(), candles=Candles())
         return b, sent
@@ -287,13 +288,13 @@ def test_axis_takes_one_percent_only_after_three_looks_with_the_long_way_closed(
     b.look_books(SLOT + 2 * M)
     assert b.book.open()[0]["tp"] == 1.5
 
-    for change in ({"near": 5.0}, {"lean": -0.4}, {"shelf": 1.0}):  # the row is broken: the count starts again
+    for change in ({"near": 7.0}, {"lean": -0.4}, {"shelf": 1.0}):  # the row is broken: the count starts again
         b, _ = fresh()
         b.look_books(SLOT); b.look_books(SLOT + M)
         way.update(change)
         b.look_books(SLOT + 2 * M)
         assert b.book.open() == []
-        way.update(far=4.0, near=1.0, lean=0.4, shelf=8.0)
+        way.update(far=7.0, near=1.0, lean=0.4, shelf=8.0)
         b.look_books(SLOT + 3 * M); b.look_books(SLOT + 4 * M)
         assert b.book.open() == []
         b.look_books(SLOT + 5 * M)
@@ -305,6 +306,22 @@ def test_axis_takes_one_percent_only_after_three_looks_with_the_long_way_closed(
 
 
 def test_a_spare_entry_never_waits_in_the_queue_and_only_axis_has_it(monkeypatch):
-    b, _ = bot(monkeypatch, (5.0, 8.0))
+    b, _ = bot(monkeypatch, (7.0, 8.0))
     assert b.take([("AXISUSDT", 1, 15, MP.BOOK_KEY)], SLOT, 1.0) == [] and b.queue() == []
     assert MP.BOOK_COINS == ("AXISUSDT",) or set(MP.BOOK_COINS) == {"AXISUSDT"}
+
+
+def test_the_shelf_of_axis_is_seen_up_to_one_percent_and_its_wall_blocks_from_six():
+    def book(shelf_at, wall):
+        bids = [[100 - 0.01 * (i + 1), 1.0] for i in range(200)]
+        asks = [[100 + 0.01 * (i + 1), 0.9] for i in range(200)]
+        bids[shelf_at][1], asks[90][1] = 4.0, wall
+        return type("A", (), {"get": lambda self, path, **kw: {"b": bids, "a": asks}})()
+    b = MP.MainPaper(KB.KeyConfig(enabled=True, take_pct=1.5, stop_pct=1.5), Journal(), lambda t: None, api=object(), candles=Candles())
+
+    def blocked(sym, api):
+        lean, _p, walls, _r = b.book_of(api, sym)
+        return KB.book_blocks(1, lean, walls, b.wall_of(sym), b.shelf_of(sym), b.more_of(sym))
+    assert not blocked("AXISUSDT", book(79, 5.0))  # shelf 0.8% behind, wall of about five ahead
+    assert blocked("AXISUSDT", book(109, 5.0))     # 1.1% behind is too far
+    assert blocked("AXISUSDT", book(79, 7.0))      # the wall is too big
