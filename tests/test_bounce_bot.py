@@ -101,4 +101,15 @@ def test_its_coins_records_and_group():
     b = bot()
     ui = TG.VikaTelegramUI.__new__(TG.VikaTelegramUI)
     kb = str(ui._keys_kb(b))
-    assert "key_coins" in kb and "key_all" not in kb and "60 монет" in b.panel_head() and "$2" in b.money()
+    assert "key_coins" in kb and "key_all" not in kb and "60 монет" in b.panel_head() and "10% депозита, плечо 15" in b.money() and "без ограничения" in b.money()
+
+
+def test_a_tenth_of_the_deposit_goes_into_a_trade_and_no_limit():
+    b = bot()
+    row = lambda i, win: {"s": COIN, "side": 1, "tf": 5, "name": "x", "t": NOW + i, "at": NOW + i, "end": NOW + i + 1, "tp": 1.5, "sl": 1.5, "win": win, "leg": 1.5, "counted": 2}
+    b.journal.set_kv(b.book.kv_done, json.dumps([row(1, 1), row(2, 1)]))
+    one = 1 + 0.1 * 15 * (1.5 - KB.COST_TAKE) / 100
+    assert abs(b.deposit() - 400 * one * one) < 1e-6 and b.most_open() > 10_000
+    assert b.coins()[COIN]["lt"] == 2 and "$400" in b.money()
+    b.settle()
+    assert b.coins()[COIN]["lt"] == 2 and "Депозит: $" in b.stats()
