@@ -80,7 +80,6 @@ KEY_GROUPS = ((KEYS_CMD, KV_KEYS_CHAT, "key_bot"), (KEYS3_CMD, KV_KEYS3_CHAT, "k
               ("/klyuchi5", "keys5_chat_id", "key_bot_5"), ("/klyuchi53", "keys53_chat_id", "key_bot_5_all"),
               ("/klyuchi05", "keys05_chat_id", "key_bot_half"),
               ("/klyuchi505", "keys505_chat_id", "key_bot_5_half"),
-              ("/stakan15", "stakan15_chat_id", "key_bot_stakan15"),
               ("/miks", "miks_chat_id", "key_bot_miks"),
               ("/miks2", "miks2_chat_id", "key_bot_miks2"),
               ("/binance", "binance_chat_id", "key_bot_binance"),
@@ -157,7 +156,6 @@ class VikaTelegramUI:
         self.key_bot_5_all: Any = None
         self.key_bot_5_half: Any = None  # "5 weak" with take 0.5%
         self.key_bot_half: Any = None  # "15 weak" with take 0.5%
-        self.key_bot_stakan15: Any = None  # the order book on the 15m keys
         self.key_bot_miks: Any = None  # the order book alone, three takes
         self.key_bot_miks2: Any = None  # the same with one take and a stricter shelf
         self.key_bot_binance: Any = None  # the order book alone on Binance futures
@@ -383,7 +381,6 @@ class VikaTelegramUI:
                     "keys5": lambda t: self.send_keys(t, "keys5_chat_id"), "keys53": lambda t: self.send_keys(t, "keys53_chat_id"),
                     "keys05": lambda t: self.send_keys(t, "keys05_chat_id"),
                     "keys505": lambda t: self.send_keys(t, "keys505_chat_id"),
-                    "stakan15": lambda t: self.send_keys(t, "stakan15_chat_id"),
                     "miks": lambda t: self.send_keys(t, "miks_chat_id"),
                     "miks2": lambda t: self.send_keys(t, "miks2_chat_id"),
                     "binance": lambda t: self.send_keys(t, "binance_chat_id"),
@@ -730,9 +727,6 @@ class VikaTelegramUI:
 
     def enqueue_keys_5_half(self, text: str) -> None:
         self.enqueue_keys(text, "keys505")
-
-    def enqueue_stakan15(self, text: str) -> None:
-        self.enqueue_keys(text, "stakan15")
 
     def enqueue_miks(self, text: str) -> None:
         self.enqueue_keys(text, "miks")
