@@ -521,12 +521,12 @@ class BookBot(KB.KeyBot):
         rows = [f"{n}) <b>{html.escape(s.removesuffix('USDT'))}</b>: +${c['usd']:.2f}, в плюсе {wins(c)} из {wins(c) + stops(c)}" for n, (s, c) in enumerate(good, 1)]
         return "\n".join([f"🏆 <b>САМЫЕ КРУТЫЕ МОНЕТЫ</b>\nУ каждой не меньше {self.TOP_TRADES} сделок, первая заработала больше всех."] + rows)
 
-    def coins_list(self) -> List[str]:
+    def coins_list(self, record: Optional[Dict[str, Dict[str, Any]]] = None, since: str = "") -> List[str]:
         """The button: every coin, the best first, in parts Telegram takes."""
-        coins = sorted(self.coins().items(), key=lambda x: (-x[1]["usd"], x[0]))
+        coins = sorted((self.coins() if record is None else record).items(), key=lambda x: (-x[1]["usd"], x[0]))
         if not coins:
             return ["🪙 Закрытых сделок пока нет."]
-        parts = [self.top_text(dict(coins)), f"🪙 <b>ВСЕ МОНЕТЫ {self.since_text}: {len(coins)}</b>\nЛучшие сверху. Каждая сделка посчитана как ${self.variant.stake:.0f}, плечо {self.variant.leverage}, комиссии уже вычтены."]
+        parts = [self.top_text(dict(coins)), f"🪙 <b>ВСЕ МОНЕТЫ {since or self.since_text}: {len(coins)}</b>\nЛучшие сверху. Каждая сделка посчитана как ${self.variant.stake:.0f}, плечо {self.variant.leverage}, комиссии уже вычтены."]
         for n, (sym, c) in enumerate(coins, 1):
             wins, stops = c["lt"] + c["st"], c["ls"] + c["ss"]
             trades = wins + stops + c["hand"]
@@ -632,6 +632,57 @@ class BinanceBot(BookBot):
             "Раз в минуту смотрит стаканы всех монет.", "Монеты, стаканы и свечи фьючерсов Binance, все стаканы обходит за 3-5 минут.")
 
     coins_kv = "bin_coins_2"
+
+    # ---- everything since the bot was first switched on (owner, 31.12 19:05): beside the record that began anew at 14:25,
+    # which alone decides on the deposit and on the thrown out coins
+    ALL_KV, ALL_SENT = "bin_coins_all", "bin_coins_all_sent"
+
+    def all_coins(self) -> Dict[str, Dict[str, Any]]:
+        with self.book._lock:
+            coins, rows = json.loads(self.journal.get_kv(self.ALL_KV, "") or "{}"), self.book.done()
+        for t in rows:
+            if not t.get("in_all") and t["s"] not in BANNED:
+                self._count(coins, t)
+        return coins
+
+    def settle(self) -> None:
+        super().settle()
+        with self.book._lock:
+            rows = self.book.done()
+            fresh = [t for t in rows if not t.get("in_all") and t["s"] not in BANNED]
+            if not fresh:
+                return
+            coins = json.loads(self.journal.get_kv(self.ALL_KV, "") or "{}")
+            for t in fresh:
+                self._count(coins, t)
+                t["in_all"] = 1
+            self.journal.set_kv(self.ALL_KV, json.dumps(coins))
+            self.journal.set_kv(self.book.kv_done, json.dumps(rows))
+
+    def all_list(self) -> List[str]:
+        """The button "Вся статистика": the totals, the top and every coin."""
+        coins = self.all_coins()
+        if not coins:
+            return ["🗂 Закрытых сделок пока нет."]
+        total = lambda *keys: sum(c[k] for c in coins.values() for k in keys)
+        wins, stops, usd = total("lt", "st"), total("ls", "ss"), total("usd")
+        first = datetime.fromtimestamp(min(c["first"] for c in coins.values()) / 1000, tz=RS.WARSAW).strftime("%d.%m, %H:%M")
+        head = "\n".join([f"🗂 <b>ВСЯ СТАТИСТИКА {self.name}</b>", f"С самого включения, первая сделка закрылась {first}. Старые правила и новые вместе.", "",
+                          f"Монет со сделками: {len(coins)}", f"Закрыто по тейку: {wins}", f"Закрыто по стопу: {stops}"]
+                         + ([f"Закрыто вручную: {total('hand')}"] if total("hand") else [])
+                         + ([f"Тейков из 100: {wins * 100 / (wins + stops):.0f}"] if wins + stops else [])
+                         + [f"Лонги: тейк {total('lt')}, стоп {total('ls')}", f"Шорты: тейк {total('st')}, стоп {total('ss')}",
+                            f"Итог: {'+' if usd >= 0 else '−'}${abs(usd):.2f}"])
+        return [head] + self.coins_list(coins, "С САМОГО ВКЛЮЧЕНИЯ")
+
+    def run(self, now_ms: int, fresh: bool = True) -> List[str]:
+        if not self.journal.get_kv(self.ALL_SENT, ""):  # "let it give it now": once by itself, later by the button
+            self.settle()
+            self.journal.set_kv(self.ALL_SENT, "1")
+            if self.all_coins():
+                for part in self.all_list():
+                    self.send_fn(part)
+        return super().run(now_ms, fresh)
 
     def most_open(self) -> int:
         return KB.KeyBot.most_open(self)  # as many as the $400 pay for: 200
