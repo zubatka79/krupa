@@ -164,3 +164,19 @@ def test_all_the_statistics_since_the_bot_was_switched_on(monkeypatch):
     ui = TG.VikaTelegramUI.__new__(TG.VikaTelegramUI)
     assert "key_all" in str(ui._keys_kb(bot))
     assert "key_all" not in str(ui._keys_kb(BB.BookBot(KB.KeyConfig(enabled=True), Journal(), [].append)))
+
+
+def test_the_coins_switched_off_on_bybit_are_free_on_binance():
+    class More(Session):
+        def get(self, url, params=None, timeout=0):
+            got = super().get(url, params, timeout)
+            if url.endswith("exchangeInfo"):
+                got.body["symbols"] += [{**got.body["symbols"][0], "symbol": s, "baseAsset": s[:-4]} for s in ("FIGHTUSDT", "HAEDALUSDT")]
+            if url.endswith("24hr"):
+                got.body += [{"symbol": s, "quoteVolume": "5000000", "priceChangePercent": "0"} for s in ("FIGHTUSDT", "HAEDALUSDT")]
+            return got
+    bot = BB.BinanceBot(KB.KeyConfig(enabled=True, stop_pct=1.5), Journal(), [].append, api=BP.BinancePublic(More()))
+    assert sorted(bot.run(NOW)) == ["FIGHTUSDT", "GOODUSDT", "HAEDALUSDT"]
+    bot.purge()
+    assert len(bot.paper()[0]) == 3
+    assert "HAEDALUSDT" in BB.BookBot.banned and "FIGHTUSDT" in BB.BookBot.removed  # as they were on Микс

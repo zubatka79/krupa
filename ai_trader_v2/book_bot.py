@@ -630,6 +630,7 @@ class BinanceBot(BookBot):
     one_take = False  # it starts with one take, nothing to drop
     take_price = True
     own: KB.Variant = BINANCE
+    banned = removed = frozenset()  # owner, 31.12 20:25: the coins switched off on Bybit are free here, the books of Binance are others
 
     def __init__(self, cfg: KB.KeyConfig, journal: Any, send_fn: Callable[[str], None],
                  news_pause: Optional[Callable[[datetime], bool]] = None, api: Any = None,

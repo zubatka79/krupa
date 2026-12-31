@@ -93,7 +93,7 @@ def test_its_coins_records_and_group():
     assert len({v.open for v in vs}) == len({v.done for v in vs}) == len({v.on for v in vs}) == 4
     bots = (BB.BookBot, BB.BookBot2, BB.BinanceBot, BB.BounceBot)
     assert len({c.coins_kv for c in bots}) == 4 and BB.BinanceBot.ALL_KV != BB.BounceBot.ALL_KV
-    assert BB.BinanceBot.own is BB.BINANCE and "HAEDALUSDT" in BB.BinanceBot.banned and BB.BinanceBot.shelf == 5.0
+    assert BB.BinanceBot.own is BB.BINANCE and "HAEDALUSDT" in BB.BookBot.banned and "HAEDALUSDT" in BB.BookBot2.banned and BB.BinanceBot.shelf == 5.0
     assert ("/otskok", "otskok_chat_id", "key_bot_bounce") in TG.KEY_GROUPS
     for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
         got = json.loads(KB.PACKS_FILE.with_name(name).read_text())["key_bot_bounce"]
