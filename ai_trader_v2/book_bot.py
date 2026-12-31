@@ -50,6 +50,14 @@ MIKS2 = KB.Variant(KB.PACKS_FILE, "miks2_on", "miks2_slot", "miks2_open", "miks2
 # owner, 30.12 21:39: the rules of Микс on the coins of Binance futures. Its group: /binance. Paper only.
 BINANCE = KB.Variant(KB.PACKS_FILE, "bin_on", "bin_slot", "bin_open", "bin_done", "bin_report", "bin_error",
                      "Binance, только стакан, тейк 1,5%", "📙", tf=5, leverage=15, stake=2.0)  # $2 a trade: owner, 30.12 21:47
+# owner, 31.12 19:28: a bot of its own for the coins that bounced off their shelf. Its group: /otskok. Paper only.
+BOUNCE = KB.Variant(KB.PACKS_FILE, "otsk_on", "otsk_slot", "otsk_open", "otsk_done", "otsk_report", "otsk_error",
+                    "Binance, отскок от полки, тейк 1,5%", "🏓", tf=5, leverage=15, stake=2.0)
+# the coins of the check of 31.12 18:24-19:25: the price came to the shelf, turned and made 1.5%, and never lost 1.5% through it
+BOUNCE_COINS = tuple(x + "USDT" for x in (
+    "WLD TRUMP HANA FARTCOIN PONS VIRTUAL ZEN PIPPIN RESOLV FIGHT HAEDAL BLUR OPN AIO ACH AGT AKT APR ARIA ARKM BIO BLUAI BMT BREV CC "
+    "CETUS CHILLGUY COW CYS DEXE DODOX EDGE ENJ F FHE G GMX H HEMI ICNT KMNO LIGHT MAGIC MMT MON NAORIS ONE OPG PHA PLAY PRL RAVE REZ "
+    "SHELL SYN TOSHI US VET WET ZKP").split())
 
 Book = Tuple[List[Tuple[float, float]], List[Tuple[float, float]]]  # (bids, asks) as (price, quantity)
 
@@ -128,6 +136,8 @@ class BookBot(KB.KeyBot):
     back = 0.0  # owner, 30.12 18:38: the shelf behind within half a percent again (BOOK_BAND; it was 1% from 12:42)
     wall = 3.0  # owner, 30.12 14:27: "5-3", the shelf 5 and the wall 3
     name = "МИКС"
+    banned: frozenset = BANNED
+    removed: frozenset = KB.REMOVED
     free: frozenset = KB.ALWAYS_KEPT  # coins taken whatever their turnover; AXIS here too since 30.12 14:03
     jumpy_too = True  # takes the jumpy coins too; owner, 30.12 13:56: here as in Микс 2
     take_price = False  # the price of the take is written in the message of the entry
@@ -214,7 +224,7 @@ class BookBot(KB.KeyBot):
         now = time.monotonic()
         if not self._symbols or now - self._symbols_at > SYMBOLS_SEC:
             turn = api.turnovers()
-            found = [s for s in api.symbols() if s not in KB.REMOVED and s not in BANNED and (s in self.free or turn.get(s, 0.0) >= MIN_TURNOVER)]
+            found = [s for s in api.symbols() if s not in self.removed and s not in self.banned and (s in self.free or turn.get(s, 0.0) >= MIN_TURNOVER)]
             with ThreadPoolExecutor(max_workers=max(self.cfg.workers, 1), thread_name_prefix="book-candles") as pool:
                 flags = list(pool.map(lambda s: not self.jumpy_too and self._jumps(api, s), found))
             self._jumpy = [s for s, bad in zip(found, flags) if bad]
@@ -250,13 +260,13 @@ class BookBot(KB.KeyBot):
 
     def paper(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         open_, done = super().paper()
-        return [t for t in open_ if t["s"] not in BANNED], [t for t in done if t["s"] not in BANNED and self._new(t)]
+        return [t for t in open_ if t["s"] not in self.banned], [t for t in done if t["s"] not in self.banned and self._new(t)]
 
     def purge(self, extra: Any = ()) -> None:
         """owner, 21:15: the trades of the banned coins are taken out of the records altogether, open and closed."""
         with self.book._busy, self.book._lock:
             for name, rows in ((self.book.kv_open, self.book.open()), (self.book.kv_done, self.book.done())):
-                kept = [t for t in rows if t["s"] not in BANNED and t["s"] not in extra]
+                kept = [t for t in rows if t["s"] not in self.banned and t["s"] not in extra]
                 if len(kept) != len(rows):
                     self.journal.set_kv(name, json.dumps(kept))
 
@@ -619,13 +629,14 @@ class BinanceBot(BookBot):
     name = "BINANCE"
     one_take = False  # it starts with one take, nothing to drop
     take_price = True
+    own: KB.Variant = BINANCE
 
     def __init__(self, cfg: KB.KeyConfig, journal: Any, send_fn: Callable[[str], None],
                  news_pause: Optional[Callable[[datetime], bool]] = None, api: Any = None,
                  linked: Optional[Callable[[], bool]] = None) -> None:
         def send(text: str) -> None:
             send_fn(text.replace("https://www.bybit.com/trade/usdt/", "https://www.binance.com/en/futures/"))
-        super().__init__(cfg, journal, send, news_pause=news_pause, api=api or BP.BinancePublic(), linked=linked, variant=BINANCE)
+        super().__init__(cfg, journal, send, news_pause=news_pause, api=api or BP.BinancePublic(), linked=linked, variant=self.own)
 
     def panel_head(self) -> str:
         return super().panel_head().replace("МИКС: бумажный бот только на стакане", "BINANCE: бумажный бот только на стакане").replace(
@@ -641,7 +652,7 @@ class BinanceBot(BookBot):
         with self.book._lock:
             coins, rows = json.loads(self.journal.get_kv(self.ALL_KV, "") or "{}"), self.book.done()
         for t in rows:
-            if not t.get("in_all") and t["s"] not in BANNED:
+            if not t.get("in_all") and t["s"] not in self.banned:
                 self._count(coins, t)
         return coins
 
@@ -649,7 +660,7 @@ class BinanceBot(BookBot):
         super().settle()
         with self.book._lock:
             rows = self.book.done()
-            fresh = [t for t in rows if not t.get("in_all") and t["s"] not in BANNED]
+            fresh = [t for t in rows if not t.get("in_all") and t["s"] not in self.banned]
             if not fresh:
                 return
             coins = json.loads(self.journal.get_kv(self.ALL_KV, "") or "{}")
@@ -695,3 +706,76 @@ class BinanceBot(BookBot):
         return (f"💰 <b>Депозит: ${dep:.2f}</b> (старт ${KB.DEPOSIT:.0f}, {(dep / KB.DEPOSIT - 1) * 100:+.2f}%)\n"
                 f"Сделка: ${self.variant.stake:.0f}, плечо {self.variant.leverage}\n"
                 f"Открыто: {self.coins_open()}, максимум {self.most_open()}")
+
+
+class BounceBot(BinanceBot):
+    """Owner, 31.12 19:28: the rule by which BOUNCE_COINS worked. The shelf is the biggest order within half a percent on the side
+    with more money. It is remembered; once the price has come to it and it still stands, the trade goes away from it: up from
+    a shelf below, down from one above. Shelf 3, wall 3 up to the take (his word), take and stop 1.5%."""
+    name = "ОТСКОК"
+    own = BOUNCE
+    shelf, wall, more = 3.0, 3.0, 0.0
+    SPARE_TAKE = 0.0
+    NEAR = 0.0015            # the price has come to the shelf; one seen first this near is not waited for
+    WAIT_MS = 30 * 60_000    # as in the check: a shelf the price has not reached by then is forgotten
+    banned = removed = frozenset()  # "all these coins", the ones he had switched off on the other bots too
+    out_since, since_text = 0, "С ЗАПУСКА"
+    coins_kv, ALL_KV, ALL_SENT = "otsk_coins", "otsk_coins_all", "otsk_all_sent"
+    all_list = None  # its "По монетам" is everything there is
+
+    def __init__(self, *args: Any, **kw: Any) -> None:
+        self._wait: Dict[str, Tuple[int, float, int]] = {}  # coin: (side of the trade, price of the shelf, when it was seen)
+        super().__init__(*args, **kw)
+
+    def books(self, api: Any, skip: Any = ()) -> Dict[str, Book]:
+        if not self._symbols or time.monotonic() - self._symbols_at > SYMBOLS_SEC:
+            live = set(api.symbols())
+            self._symbols, self._symbols_at = [s for s in BOUNCE_COINS if s in live], time.monotonic()
+            if not self._symbols:
+                raise RuntimeError("монеты не загрузились")
+        return super().books(api, skip)
+
+    def _judge(self, sym: str, book: Book, take_pct: float) -> Optional[Tuple[int, float, float]]:
+        bids, asks = book
+        if not bids or not asks:
+            return None
+        now = int(time.time() * 1000)
+        mid = (max(p for p, _q in bids) + min(p for p, _q in asks)) / 2
+        usual = sum(p * q for p, q in bids + asks) / len(bids + asks)
+        near_bids = [(p * q, p) for p, q in bids if p >= mid * (1 - KB.BOOK_BAND)]
+        near_asks = [(p * q, p) for p, q in asks if p <= mid * (1 + KB.BOOK_BAND)]
+        buy, sell = sum(v for v, _p in near_bids), sum(v for v, _p in near_asks)
+        if sym in self._wait:
+            side, level, seen = self._wait[sym]
+            stands = max((p * q for p, q in (bids if side > 0 else asks) if p == level), default=0.0) >= self.shelf * usual
+            away = side * (mid / level - 1)
+            if stands and away > 0 and now - seen <= self.WAIT_MS:
+                if away > self.NEAR:
+                    return None
+                rows, reach = asks if side > 0 else bids, take_pct / 100
+                if not any(side * (p / mid - 1) >= reach for p, _q in rows):
+                    return None  # the book ends before the take: the way is not seen
+                if max((p * q for p, q in rows if side * (p / mid - 1) <= reach + 1e-12), default=0.0) >= self.wall * usual:
+                    return None
+                return side, mid, (buy - sell) / (buy + sell + 1e-12)
+            del self._wait[sym]
+        if buy != sell:
+            side = 1 if buy > sell else -1
+            value, level = max(near_bids if side > 0 else near_asks)
+            if value >= self.shelf * usual and side * (mid / level - 1) > self.NEAR:
+                self._wait[sym] = (side, level, now)
+        return None
+
+    def run(self, now_ms: int, fresh: bool = True) -> List[str]:
+        entered = super().run(now_ms, fresh)
+        for sym in entered:
+            self._wait.pop(sym, None)  # one trade a shelf
+        return entered
+
+    def panel_head(self) -> str:
+        return (f"{self.variant.mark} <b>ОТСКОК: бумажный бот на Binance</b>\n{len(BOUNCE_COINS)} монет, которые 31.12 отскочили от полки на 1,5%. "
+                "Полка: самая крупная заявка не дальше 0,5% от цены, от 3 обычных, на той стороне, где денег больше. Бот её запоминает, и когда цена подошла "
+                "к ней (0,15%), а полка ещё стоит, входит от неё: от нижней в лонг, от верхней в шорт. Полку сняли или цена не дошла за 30 минут: входа нет. "
+                f"Стенка впереди блокирует от 3 на всём пути до тейка. Тейк {pct(self.takes[0])}, стоп {pct(self.cfg.stop_pct)}. Перевес в 2 раза не нужен.\n"
+                f"Одна сделка на монету. Монета, у которой стопов больше {self.OUT_SHARE * 100:.0f}% от всех сделок, выкидывается. Перед CPI/NFP/FOMC входов нет. "
+                "RSI 9 биткоина: выше 80 не берёт лонги, ниже 20 шорты. Сделки на бирже не открываются.")

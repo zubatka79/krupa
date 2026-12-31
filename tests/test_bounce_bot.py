@@ -1,0 +1,104 @@
+import json
+
+import pytest
+
+from ai_trader_v2 import binance_public as BP
+from ai_trader_v2 import book_bot as BB
+from ai_trader_v2 import key_bot as KB
+from ai_trader_v2 import telegram_ui as TG
+from tests.test_binance_bot import NOW, Session, fast  # noqa: F401
+from tests.test_key_bot import Journal
+
+COIN = "WLDUSDT"
+
+
+def bot(sent=None, api=None):
+    return BB.BounceBot(KB.KeyConfig(enabled=True, take_pct=1.5, stop_pct=1.5), Journal(), (sent if sent is not None else []).append, api=api or BP.BinancePublic(Session()))
+
+
+def book(mid, shelf=0.0, side=1, wall=0.0, size=8.0):
+    """0.05 a level; the shelf of `size` usual orders at its price, on the side of the trade; that side has more money."""
+    row = lambda s: [(round(mid + s * (0.01 + 0.05 * i), 2), 1.2 if s == -side else 1.0) for i in range(60)]
+    bids, asks = row(-1), row(1)
+    back, way = (bids, asks) if side > 0 else (asks, bids)
+    if shelf:
+        back[:] = [(p, q) for p, q in back if p != shelf] + [(shelf, size)]
+    if wall:
+        way[20] = (way[20][0], wall)
+    return bids, asks
+
+
+def test_it_enters_when_the_price_has_come_to_the_shelf_that_still_stands():
+    b = bot()
+    assert b._judge(COIN, book(100.0, 99.6), 1.5) is None and b._wait[COIN][:2] == (1, 99.6)  # seen, waited for
+    assert b._judge(COIN, book(99.9, 99.6), 1.5) is None
+    side, price, _lean = b._judge(COIN, book(99.7, 99.6), 1.5)
+    assert side == 1 and round(price, 2) == 99.7
+    b = bot()
+    b._judge(COIN, book(100.0, 100.4, side=-1), 1.5)
+    assert b._judge(COIN, book(100.3, 100.4, side=-1), 1.5)[0] == -1
+
+
+def test_no_entry_without_the_shelf_behind_a_wall_or_too_late(monkeypatch):
+    b = bot()
+    b._judge(COIN, book(100.0, 99.6), 1.5)
+    assert b._judge(COIN, book(99.7), 1.5) is None and COIN not in b._wait          # taken away
+    b._judge(COIN, book(100.0, 99.6), 1.5)
+    assert b._judge(COIN, book(99.5, 99.45), 1.5) is None                            # the price went through it
+    b = bot()
+    b._judge(COIN, book(100.0, 99.6), 1.5)
+    assert b._judge(COIN, book(99.7, 99.6, wall=6.0), 1.5) is None                   # a wall in the way
+    b._wait[COIN] = (1, 99.6, b._wait[COIN][2] - b.WAIT_MS - 1)
+    assert b._judge(COIN, book(99.7, 99.6), 1.5) is None                             # half an hour has passed
+    b = bot()
+    assert b._judge(COIN, book(100.0, 99.6, size=2.0), 1.5) is None and not b._wait  # smaller than three
+    assert b._judge(COIN, book(99.7, 99.6), 1.5) is None and not b._wait             # it stood at the price from the start
+
+
+class Moving(Session):
+    mid = 100.0
+
+    def get(self, url, params=None, timeout=0):
+        path = url.removeprefix(BP.BASE_URL)
+        if path == "/fapi/v1/exchangeInfo":
+            row = lambda s: {"symbol": s, "baseAsset": s[:-4], "quoteAsset": "USDT", "contractType": "PERPETUAL", "status": "TRADING", "underlyingType": "COIN"}
+            got = super().get(url, params, timeout)
+            got.body["symbols"] += [row(COIN), row("HAEDALUSDT")]
+            return got
+        if path == "/fapi/v1/depth":
+            self.asked = (*self.asked, params["symbol"])
+            bids, asks = book(self.mid, 99.6)
+            got = super().get(url, params, timeout)
+            got.body = {"bids": [[str(p), str(q)] for p, q in bids], "asks": [[str(p), str(q)] for p, q in asks]}
+            return got
+        return super().get(url, params, timeout)
+
+
+def test_a_whole_look_takes_only_the_chosen_coins_and_one_trade_a_shelf():
+    sent, session = [], Moving()
+    b = bot(sent, BP.BinancePublic(session))
+    assert b.run(NOW) == []
+    session.mid = 99.7
+    assert sorted(b.run(NOW + 60_000)) == ["HAEDALUSDT", COIN] and not b._wait
+    assert {t["s"] for t in b.paper()[0]} == {COIN, "HAEDALUSDT"}  # the coins banned on the other bots live here
+    b.purge()
+    assert len(b.book.open()) == 2 and "GOODUSDT" not in session.asked
+    t = b.book.open()[0]
+    assert (t["side"], t["tp"], t["sl"]) == (1, 1.5, 1.5) and "binance.com/en/futures/" in sent[0]
+
+
+def test_its_coins_records_and_group():
+    assert len(BB.BOUNCE_COINS) == len(set(BB.BOUNCE_COINS)) == 60
+    vs = (BB.MIKS, BB.MIKS2, BB.BINANCE, BB.BOUNCE)
+    assert len({v.open for v in vs}) == len({v.done for v in vs}) == len({v.on for v in vs}) == 4
+    bots = (BB.BookBot, BB.BookBot2, BB.BinanceBot, BB.BounceBot)
+    assert len({c.coins_kv for c in bots}) == 4 and BB.BinanceBot.ALL_KV != BB.BounceBot.ALL_KV
+    assert BB.BinanceBot.own is BB.BINANCE and "HAEDALUSDT" in BB.BinanceBot.banned and BB.BinanceBot.shelf == 5.0
+    assert ("/otskok", "otskok_chat_id", "key_bot_bounce") in TG.KEY_GROUPS
+    for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
+        got = json.loads(KB.PACKS_FILE.with_name(name).read_text())["key_bot_bounce"]
+        assert (got["take_pct"], got["stop_pct"]) == (1.5, 1.5)
+    b = bot()
+    ui = TG.VikaTelegramUI.__new__(TG.VikaTelegramUI)
+    kb = str(ui._keys_kb(b))
+    assert "key_coins" in kb and "key_all" not in kb and "60 монет" in b.panel_head() and "$2" in b.money()
