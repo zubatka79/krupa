@@ -109,7 +109,7 @@ def closed(sym, results, at, **k):
              "entry": 100.0, "exit": 98.5, "take": 101.5, "stop": 98.5, "end": at + i, **k} for i, w in enumerate(results)]
 
 
-def test_no_ban_after_a_stop_and_six_stops_of_ten_throw_the_coin_out():
+def test_no_ban_after_a_stop_and_four_stops_of_ten_throw_the_coin_out():
     from ai_trader_v2 import binance_public as BP
     from tests.test_binance_bot import Session
     cfg, now, at = KB.KeyConfig(enabled=True, stop_pct=1.5), BB.BookBot.out_since + 9_000_000, BB.BookBot.out_since + 1
@@ -127,17 +127,18 @@ def test_no_ban_after_a_stop_and_six_stops_of_ten_throw_the_coin_out():
 
     for cls in (BB.BookBot, BB.BookBot2):
         assert run(cls, closed("AUSDT", [0], now - 60_000))[0] == ["AUSDT", "AXISUSDT"]              # at once after a stop
-        assert run(cls, closed("AUSDT", [0] * 5 + [1] * 5, at))[0] == ["AUSDT", "AXISUSDT"]          # five of ten stay
-        assert run(cls, closed("AUSDT", [0] * 6 + [1] * 10, at))[0] == ["AUSDT", "AXISUSDT"]         # only the last ten count
+        assert run(cls, closed("AUSDT", [0] * 3 + [1] * 7, at))[0] == ["AUSDT", "AXISUSDT"]          # three of ten stay
+        assert run(cls, closed("AUSDT", [0] * 3 + [1] * 10, at))[0] == ["AUSDT", "AXISUSDT"]         # only the last ten count
         assert run(cls, closed("AUSDT", [0] * 9, at - 1000))[0] == ["AUSDT", "AXISUSDT"]             # trades of the old rules do not
-        got, bot, sent = run(cls, closed("AUSDT", [1, 0, 0, 1, 0, 0, 1, 0, 0, 1], at) + closed("AXISUSDT", [0] * 10, at))
-        assert got == ["AXISUSDT"] and "Выкинуты" in sent[0] and "стопов 6, сделок 10" in sent[0]
-        assert "Выкинуты (6 стопов из 10): 1 (A)" in bot.status() and len(bot.book.done()) == 20      # the statistics stay
+        got, bot, sent = run(cls, closed("AUSDT", [1, 0, 1, 1, 0, 1, 1, 0, 0, 1], at) + closed("AXISUSDT", [0] * 10, at))
+        assert got == ["AXISUSDT"] and "Выкинуты" in sent[0] and "стопов 4, сделок 10" in sent[0]
+        assert "Выкинуты (стопов 4 из 10): 1 (A)" in bot.status() and len(bot.book.done()) == 20      # the statistics stay
         sent.clear()
         assert bot.throw_out(now + 1) and sent == []                                                 # told once
     sent = []
     bot = BB.BinanceBot(cfg, Journal(), sent.append, api=BP.BinancePublic(Session()))
     bot.journal.set_kv(bot.variant.done, json.dumps(closed("GOODUSDT", [0] * 6, 1000)))  # all its trades since the launch count
+    assert (BB.BookBot.OUT_STOPS, BB.BookBot2.OUT_STOPS, bot.OUT_STOPS) == (4, 4, 6) and "стопов 6 из 10" in bot.panel_head()
     assert list(bot.throw_out(now)) == ["GOODUSDT"] and bot.coins()["GOODUSDT"]["ls"] == 6 and "binance.com" in sent[0]
 
 
