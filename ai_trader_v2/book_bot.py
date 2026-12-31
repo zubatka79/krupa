@@ -148,6 +148,19 @@ class BookBot(KB.KeyBot):
     # a row find the way to it closed and the way to SPARE_TAKE clear, on one side, the coin is taken with SPARE_TAKE. The stop is the same.
     SPARE_TAKE, SPARE_LOOKS, SPARE_GAP_MS = 1.0, 3, 15 * 60_000
 
+    volume_from = 0.0  # the volume of the last 5 minutes against the usual one that an entry needs; 0 = not looked at
+
+    @staticmethod
+    def _volume(api: Any, sym: str, at: int) -> Optional[float]:
+        """The money traded in the last 5 closed minutes, in average 5 minutes of the last day. None: the candles did not load."""
+        try:
+            last, day = api.klines(sym, 1, at // 60_000 * 60_000, 5), api.klines(sym, 5, at // M5_MS * M5_MS, 288)
+            usual = float((day[:, 5] * day[:, 4]).mean()) if len(day) else 0.0
+            return float((last[:, 5] * last[:, 4]).sum()) / usual if len(last) == 5 and usual > 0 else None
+        except Exception as exc:
+            logger.info("Volume of %s: %s", sym, exc)
+            return None
+
     def _spare(self, sym: str, book: Book, now_ms: int) -> Optional[Tuple[int, float, float]]:
         got = self._judge(sym, book, self.SPARE_TAKE) if self.SPARE_TAKE else None
         if not got:
@@ -354,6 +367,7 @@ class BookBot(KB.KeyBot):
         passed = [sum(self._judge(sym, data[sym], take) is not None for _s, sym, _g in allowed) for take in self.takes]
         room = self.most_open() - self.coins_open()
         entered, trades, lines = [], [], []
+        quiet = 0  # the book allowed it, the volume did not
         for _strength, sym, (side, _price, _lean) in sorted(allowed, reverse=True) + sorted(spare, reverse=True):
             if len(entered) >= room:
                 break
@@ -370,10 +384,14 @@ class BookBot(KB.KeyBot):
             at = now_ms + int((time.time() - started) * 1000)
             if KB.resting(sym, at):
                 continue
+            volume = self._volume(api, sym, at) if self.volume_from else None
+            if self.volume_from and (volume is None or volume < self.volume_from):
+                quiet += 1
+                continue
             sl = price * (1 - side * self.cfg.stop_pct / 100)
             take = small or max(x for x in self.takes if self._judge(sym, book, x))  # one trade a coin: the farthest clear take
             t = PB.trade(sym, side, 5, "тейк " + pct(take), at, price, price * (1 + side * take / 100), sl,
-                         leg=take, ob=round(lean, 3), at=at, **({"spare": 1} if small else {}))
+                         leg=take, ob=round(lean, 3), at=at, **({"spare": 1} if small else {}), **({"vol": round(volume, 2)} if volume is not None else {}))
             self._looks.pop(sym, None)
             t["next"] = at // M5_MS * M5_MS  # the candle of the entry is looked at too
             trades.append(t)
@@ -384,7 +402,7 @@ class BookBot(KB.KeyBot):
         head = f"{self.variant.mark} <b>{when}</b> · стакан · входов {len(lines)} · на бумаге"
         for i in range(0, len(lines), 20):
             self.send_fn("\n".join([head] + lines[i:i + 20]))
-        self.journal.set_kv(self.variant.report, json.dumps({**report, "moved": len(moved.intersection(self._symbols)), "jumpy": self._jumpy, "checked": len(data), "allowed": len(allowed), "passed": passed, "spare": sum(bool(t.get("spare")) for t in trades), "signals": len(entered),
+        self.journal.set_kv(self.variant.report, json.dumps({**report, "moved": len(moved.intersection(self._symbols)), "jumpy": self._jumpy, "checked": len(data), "allowed": len(allowed), "passed": passed, "spare": sum(bool(t.get("spare")) for t in trades), "signals": len(entered), "quiet": quiet,
                                                              "stop": list(stop), "sec": int(time.time() - started)}))
         self.journal.set_kv(self.variant.error, "")
         return entered
@@ -630,6 +648,7 @@ class BinanceBot(BookBot):
     one_take = False  # it starts with one take, nothing to drop
     take_price = True
     own: KB.Variant = BINANCE
+    volume_from = 1.0  # owner, 31.12 23:20: only when the last 5 minutes trade more than usual, the spare entry too
     banned = removed = frozenset()  # owner, 31.12 20:25: the coins switched off on Bybit are free here, the books of Binance are others
 
     def __init__(self, cfg: KB.KeyConfig, journal: Any, send_fn: Callable[[str], None],
@@ -641,7 +660,8 @@ class BinanceBot(BookBot):
 
     def panel_head(self) -> str:
         return super().panel_head().replace("МИКС: бумажный бот только на стакане", "BINANCE: бумажный бот только на стакане").replace(
-            "Раз в минуту смотрит стаканы всех монет.", "Монеты, стаканы и свечи фьючерсов Binance, все стаканы обходит за 3-5 минут.")
+            "Раз в минуту смотрит стаканы всех монет.", "Монеты, стаканы и свечи фьючерсов Binance, все стаканы обходит за 3-5 минут. "
+            "Входит, только если объём за последние 5 минут не меньше обычного (среднего за сутки).")
 
     coins_kv = "bin_coins_2"
 
@@ -716,6 +736,7 @@ class BounceBot(BinanceBot):
     name = "ОТСКОК"
     own = BOUNCE
     shelf, wall, more = 3.0, 3.0, 0.0
+    volume_from = 0.0
     SPARE_TAKE = 0.0
     NEAR = 0.0015            # the price has come to the shelf; one seen first this near is not waited for
     WAIT_MS = 30 * 60_000    # as in the check: a shelf the price has not reached by then is forgotten

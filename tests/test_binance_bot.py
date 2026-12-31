@@ -180,3 +180,27 @@ def test_the_coins_switched_off_on_bybit_are_free_on_binance():
     bot.purge()
     assert len(bot.paper()[0]) == 3
     assert "HAEDALUSDT" in BB.BookBot.banned and "FIGHTUSDT" in BB.BookBot.removed  # as they were on Микс
+
+
+def test_it_enters_only_when_the_volume_is_not_below_the_usual():
+    class Volume(Session):
+        last = 1.0
+
+        def get(self, url, params=None, timeout=0):
+            got = super().get(url, params, timeout)
+            if url.endswith("klines") and params["interval"] == "1m":
+                got.body = [[*x[:5], str(self.last), 0] for x in got.body]
+            return got
+
+    def run(cls, last):
+        session = Volume()
+        session.last = last
+        bot = cls(KB.KeyConfig(enabled=True, stop_pct=1.5), Journal(), [].append, api=BP.BinancePublic(session))
+        return bot.run(NOW), bot
+    got, bot = run(BB.BinanceBot, 0.3)      # five minutes of 0.3 against 1 in an average five
+    assert got == ["GOODUSDT"] and bot.book.open()[0]["vol"] == 1.5
+    got, bot = run(BB.BinanceBot, 0.1)
+    assert got == [] and bot._report()["quiet"] == 1
+    assert run(BB.BookBot, 0.1)[0] == ["GOODUSDT"] and "vol" not in run(BB.BookBot, 0.1)[1].book.open()[0]
+    assert (BB.BinanceBot.volume_from, BB.BookBot.volume_from, BB.BookBot2.volume_from, BB.BounceBot.volume_from) == (1.0, 0.0, 0.0, 0.0)
+    assert "объём" in bot.panel_head() and BB.BookBot._volume(None, "X", NOW) is None
