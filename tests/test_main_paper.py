@@ -382,9 +382,9 @@ def test_velvet_goes_beside_axis_on_the_book_of_binance_by_the_rules_of_the_bina
     b, *_ = fresh()
     b.look_binance(SLOT)
     assert b.book.open() == []                                        # Bitcoin's RSI holds it too
-    assert "VELVET, IO и USELESS" in b.panel() and MP.BOOK_COINS == ("AXISUSDT",)
+    assert "VELVET, IO, USELESS и GMX" in b.panel() and MP.BOOK_COINS == ("AXISUSDT",)
     assert isinstance(MP.MainPaper(KB.KeyConfig(enabled=True), Journal(), sent.append).api, MP.TwoMarkets)
 
 
 def test_the_coins_of_binance_in_the_main_paper():
-    assert MP.BINANCE_COINS == ("VELVETUSDT", "IOUSDT", "USELESSUSDT") and MP.NO_KEYS == ("AXISUSDT", *MP.BINANCE_COINS)
+    assert MP.BINANCE_COINS == ("VELVETUSDT", "IOUSDT", "USELESSUSDT", "GMXUSDT") and MP.NO_KEYS == ("AXISUSDT", *MP.BINANCE_COINS)
