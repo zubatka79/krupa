@@ -12,6 +12,7 @@ from tests.test_key_bot import Journal
 
 M5 = 300_000
 SLOT = NOW // M5 * M5
+STEPS = [1.0, 0.5, 1.5, 0.5]
 
 
 class Surge(Session):
@@ -39,7 +40,7 @@ def test_a_long_on_the_surge_of_the_volume():
     b = bot(sent)
     assert b.run(SLOT + 20_000) == ["GOODUSDT"]
     t = b.book.open()[0]
-    assert (t["side"], t["sl"], t["trail"]) == (1, 2.0, [8.0, 4.0]) and t["vol"] > 40 and t["entry"] == 102.02
+    assert (t["side"], t["sl"], t["steps"]) == (1, 2.0, [1.0, 0.5, 1.5, 0.5]) and t["vol"] > 40 and t["entry"] == 102.02
     assert "binance.com/en/futures/GOODUSDT" in sent[0] and "объём" in sent[0]
     assert b.run(SLOT + 80_000) == [] and len(b.book.open()) == 1
 
@@ -59,48 +60,68 @@ def candles(*rows):
     return np.array([[SLOT + i * M5, o, h, l, c, 1.0] for i, (o, h, l, c) in enumerate(rows)], dtype=float)
 
 
-def test_the_stop_goes_after_the_price_from_eight_percent_and_never_back():
-    t = PB.trade("X", 1, 5, "x", SLOT, 100.0, 1100.0, 98.0, leg=0, at=SLOT, trail=[8.0, 4.0])
-    assert PB.follow(t, candles((100, 107.9, 99, 107)), M5) is None and t["stop"] == 98.0
-    assert PB.follow(t, np.vstack([candles((0, 0, 0, 0), (107, 110, 106, 109))[1:]]), M5) is None
-    assert abs(t["stop"] - 105.6) < 1e-9 and t["trailed"]
-    k = candles((0, 0, 0, 0), (0, 0, 0, 0), (109, 109.5, 106, 107), (107, 120, 107, 119), (119, 119, 115, 115))
-    done = PB.follow(t, k, M5)
-    assert done["win"] == 1 and abs(done["tp"] - 15.2) < 1e-6 and done["sl"] == 0.0  # 120 less four percent
-    lost = PB.follow(PB.trade("X", 1, 5, "x", SLOT, 100.0, 1100.0, 98.0, at=SLOT, trail=[8.0, 4.0]), candles((100, 101, 97, 98)), M5)
-    assert (lost["win"], lost["sl"]) == (0, 2.0)
-    plain = PB.trade("X", 1, 5, "x", SLOT, 100.0, 110.0, 98.0, at=SLOT)
-    assert PB.follow(plain, candles((100, 109, 99, 108)), M5) is None and "peak" not in plain and plain["stop"] == 98.0
+def test_the_steps_are_his():
+    at = {0.99: None, 1.0: 0.5, 1.5: 0.5, 2.49: 0.5, 2.5: 2.0, 3.49: 2.0, 3.5: 2.5, 4.5: 3.0, 5.5: 3.5, 21.5: 11.5}
+    assert {k: PB.step_level(k, STEPS) for k in at} == at
 
 
-def test_what_was_before_the_entry_does_not_move_the_stop_and_the_moved_one_is_kept():
+def long(**kw):
+    return PB.trade("X", 1, 5, "x", SLOT, 100.0, 1100.0, 98.0, leg=0, at=kw.pop("at", SLOT), steps=STEPS)
+
+
+def test_the_way_out_goes_up_by_the_steps_and_never_back():
+    t = long()
+    assert PB.follow(t, candles((100, 100.9, 99, 100.5)), M5) is None and t["stop"] == 98.0
+    more = lambda *r: candles(*[(0, 0, 0, 0)] * ((t["next"] - SLOT) // M5), *r)
+    assert PB.follow(t, more((100.5, 101.2, 100.4, 101)), M5) is None and abs(t["stop"] - 100.5) < 1e-9
+    assert PB.follow(t, more((101, 103.6, 100.9, 103.5), (103.5, 103.6, 102.6, 103)), M5) is None and abs(t["stop"] - 102.5) < 1e-9
+    done = PB.follow(t, more((103, 103.1, 101, 101)), M5)
+    assert (done["win"], done["tp"], done["sl"]) == (1, 2.5, 0.0)
+    lost = PB.follow(long(), candles((100, 100.5, 97, 98)), M5)
+    assert (lost["win"], lost["tp"], lost["sl"]) == (0, 0.0, 2.0)
+    back = PB.follow(long(), candles((100, 101.1, 99, 100.2)), M5)  # up to +1.1% and back: out at +0.5%
+    assert (back["win"], back["tp"]) == (1, 0.5)
+
+
+def test_minutes_what_was_before_the_entry_and_the_moved_one_is_kept():
     class Api:
         def klines(self, symbol, minutes, end, limit):
             if minutes == 1:
-                return np.array([[SLOT + i * 60_000, 100, 115 if i == 0 else 101, 99.5, 100, 1] for i in range(5)], dtype=float)
-            k = candles((100, 115, 99.5, 100), (100, 112, 99.5, 111))
+                first = end <= SLOT + M5
+                return np.array([[(SLOT if first else SLOT + M5) + i * 60_000, 100, (115 if i == 0 else 100.8) if first else 102.6, 99.5 if first else 102.1 if i else 99.9, 100.2 if first else 102.4, 1]
+                                 for i in range(5)], dtype=float)
+            k = candles((100, 115, 99.5, 100.2), (100.2, 102.6, 99.9, 102.4))
             return k[k[:, 0] + M5 <= end]
 
-    j = Journal()
-    book = PB.PaperBook(j, "o", "d")
-    t = PB.trade("X", 1, 5, "x", SLOT + 100_000, 100.0, 1100.0, 98.0, leg=0, at=SLOT + 100_000, trail=[8.0, 4.0])
+    book = PB.PaperBook(Journal(), "o", "d")
+    t = long(at=SLOT + 100_000)
     t["next"] = SLOT
     book.add([t])
     book.advance(Api(), SLOT + M5)
-    assert book.open()[0]["stop"] == 98.0 and book.open()[0]["peak"] == 101
+    assert book.open()[0]["stop"] == 98.0
     book.advance(Api(), SLOT + 2 * M5)
-    assert abs(book.open()[0]["stop"] - 107.52) < 1e-9 and book.open()[0]["trailed"]
+    assert abs(book.open()[0]["stop"] - 102.0) < 1e-9 and book.open()[0]["trailed"]
+
+
+def test_the_first_trades_go_by_the_steps_too():
+    b = bot()
+    b.run(SLOT + 20_000)
+    row = b.book.open()[0]
+    row.pop("steps")
+    b.journal.set_kv(b.book.kv_open, json.dumps([{**row, "trail": [8.0, 4.0], "peak": 103.0}]))
+    again = BB.SurgeBot(b.cfg, b.journal, print, api=b.api).book.open()[0]
+    assert again["steps"] == STEPS and "trail" not in again and "peak" not in again
 
 
 def test_its_group_money_and_texts():
     b = bot()
     b.run(SLOT + 20_000)
-    row = {"s": "AUSDT", "side": 1, "tf": 5, "name": "объём ×50", "leg": 0, "t": NOW, "at": NOW, "end": NOW + M5, "trail": [8.0, 4.0]}
+    row = {"s": "AUSDT", "side": 1, "tf": 5, "name": "объём ×50", "leg": 0, "t": NOW, "at": NOW, "end": NOW + M5, "steps": STEPS}
     b.journal.set_kv(b.book.kv_done, json.dumps([{**row, "win": 1, "tp": 20.0, "sl": 0.0}] + [{**row, "t": NOW + i, "win": 0, "tp": 0.0, "sl": 2.0} for i in range(1, 9)]))
     b.settle()
     text = b.stats()
     assert "в плюс 1, в минус 8" in text and "+20.0%" in text and b.thrown() == b.throw_out(NOW) == {}
-    assert "10% депозита, плечо 15" in b.money() and "Шортов нет" in b.panel_head() and "монет" in b.status()
+    assert "10% депозита, плечо 15" in b.money() and "трейл на +2,5%" in b.panel_head() and "монет" in b.status()
     assert ("/obem", "obem_chat_id", "key_bot_surge") in TG.KEY_GROUPS
     for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
         assert json.loads(KB.PACKS_FILE.with_name(name).read_text())["key_bot_surge"]["stop_pct"] == 2.0
