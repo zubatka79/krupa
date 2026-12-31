@@ -75,12 +75,28 @@ def follow(t: Dict[str, Any], k: np.ndarray, step_ms: int,
             done = {**{a: b for a, b in t.items() if a != "next"}, "win": int(hit == "take"), "end": t["next"]}
             if hit == "stop" and t.get("armed"):
                 done.update(win=1, tp=float(t["be"][1]), sl=0.0, be_out=True)
+            elif hit == "stop" and t.get("trailed"):
+                move = round(sd * (t["stop"] / t["entry"] - 1) * 100, 3)
+                done.update(win=int(move > 0), tp=max(move, 0.0), sl=max(-move, 0.0))
             return done
         # armed for the candles after this one; a candle that began before the entry does not count
         if t.get("be") and int(x[0]) >= t.get("at", 0):
             best = x[2] if sd > 0 else x[3]
             if sd * (best / t["entry"] - 1) * 100 >= t["be"][0]:
                 t["armed"] = True
+        # the stop that follows the price (only trades that carry "trail" = [starts at +%, stays so many % behind the best price]);
+        # moved by the closed candles, it holds from the next one on and never goes back
+        if t.get("trail") and int(x[0]) + step_ms > t.get("at", 0):
+            bars = x[None, :]
+            if int(x[0]) < t.get("at", 0):  # the candle of the entry: only its minutes after the entry
+                m = minutes(int(x[0]), int(x[0]) + step_ms) if minutes else None
+                bars = m[m[:, 0] >= t["at"]] if m is not None and len(m) else x[None, :][:0]
+            if len(bars):
+                best = float(bars[:, 2].max()) if sd > 0 else float(bars[:, 3].min())
+                t["peak"] = best if "peak" not in t else max(t["peak"], best) if sd > 0 else min(t["peak"], best)
+                level = t["peak"] * (1 - sd * t["trail"][1] / 100)
+                if sd * (t["peak"] / t["entry"] - 1) * 100 >= t["trail"][0] and sd * (level - t["stop"]) > 0:
+                    t["stop"], t["trailed"] = level, True
     return None
 
 
@@ -213,13 +229,18 @@ class PaperBook:
             self.journal.set_kv(self.kv_open, json.dumps(still))
         return closed, len(still)
 
+    @staticmethod
+    def _moved(t: Dict[str, Any]) -> Dict[str, Any]:
+        """What following a trade changed in it: the breakeven and the stop that goes after the price."""
+        return {**({"armed": True} if t.get("armed") else {}), **{a: t[a] for a in ("peak", "stop", "trailed") if t.get("trail") and a in t}}
+
     def advance(self, api: Any, slot: int, at_of: Optional[Callable[[Dict[str, Any]], Optional[int]]] = None,
                 skip: Optional[Callable[[Dict[str, Any]], bool]] = None) -> List[Tuple[Dict[str, Any], Dict[str, Any]]]:
         """Look at the candles closed since the last time. A coin that did not load waits for the next time.
         Returns the old trades whose result the recount changed."""
         with self._busy:
             changed = recount(self.journal, api, self.kv_done, self.kv_open, at_of, skip, self._lock)
-            seen: Dict[Tuple, Tuple[int, Optional[Dict[str, Any]], bool]] = {}
+            seen: Dict[Tuple, Tuple[int, Optional[Dict[str, Any]], Dict[str, Any]]] = {}
             for t in self.open():
                 if slot <= t["next"]:
                     continue
@@ -232,15 +253,15 @@ class PaperBook:
                 except Exception as exc:
                     logger.info("Paper trade %s: %s", t["s"], exc)
                     continue
-                seen[self._key(t)] = (t["next"], row, bool(t.get("armed")))
+                seen[self._key(t)] = (t["next"], row, self._moved(t))
             with self._lock:
                 still, done = [], self.done()
                 for t in self.open():
-                    nxt, row, armed = seen.get(self._key(t), (t["next"], None, bool(t.get("armed"))))
+                    nxt, row, moved = seen.get(self._key(t), (t["next"], None, {}))
                     if row is not None:
                         done.append(row)
                     elif slot - t["t"] <= KEEP_DAYS * DAY_MS:
-                        still.append({**t, "next": nxt, **({"armed": True} if armed else {})})
+                        still.append({**t, "next": nxt, **moved})
                 self.journal.set_kv(self.kv_done, json.dumps(done[-self.keep:]))
                 self.journal.set_kv(self.kv_open, json.dumps(still))
         return changed
