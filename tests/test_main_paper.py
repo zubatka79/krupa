@@ -216,3 +216,42 @@ def test_the_guard_of_bitcoin_stops_axis_too(monkeypatch):
     monkeypatch.setattr(KB, "jumpy_now", lambda api, sym: False)
     got = b.take([("BTCUSDT", 1, 15, "K1"), ("AXISUSDT", 1, 15, MP.BOOK_KEY)], SLOT)
     assert got == []
+
+
+def test_axis_rests_from_five_to_half_past_six_in_warsaw(monkeypatch):
+    from datetime import datetime
+    from ai_trader_v2 import book_bot as BB
+    from ai_trader_v2 import reversal_scanner as RS
+    from tests.test_book_bot import Api
+    from tests.test_key_bot import Journal as KeyJournal
+    at = lambda h, m, month=12: int(datetime(2026, month, 31, h, m, tzinfo=RS.WARSAW).timestamp() * 1000)
+    assert [KB.resting("AXISUSDT", at(*x)) for x in ((4, 59), (5, 0), (6, 29), (6, 30))] == [False, True, True, False]
+    assert KB.resting("AXISUSDT", at(5, 0, 7)) and not KB.resting("DOTUSDT", at(5, 30))  # summer time too, other coins never
+
+    b, _ = bot(monkeypatch, (0, 8.0))
+    asked = []
+    monkeypatch.setattr(b, "take", lambda signals, slot: asked.append(signals))
+    b.look_books(at(5, 30))
+    assert asked == []
+    b.look_books(at(6, 31))
+    assert len(asked) == 1
+
+    class Axis(Api):
+        def symbols(self):
+            return ["AXISUSDT", "AUSDT"]
+    for cls in (BB.BookBot, BB.BookBot2):
+        run = lambda h, m: sorted(cls(KB.KeyConfig(enabled=True, stop_pct=1.5), KeyJournal(), [].append, api=Axis()).run(at(h, m)))
+        assert run(5, 30) == ["AUSDT"] and run(6, 31) == ["AUSDT", "AXISUSDT"]
+
+
+def test_axis_is_not_banned_after_its_stop(monkeypatch):
+    import json
+    now = SLOT + 60_000
+    lost = lambda s: {"s": s, "side": 1, "tf": 15, "name": "x", "t": now - 7_200_000, "end": now - 600_000, "win": 0, "tp": 1.5, "sl": 1.5}
+    monkeypatch.setattr(KB, "resting", lambda sym, at: False)
+    b, _ = bot(monkeypatch, (0, 8.0))
+    b.journal.set_kv(b.book.kv_done, json.dumps([lost("AXISUSDT")]))
+    asked = []
+    monkeypatch.setattr(b, "take", lambda signals, slot: asked.append(signals))
+    b.look_books(now)
+    assert len(asked) == 1

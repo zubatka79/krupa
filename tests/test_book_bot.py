@@ -101,21 +101,43 @@ def test_miks_leaves_banana_out_of_entries_and_statistics():
     assert [t["s"] for t in bot.book.done()] == ["AUSDT"] and [t["s"] for t in bot.book.open()] == ["AUSDT"]
 
 
-def test_miks_bans_a_coin_for_4_hours_after_its_stop():
-    cfg = KB.KeyConfig(enabled=True, stop_pct=1.5)
-    first = BB.BookBot(cfg, Journal(), [].append, api=Api())
-    now = 1_798_600_000_000
-    coins = first.run(now)
-    assert coins
+def closed(sym, results, at, **k):
+    """Closed trades of a coin, the oldest first: 1 is a take, 0 a stop."""
+    return [{"s": sym, "side": 1, "tf": 5, "t": at + i, "name": "k", "win": w, "leg": 1.5, "tp": 1.5, "sl": 1.5, "next": 0,
+             "entry": 100.0, "exit": 98.5, "take": 101.5, "stop": 98.5, "end": at + i, **k} for i, w in enumerate(results)]
 
-    def after(ago):
-        journal = Journal()
-        journal.set_kv(BB.MIKS.done, json.dumps([{"s": s, "side": 1, "tf": 5, "t": 0, "name": "k", "win": 0, "leg": 1.5,
-                                                  "entry": 100.0, "exit": 98.5, "end": now - ago} for s in coins]))
-        return BB.BookBot(cfg, journal, [].append, api=Api()).run(now)
 
-    assert not set(after(KB.STOP_BAN_MS - 60_000)) & set(coins)
-    assert set(after(KB.STOP_BAN_MS + 60_000)) == set(coins)
+def test_no_ban_after_a_stop_and_six_stops_of_ten_throw_the_coin_out():
+    from ai_trader_v2 import binance_public as BP
+    from tests.test_binance_bot import Session
+    cfg, now, at = KB.KeyConfig(enabled=True, stop_pct=1.5), BB.BookBot.out_since + 9_000_000, BB.BookBot.out_since + 1
+
+    class Coins(Api):
+        def symbols(self):
+            return ["AUSDT", "AXISUSDT"]
+
+    def run(cls, rows, api=None):
+        journal, sent = Journal(), []
+        bot = cls(cfg, journal, sent.append, api=api or Coins())
+        journal.set_kv(BB.RECOUNT_DONE, "1")
+        journal.set_kv(bot.variant.done, json.dumps(rows))
+        return sorted(bot.run(now)), bot, sent
+
+    for cls in (BB.BookBot, BB.BookBot2):
+        assert run(cls, closed("AUSDT", [0], now - 60_000))[0] == ["AUSDT", "AXISUSDT"]              # at once after a stop
+        assert run(cls, closed("AUSDT", [0] * 5 + [1] * 5, at))[0] == ["AUSDT", "AXISUSDT"]          # five of ten stay
+        assert run(cls, closed("AUSDT", [0] * 6 + [1] * 10, at))[0] == ["AUSDT", "AXISUSDT"]         # only the last ten count
+        assert run(cls, closed("AUSDT", [0] * 9, at - 1000))[0] == ["AUSDT", "AXISUSDT"]             # trades of the old rules do not
+        got, bot, sent = run(cls, closed("AUSDT", [1, 0, 0, 1, 0, 0, 1, 0, 0, 1], at) + closed("AXISUSDT", [0] * 10, at))
+        assert got == ["AXISUSDT"] and "Выкинуты" in sent[0] and "стопов 6, сделок 10" in sent[0]
+        assert "Выкинуты (6 стопов из 10): 1 (A)" in bot.status() and len(bot.book.done()) == 20      # the statistics stay
+        sent.clear()
+        assert bot.throw_out(now + 1) and sent == []                                                 # told once
+    sent = []
+    bot = BB.BinanceBot(cfg, Journal(), sent.append, api=BP.BinancePublic(Session()))
+    bot.journal.set_kv(bot.variant.done, json.dumps(closed("GOODUSDT", [0] * 6, 1000)))  # all its trades since the launch count
+    assert list(bot.throw_out(now)) == ["GOODUSDT"] and bot.coins()["GOODUSDT"]["ls"] == 6 and "binance.com" in sent[0]
+
 
 
 def test_jumpy_coins_are_left_out_and_axis_is_kept():

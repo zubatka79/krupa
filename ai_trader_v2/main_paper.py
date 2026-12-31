@@ -160,6 +160,8 @@ class MainPaper(KB.KeyBot):
         """Owner, 30.12 12:16: no wall all the way to the take, not only within half a percent."""
         return KB.book_lean(api, symbol, self.cfg.take_pct / 100, side)
 
+    rests = True
+
     def more_of(self, symbol: str) -> float:
         return 0.0 if symbol in BOOK_COINS else MORE
 
@@ -174,12 +176,13 @@ class MainPaper(KB.KeyBot):
         api = self.api or RS.BybitPublic(self.cfg.requests_per_sec)
         slot = now_ms // KB.M15_MS * KB.M15_MS
         for sym in BOOK_COINS:
+            if KB.resting(sym, now_ms):
+                continue
             with self._feeding:
                 mine = [t for t in self.book.open() + self.book.done() if t["s"] == sym]
                 if any(t["s"] == sym for t in self.book.open()) or any(t["t"] == slot for t in mine):
                     continue
-                if any(not t["win"] and not t.get("manual") and now_ms - t["end"] < KB.STOP_BAN_MS for t in self.book.done() if t["s"] == sym):
-                    continue  # 4 hours after its stop, as on the book-only bot
+                # no ban after a stop: owner, 31.12 10:22 (it was 4 hours)
                 lean, _price, walls, _reach = self.book_of(api, sym)
                 side = 1 if lean > 0 else -1
                 if not KB.book_blocks(side, lean, walls, self.wall_of(sym), self.shelf_of(sym), self.more_of(sym)):
@@ -314,7 +317,7 @@ class MainPaper(KB.KeyBot):
                 f"Тейк {self.cfg.take_pct:g}%, стоп {self.cfg.stop_pct:g}%, безубыток: с +{BE[0]:g}% стоп на +{BE[1]:g}%, стакан: денег на стороне сделки от {MORE:g} раз больше (у AXIS просто больше), полка позади {SHELF:g} в пределах {BACK * 100:g}%, стенка впереди {WALL:g} на всём пути до тейка (у AXIS 3 и 3, без безубытка), RSI 9 биткоина 20-80. "
                 f"Депозит ${KB.DEPOSIT:.0f}, сделка {SHARE * 100:.0f}%, плечо {self.variant.leverage}. Выключенные монеты тоже. Фильтры основного бота на его ключи не накладываются, сигнал берётся прямо с ключа. "
                 "После стопа по монете 72 часа без входов основных ключей (свои монеты без паузы), свои монеты закрываются через 72 часа, "
-                "как в основном боте. AXIS без ключей, только по стакану (после стопа пауза 4 часа), её открытые сделки проверяются каждые 5 минут. На бирже ничего не открывается.")
+                "как в основном боте. AXIS без ключей, только по стакану (после стопа паузы нет, с 5:00 до 6:30 по Варшаве новых сделок нет), её открытые сделки проверяются каждые 5 минут. На бирже ничего не открывается.")
 
     def report(self) -> List[str]:
         """The open and the closed trades, then the deposit and what has been earned."""
