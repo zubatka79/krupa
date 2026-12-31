@@ -8,7 +8,7 @@ The rule (the one of the order book bots):
   * no order WALL_TIMES the usual one stands ahead as far as the take of the trade, and the book reaches that far;
   * an order SHELF_TIMES (3) the usual one stands within 0.5% behind.
 The strongest lean goes first. A coin is busy until its trade ended, no limit on the coins; the news pause and
-the RSI(9) guard of Bitcoin as on all paper bots.
+without the RSI(9) guard of Bitcoin since 31.12.
 """
 from __future__ import annotations
 
@@ -121,6 +121,7 @@ RECOUNT_DONE = "miks2_recount_1pct"
 
 class BookBot(KB.KeyBot):
     takes: Tuple[float, ...] = TAKES
+    guard = False  # Bitcoin's RSI(9) 20-80 stopped one side; off on Микс, Микс 2 and Binance: owner, 31.12 02:16
     share = 0.1  # owner, 30.12 13:57: here too a tenth of the deposit a trade, leverage 15, no limit (was $10, x20, 40 coins)
     shelf = 5.0  # its own sizes of the shelf behind and the wall ahead; owner, 30.12 13:19: 5 and 5 here too (were 3 and 3)
     more = 2.0  # how many times the money of one side has to be the money of the other; owner, 30.12 12:41: 2 here too
@@ -251,7 +252,7 @@ class BookBot(KB.KeyBot):
         k15 = api.klines(KB.BTC, 15, now_ms // KB.M15_MS * KB.M15_MS, 200)
         if k15 is None or len(k15) < 50:
             raise RuntimeError("нет свечей BTC")
-        stop = KB.guard_blocks(k15[:, 4])
+        stop = KB.guard_blocks(k15[:, 4]) if self.guard else (False, False)
         moved = {s for s, pc in api.day_changes().items() if self.max_move and abs(pc) > self.max_move}
         data = self.books(api, skip=moved)
         allowed = []
@@ -297,7 +298,8 @@ class BookBot(KB.KeyBot):
     # ---- texts for the buttons
     def panel_head(self) -> str:
         return (f"{self.variant.mark} <b>МИКС: бумажный бот только на стакане</b>\nБез ключей. Вход только при перевесе денег в стакане от 2 раз (для AXIS любой перевес), полка позади (в пределах 0,5%) от 5 обычных заявок, стенка впереди блокирует от 3. Одна сделка на монету, тейк 1,5%: входит, только когда в стакане чисто до него. "
-                f"Стоп {pct(self.cfg.stop_pct)}. Раз в минуту смотрит стаканы всех монет.\nЛимита на движение монеты за сутки нет. Дёрганые берёт. После стопа монета в бане 4 часа. Перед CPI/NFP/FOMC входов нет. Сделки на бирже не открываются.")
+                f"Стоп {pct(self.cfg.stop_pct)}. Раз в минуту смотрит стаканы всех монет.\nЛимита на движение монеты за сутки нет. Дёрганые берёт. После стопа монета в бане 4 часа. Перед CPI/NFP/FOMC входов нет. "
+                + ("RSI 9 биткоина: выше 80 не берёт лонги, ниже 20 шорты. " if self.guard else "Датчика RSI биткоина нет. ") + "Сделки на бирже не открываются.")
 
     def _report(self) -> Dict[str, Any]:
         try:
@@ -445,7 +447,7 @@ class BookBot2(BookBot):
 
     def panel_head(self) -> str:
         return (f"{self.variant.mark} <b>МИКС 2: бумажный бот только на стакане</b>\nПравила те же, что у МИКСа, но тейк только 1%, перевес денег в стакане от 2 раз (для AXIS любой), "
-                f"стоп {pct(self.cfg.stop_pct)}, полка позади (в пределах 0,5%) от 5 обычных заявок, стенка впереди блокирует от 3. Лимита на движение монеты за сутки нет, дёрганые берёт. Сделки на бирже не открываются.")
+                f"стоп {pct(self.cfg.stop_pct)}, полка позади (в пределах 0,5%) от 5 обычных заявок, стенка впереди блокирует от 3. Лимита на движение монеты за сутки нет, дёрганые берёт. Датчика RSI биткоина нет. Сделки на бирже не открываются.")
 
 
 class BinanceBot(BookBot):
