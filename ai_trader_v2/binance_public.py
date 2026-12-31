@@ -13,8 +13,8 @@ import requests
 from ai_trader_v2 import reversal_scanner as RS
 
 BASE_URL = "https://fapi.binance.com"
-WEIGHT_MIN = 1100.0   # of 2400 a minute
-USED_HIGH = 1700      # the whole address has used this much of the minute: wait for the next one
+WEIGHT_MIN = 1700.0   # 1100 until the second bot came, 31.12; of 2400 a minute
+USED_HIGH = 2100      # the whole address has used this much of the minute: wait for the next one
 DEPTH = 500           # levels of one side: weight 10, against 20 for 1000
 
 
