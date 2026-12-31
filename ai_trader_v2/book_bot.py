@@ -236,7 +236,7 @@ class BookBot(KB.KeyBot):
 
     # owner, 31.12 10:23: no ban after a stop any more; a coin with 6 stops in its last 10 trades is thrown out for good.
     # Its trades stay in the statistics. AXIS is never thrown out.
-    OUT_OF, OUT_STOPS = 10, 5  # Микс and Микс 2: 5 stops since 31.12 12:25 (was 6, for some minutes 4); Binance keeps 6
+    OUT_OF, OUT_STOPS = 10, 5  # 5 stops: Микс and Микс 2 since 31.12 12:25, Binance since 12:27 (was 6)
     # Микс and Микс 2 count everything from the trades taken after the update of 31.12 10:30: before it the rules were others
     # (owner, 31.12 12:13). The old trades stay in the journal. Binance counts all of its own.
     out_since = 1_798_709_400_000
@@ -582,7 +582,6 @@ class BinanceBot(BookBot):
         return super().panel_head().replace("МИКС: бумажный бот только на стакане", "BINANCE: бумажный бот только на стакане").replace(
             "Раз в минуту смотрит стаканы всех монет.", "Монеты, стаканы и свечи фьючерсов Binance, все стаканы обходит за 3-5 минут.")
 
-    OUT_STOPS = 6
     out_since = 0  # all its trades since the launch
     since_text = "С ЗАПУСКА"
     coins_kv = "bin_coins"
