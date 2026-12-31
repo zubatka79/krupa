@@ -144,3 +144,23 @@ def test_the_top_is_the_coins_that_earned_most_and_not_one_lucky_take():
     assert top.index("BEST") < top.index("GOOD") and "LUCKY" not in top and "BAD" not in top and "в плюсе 9 из 10" in top
     j.set_kv(bot.book.kv_done, json.dumps(rows("LUCKY", 1, 0)))
     assert "Пока рано" in bot.coins_list()[0]
+
+
+def test_all_the_statistics_since_the_bot_was_switched_on(monkeypatch):
+    j, sent = Journal(), []
+    bot = BB.BinanceBot(KB.KeyConfig(enabled=True, stop_pct=1.5), j, sent.append, api=BP.BinancePublic(Session()))
+    row = lambda i, s, side, win, at: {"s": s, "side": side, "tf": 5, "name": "x", "t": at + i, "at": at + i, "end": at + i + 7_200_000, "tp": 1.5, "sl": 1.5, "win": win, "leg": 1.5}
+    old, new = bot.out_since - 40_000_000, bot.out_since + 1000
+    j.set_kv(bot.book.kv_done, json.dumps([{**row(1, "OLDUSDT", 1, 1, old), "counted": 1}, row(2, "AUSDT", -1, 0, old), row(3, "AUSDT", 1, 1, new)]))
+    dep = bot.deposit()
+    head = bot.all_list()[0]
+    assert "Монет со сделками: 2" in head and "по тейку: 2" in head and "по стопу: 1" in head and "Шорты: тейк 0, стоп 1" in head
+    assert set(bot.coins()) == {"AUSDT"} and bot.coins()["AUSDT"]["ss"] == 0  # the new record knows nothing of the old trades
+    monkeypatch.setattr(BB.BookBot, "_look", lambda self, now, fresh=True: [])
+    bot.run(NOW); n = len(sent); bot.run(NOW)
+    assert sent[0] == head and n == len(sent) == len(bot.all_list())  # by itself once
+    j.set_kv(bot.book.kv_done, "[]")
+    assert bot.all_list()[0] == head and abs(bot.deposit() - dep) < 1e-9 and bot.thrown() == {}
+    ui = TG.VikaTelegramUI.__new__(TG.VikaTelegramUI)
+    assert "key_all" in str(ui._keys_kb(bot))
+    assert "key_all" not in str(ui._keys_kb(BB.BookBot(KB.KeyConfig(enabled=True), Journal(), [].append)))
