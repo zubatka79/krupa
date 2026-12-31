@@ -140,7 +140,7 @@ def test_no_ban_after_a_stop_and_five_stops_of_ten_throw_the_coin_out():
     sent = []
     bot = BB.BinanceBot(cfg, Journal(), sent.append, api=BP.BinancePublic(Session()))
     bot.journal.set_kv(bot.variant.done, json.dumps(closed("GOODUSDT", [0] * 6, 1000)))  # all its trades since the launch count
-    assert (BB.BookBot.OUT_STOPS, BB.BookBot2.OUT_STOPS, bot.OUT_STOPS) == (5, 5, 6) and "стопов 6 из 10" in bot.panel_head()
+    assert (BB.BookBot.OUT_STOPS, BB.BookBot2.OUT_STOPS, bot.OUT_STOPS) == (5, 5, 5) and "стопов 5 из 10" in bot.panel_head()
     assert list(bot.throw_out(now)) == ["GOODUSDT"] and bot.coins()["GOODUSDT"]["ls"] == 6 and "binance.com" in sent[0]
 
 
