@@ -52,7 +52,7 @@ BINANCE = KB.Variant(KB.PACKS_FILE, "bin_on", "bin_slot", "bin_open", "bin_done"
                      "Binance, только стакан, тейк 1,5%", "📙", tf=5, leverage=15, stake=2.0)  # $2 a trade: owner, 30.12 21:47
 # owner, 31.12 19:28: a bot of its own for the coins that bounced off their shelf. Its group: /otskok. Paper only.
 BOUNCE = KB.Variant(KB.PACKS_FILE, "otsk_on", "otsk_slot", "otsk_open", "otsk_done", "otsk_report", "otsk_error",
-                    "Binance, отскок от полки, тейк 1,5%", "🏓", tf=5, leverage=15, stake=2.0)
+                    "Binance, отскок от полки, тейк 1,5%", "🏓", tf=5, leverage=15)
 # the coins of the check of 31.12 18:24-19:25: the price came to the shelf, turned and made 1.5%, and never lost 1.5% through it
 BOUNCE_COINS = tuple(x + "USDT" for x in (
     "WLD TRUMP HANA FARTCOIN PONS VIRTUAL ZEN PIPPIN RESOLV FIGHT HAEDAL BLUR OPN AIO ACH AGT AKT APR ARIA ARKM BIO BLUAI BMT BREV CC "
@@ -720,7 +720,10 @@ class BounceBot(BinanceBot):
     WAIT_MS = 30 * 60_000    # as in the check: a shelf the price has not reached by then is forgotten
     banned = removed = frozenset()  # "all these coins", the ones he had switched off on the other bots too
     out_since, since_text = 0, "С ЗАПУСКА"
-    coins_kv, ALL_KV, ALL_SENT = "otsk_coins", "otsk_coins_all", "otsk_all_sent"
+    coins_kv, ALL_KV, ALL_SENT = "otsk_coins_2", "otsk_coins_all", "otsk_all_sent"
+    count_no = 3  # the coins counted again at the stake of Микс
+    # owner, 31.12 19:55: 10% of the deposit a trade, leverage 15, no limit on the open ones, as on Микс
+    deposit, money, most_open = BookBot.deposit, BookBot.money, BookBot.most_open
     all_list = None  # its "По монетам" is everything there is
 
     def __init__(self, *args: Any, **kw: Any) -> None:
