@@ -325,3 +325,66 @@ def test_the_shelf_of_axis_is_seen_up_to_one_percent_and_its_wall_blocks_from_si
     assert not blocked("AXISUSDT", book(79, 5.0))  # shelf 0.8% behind, wall of about five ahead
     assert blocked("AXISUSDT", book(109, 5.0))     # 1.1% behind is too far
     assert blocked("AXISUSDT", book(79, 7.0))      # the wall is too big
+
+
+def test_velvet_goes_beside_axis_on_the_book_of_binance_by_the_rules_of_the_binance_bot(monkeypatch):
+    M, V = 60_000, "VELVETUSDT"
+    state = {"wall": 1.0, "wall_at": 25, "bid": 3.0, "shelf": 40.0}
+    monkeypatch.setattr(MP, "BINANCE_COINS", (V,))
+
+    class Market:
+        def __init__(self, name):
+            self.name, self.asked = name, []
+
+        def get(self, path, **kw):
+            self.asked.append(kw["symbol"])
+            bids = [[100 - 0.05 * (i + 0.5), state["bid"]] for i in range(60)]
+            asks = [[100 + 0.05 * (i + 0.5), 1.0] for i in range(60)]
+            bids[4][1], asks[state["wall_at"]][1] = state["shelf"], state["wall"]
+            return {"b": bids, "a": asks}
+
+        def prices(self):
+            return {V: 100.0, "BTCUSDT": 5.0} if self.name == "binance" else {V: 7.0, "AXISUSDT": 1.0}
+
+    def fresh():
+        state.update(wall=1.0, wall_at=25, bid=3.0, shelf=40.0)
+        by, bi, sent = Market("bybit"), Market("binance"), []
+        api = MP.TwoMarkets(by, bi)
+        return MP.MainPaper(KB.KeyConfig(enabled=True, take_pct=1.5, stop_pct=1.5), Journal(), sent.append, api=api, candles=Candles()), by, bi, sent
+
+    b, by, bi, sent = fresh()
+    b.look_binance(SLOT)
+    t = b.book.open()[0]
+    assert (t["s"], t["side"], t["tp"], t["sl"], t["be"], t["key"]) == (V, 1, 1.5, 1.5, None, MP.BOOK_KEY)
+    assert set(bi.asked) == {V} and by.asked == [] and "binance.com/en/futures/VELVETUSDT" in sent[0]
+    b.look_binance(SLOT + M)
+    assert len(b.book.open()) == 1                                    # one at a time
+    assert b.api.prices() == {V: 100.0, "AXISUSDT": 1.0}              # its price is the one of Binance
+
+    b, *_ = fresh()
+    state.update(bid=1.0, shelf=7.0)                                  # not twice the money
+    b.look_binance(SLOT)
+    assert b.book.open() == [] and b.queue() == []
+    b, *_ = fresh()
+    state["wall"] = 30.0                                              # a wall at 1.3%: the spare take at the third look
+    for i in range(2):
+        b.look_binance(SLOT + i * M)
+    assert b.book.open() == []
+    b.look_binance(SLOT + 2 * M)
+    assert b.book.open()[0]["tp"] == 1.0 and b.queue() == []
+    b, *_ = fresh()
+    state.update(wall=30.0, wall_at=10)                               # a wall before 1%: nothing at all
+    for i in range(4):
+        b.look_binance(SLOT + i * M)
+    assert b.book.open() == [] and b.queue() == []
+    assert b.take([(V, 1, 15, "K1")], SLOT) == []                     # only by its book
+    monkeypatch.setattr(KB, "guard_blocks", lambda close: (True, False))
+    b, *_ = fresh()
+    b.look_binance(SLOT)
+    assert b.book.open() == []                                        # Bitcoin's RSI holds it too
+    assert "VELVET, IO и USELESS" in b.panel() and MP.BOOK_COINS == ("AXISUSDT",)
+    assert isinstance(MP.MainPaper(KB.KeyConfig(enabled=True), Journal(), sent.append).api, MP.TwoMarkets)
+
+
+def test_the_coins_of_binance_in_the_main_paper():
+    assert MP.BINANCE_COINS == ("VELVETUSDT", "IOUSDT", "USELESSUSDT") and MP.NO_KEYS == ("AXISUSDT", *MP.BINANCE_COINS)

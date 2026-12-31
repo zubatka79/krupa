@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Tuple
 
 from ai_trader_v2 import key_bot as KB
+from ai_trader_v2 import binance_public as BP
+from ai_trader_v2 import book_bot as BOOKS
 from ai_trader_v2 import own_rules as OWN
 from ai_trader_v2 import paper_book as PB
 from ai_trader_v2 import reversal_scanner as RS
@@ -20,6 +22,10 @@ logger = logging.getLogger(__name__)
 
 HOUR_WAIT_MS = 60 * 60_000  # in the queue an hourly signal waits one candle of its own, a 15m one three (45 minutes)
 BOOK_COINS = ("AXISUSDT",)  # owner, 30.12 01:47: taken on the order book alone, no keys, both sides
+# owner, 31.12 19:51: beside AXIS by the rules of the Binance bot (twice the money, shelf 5 within half a percent, wall 3, spare 1%).
+# Its book, candles and price are those of Binance futures: on Bybit it trades a tenth of that and the book is nearly empty.
+BINANCE_COINS = ("VELVETUSDT", "IOUSDT", "USELESSUSDT")
+NO_KEYS = BOOK_COINS + BINANCE_COINS  # entered on the book alone: no breakeven, checked every WATCH_MS
 BOOK_LOOK_MS = 60_000
 WATCH_MS = 300_000           # owner, 30.12 02:58: the open trades of BOOK_COINS are checked this often, by the minute candles
 BOOK_KEY = "OWN_BOOK"       # counted with the own coins: no 72h pause, closed by time after 72h
@@ -54,11 +60,40 @@ REMOVED = (("DOTUSDT", 1_798_585_200_000, 1_798_627_500_000),)
 RECOUNT = ("AXISUSDT", 1_798_604_400_000, 1_798_605_300_000)
 
 
+class TwoMarkets:
+    """Bybit for everything, Binance futures for BINANCE_COINS."""
+
+    def __init__(self, bybit: Any, binance: Any) -> None:
+        self.bybit, self.binance = bybit, binance
+
+    def _of(self, symbol: Any) -> Any:
+        return self.binance if symbol in BINANCE_COINS else self.bybit
+
+    def get(self, path: str, **params: Any) -> Any:
+        return self._of(params.get("symbol")).get(path, **params)
+
+    def klines(self, symbol: str, *args: Any, **kw: Any) -> Any:
+        return self._of(symbol).klines(symbol, *args, **kw)
+
+    def prices(self) -> Dict[str, float]:
+        out = {s: p for s, p in self.bybit.prices().items() if s not in BINANCE_COINS}
+        try:
+            theirs = self.binance.prices()
+            out.update({s: theirs[s] for s in BINANCE_COINS if theirs.get(s)})
+        except Exception as exc:
+            logger.info("Main paper prices of Binance: %s", exc)
+        return out
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.bybit, name)
+
+
 class MainPaper(KB.KeyBot):
     removed = frozenset()  # it has the coins of the main bot, NEAR too: the list of the key bots is not for it
 
     def __init__(self, cfg: KB.KeyConfig, journal: Any, send_fn: Any, news_pause: Any = None, api: Any = None,
                  candles: Any = None) -> None:
+        api = api or TwoMarkets(RS.BybitPublic(cfg.requests_per_sec), BP.BinancePublic())
         super().__init__(cfg, journal, send_fn, news_pause=news_pause, api=api, variant=VARIANT, candles=candles)
         self._feeding = threading.Lock()
         self._book_at = 0
@@ -90,6 +125,7 @@ class MainPaper(KB.KeyBot):
             self.recount_without_breakeven(now_ms)
             if self.is_on():
                 self.look_books(now_ms)
+                self.look_binance(now_ms)
         except Exception as exc:
             logger.warning("Main paper book look failed (no trading impact): %s", exc)
         finally:
@@ -98,14 +134,14 @@ class MainPaper(KB.KeyBot):
     def watch_open(self, now_ms: int) -> None:
         """Owner, 30.12 02:57: the open trades of BOOK_COINS are checked every 5 minutes (WATCH_MS), by the touch on the closed 1m candles. A trade
         that touched nothing stays as it is, the 15m pass goes on with it."""
-        if not any(t["s"] in BOOK_COINS for t in self.book.open()):
+        if not any(t["s"] in NO_KEYS for t in self.book.open()):
             return
         api = self.api or RS.BybitPublic(self.cfg.requests_per_sec)
         end = now_ms // 60_000 * 60_000
         with self.book._busy:
             closed = []
             for t in self.book.open():
-                if t["s"] not in BOOK_COINS or end <= t["next"]:
+                if t["s"] not in NO_KEYS or end <= t["next"]:
                     continue
                 k = api.klines(t["s"], 1, end, int(min((end - t["next"]) // 60_000 + 1, 1000)))
                 if k is None or not len(k) or k[0, 0] > max(t["next"], t.get("at", 0)) + 60_000:
@@ -214,6 +250,35 @@ class MainPaper(KB.KeyBot):
                 elif self._spare(api, sym, side, now_ms):
                     self.take([(sym, side, 15, BOOK_KEY)], slot, self.SPARE_TAKE)
 
+    def _binance_book(self, api: Any, sym: str, take_pct: float) -> Optional[Tuple[int, float, float]]:
+        """(side, price, lean) when the book allows this take by the rules of the Binance bot, else None."""
+        book, rules = BOOKS.BookBot._one(api, sym), BOOKS.BinanceBot
+        return BOOKS.judge(book, take_pct, rules.shelf, rules.wall, rules.more, rules.back) if book else None
+
+    def look_binance(self, now_ms: int) -> None:
+        api = self.api or RS.BybitPublic(self.cfg.requests_per_sec)
+        slot = now_ms // KB.M15_MS * KB.M15_MS
+        for sym in BINANCE_COINS:
+            with self._feeding:
+                open_ = self.book.open()
+                if any(t["s"] == sym for t in open_) or any(t["s"] == sym and t["t"] == slot for t in self.book.done()):
+                    self._looks.pop(sym, None)
+                    continue
+                got = self._binance_book(api, sym, self.cfg.take_pct)
+                if got:
+                    self._looks.pop(sym, None)
+                    self.take([(sym, got[0], 15, BOOK_KEY)], slot)
+                    continue
+                got = self._binance_book(api, sym, self.SPARE_TAKE)
+                if not got:
+                    self._looks.pop(sym, None)
+                    continue
+                side, count, last = self._looks.get(sym, (0, 0, 0))
+                count = count + 1 if side == got[0] and now_ms - last <= self.SPARE_GAP_MS else 1
+                self._looks[sym] = (got[0], count, now_ms)
+                if count >= self.SPARE_LOOKS:
+                    self.take([(sym, got[0], 15, BOOK_KEY)], slot, self.SPARE_TAKE)
+
     def feed(self, signals: List[Signal], slot: int) -> None:
         """The signals of one candle close, looked at in a thread of its own. Never raises: the real trading goes on."""
         try:
@@ -271,6 +336,13 @@ class MainPaper(KB.KeyBot):
         for sym, side, tf, key in signals:
             if sym in busy or (sym in paused and not OWN.is_own_key(key)) or (no_long if side > 0 else no_short):
                 continue
+            if sym in BINANCE_COINS:
+                got = self._binance_book(api, sym, take_pct)  # read again at the entry; it never waits in the queue
+                if key == BOOK_KEY and got and got[0] == side:
+                    busy.add(sym)
+                    found.append(PB.trade(sym, side, tf, KB.NAME, slot, got[1], got[1] * (1 + side * take_pct / 100),
+                                          got[1] * (1 - side * self.cfg.stop_pct / 100), key=key, be=None, ob=round(got[2], 3), at=int(time.time() * 1000)))
+                continue
             if KB.jumpy_now(api, sym):
                 continue
             try:
@@ -292,8 +364,14 @@ class MainPaper(KB.KeyBot):
                 found.append(row)
         self.book.add(found)
         for text in KB.messages(found, slot, self.variant.mark, 15):
-            self.send_fn("<b>Основной бот на бумаге</b>" + (f" · запасной вход, тейк {spare:g}%" if spare else "") + "\n" + text)
+            self.send_fn("<b>Основной бот на бумаге</b>" + (f" · запасной вход, тейк {spare:g}%" if spare else "") + "\n" + self._links(text))
         return found
+
+    @staticmethod
+    def _links(text: str) -> str:
+        for sym in BINANCE_COINS:
+            text = text.replace(f"https://www.bybit.com/trade/usdt/{sym}", f"https://www.binance.com/en/futures/{sym}")
+        return text
 
     def run(self, slot: int, fresh: bool = True) -> List[Dict[str, Any]]:
         """It looks for nothing itself: at a candle close only the open paper trades are followed."""
@@ -347,7 +425,8 @@ class MainPaper(KB.KeyBot):
                 f"Тейк {self.cfg.take_pct:g}%, стоп {self.cfg.stop_pct:g}%, безубыток: с +{BE[0]:g}% стоп на +{BE[1]:g}%, стакан: денег на стороне сделки от {MORE:g} раз больше (у AXIS просто больше), полка позади {SHELF:g} в пределах {BACK * 100:g}%, стенка впереди {WALL:g} на всём пути до тейка (у AXIS полка {TIMES:g} в пределах {BOOK_BACK * 100:g}%, стенка {BOOK_WALL:g}, без безубытка), RSI 9 биткоина 20-80. "
                 f"Депозит ${KB.DEPOSIT:.0f}, сделка {SHARE * 100:.0f}%, плечо {self.variant.leverage}. Выключенные монеты тоже. Фильтры основного бота на его ключи не накладываются, сигнал берётся прямо с ключа. "
                 "После стопа по монете 72 часа без входов основных ключей (свои монеты без паузы), свои монеты закрываются через 72 часа, "
-                f"как в основном боте. AXIS без ключей, только по стакану (если {self.SPARE_LOOKS} проверки подряд до {self.cfg.take_pct:g}% мешает стенка, а до {self.SPARE_TAKE:g}% чисто, входит с тейком {self.SPARE_TAKE:g}%; после стопа паузы нет, с 5:00 до 6:30 по Варшаве новых сделок нет), её открытые сделки проверяются каждые 5 минут. На бирже ничего не открывается.")
+                f"как в основном боте. AXIS без ключей, только по стакану (если {self.SPARE_LOOKS} проверки подряд до {self.cfg.take_pct:g}% мешает стенка, а до {self.SPARE_TAKE:g}% чисто, входит с тейком {self.SPARE_TAKE:g}%; после стопа паузы нет, с 5:00 до 6:30 по Варшаве новых сделок нет), её открытые сделки проверяются каждые 5 минут. "
+                "VELVET, IO и USELESS тоже без ключей, по стакану и свечам Binance: перевес от 2 раз, полка от 5 в пределах 0,5%, стенка от 3 не пускает, тейк 1,5%, запасной 1%, стоп 1,5%, без безубытка. На бирже ничего не открывается.")
 
     def report(self) -> List[str]:
         """The open and the closed trades, then the deposit and what has been earned."""
@@ -358,7 +437,7 @@ class MainPaper(KB.KeyBot):
             prices = {}
         open_, done = self.paper()
         parts = PB.trades_text(open_, done, prices)
-        parts = [x.replace("Проверка каждые 15 минут.", "Проверка каждые 15 минут, AXIS каждые 5 минут.") for x in parts]
+        parts = [x.replace("Проверка каждые 15 минут.", "Проверка каждые 15 минут, AXIS, VELVET, IO и USELESS каждые 5 минут.") for x in parts]
         dep = self.deposit()
         parts[-1] += (f"\n\n💰 <b>Депозит: ${dep:.2f}</b>\n"
                       f"Заработано: {'+' if dep >= KB.DEPOSIT else '-'}${abs(dep - KB.DEPOSIT):.2f} (старт ${KB.DEPOSIT:.0f})")
