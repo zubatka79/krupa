@@ -576,6 +576,15 @@ JUMPY_BARS = 96
 JUMPY_SHADOW = 0.8         # % of the price (owner, 30.12 02:26)
 JUMPY_COUNT = 5
 ALWAYS_KEPT = frozenset({"AXISUSDT"})
+REST = (5 * 60, 6 * 60 + 30)  # owner, 31.12 10:21: no new AXIS trades from 5:00 to 6:30 in Warsaw (paper of the main bot, Микс, Микс 2)
+
+
+def resting(symbol: str, now_ms: int) -> bool:
+    """Its hours of sudden jumps: no new trades, the open ones go on to their take or stop."""
+    if symbol not in ALWAYS_KEPT:
+        return False
+    t = datetime.fromtimestamp(now_ms / 1000, tz=RS.WARSAW)
+    return REST[0] <= t.hour * 60 + t.minute < REST[1]
 _JUMPY: Dict[str, Tuple[float, bool]] = {}  # coin -> (when looked, jumpy); shared by the bots, an hour old at most
 
 
@@ -686,6 +695,8 @@ class KeyBot:
             rows += [t for t in add if t["s"] not in {x["s"] for x in rows}]
             self.journal.set_kv(self.variant.open + "_wait", json.dumps(rows))
 
+    rests = False  # the hours of rest of AXIS (REST) hold on this bot
+
     def look_queue(self, now_ms: int, api: Any) -> List[Dict[str, Any]]:
         """Enter the waiting signals whose way is clear now. One that waited too long, or whose price left by QUEUE_AWAY_PCT, or that
         may no longer be taken, goes to the turned-down ones and is followed from its own price. Returns the entered ones."""
@@ -699,7 +710,7 @@ class KeyBot:
             if jumpy_now(api, sym):
                 self._queue_change(drop=[t])
                 continue
-            off = (now_ms >= t["until"] or not self.is_on() or (side, t["key"]) in self.ban_stopped()
+            off = (now_ms >= t["until"] or (self.rests and resting(sym, now_ms)) or not self.is_on() or (side, t["key"]) in self.ban_stopped()
                    or bool(self.news_pause and self.news_pause(datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc))))
             if not off:
                 try:

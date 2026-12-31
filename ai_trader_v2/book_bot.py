@@ -234,6 +234,33 @@ class BookBot(KB.KeyBot):
     def coins_open(self) -> int:
         return len({t["s"] for t in self.paper()[0]})
 
+    # owner, 31.12 10:23: no ban after a stop any more; a coin with 6 stops in its last 10 trades is thrown out for good.
+    # Its trades stay in the statistics. AXIS is never thrown out.
+    OUT_OF, OUT_STOPS = 10, 6
+    out_since = 1_798_709_400_000  # Микс and Микс 2 count from 31.12 10:30: before it the rules were others
+
+    def thrown(self) -> Dict[str, List[int]]:
+        """coin: [the time, stops, trades]"""
+        return json.loads(self.journal.get_kv(self.variant.on + "_out", "") or "{}")
+
+    def throw_out(self, now_ms: int) -> Dict[str, List[int]]:
+        out, last = self.thrown(), {}
+        for t in sorted(self.book.done(), key=lambda x: x["end"]):
+            if not t.get("manual") and t["end"] >= self.out_since and t["s"] not in out and t["s"] not in KB.ALWAYS_KEPT:
+                last.setdefault(t["s"], []).append(t)
+        fresh = []
+        for sym, rows in sorted(last.items()):
+            rows = rows[-self.OUT_OF:]
+            stops = sum(1 for t in rows if not t["win"])
+            if stops >= self.OUT_STOPS:
+                out[sym] = [now_ms, stops, len(rows)]
+                fresh.append(f"{RS._link(sym)}: стопов {stops}, сделок {len(rows)}")
+        if fresh:
+            self.journal.set_kv(self.variant.on + "_out", json.dumps(out))
+            for i in range(0, len(fresh), 30):
+                self.send_fn("\n".join([f"🚫 <b>Выкинуты, не слушаются стакана</b> ({self.OUT_STOPS} стопов из {self.OUT_OF} последних сделок)"] + fresh[i:i + 30]))
+        return out
+
     def run(self, now_ms: int, fresh: bool = True) -> List[str]:
         """Finish the paper trades that ended, read the books, enter. Returns the coins entered."""
         api = self.api or RS.BybitPublic(self.cfg.requests_per_sec)
@@ -254,7 +281,7 @@ class BookBot(KB.KeyBot):
             raise RuntimeError("нет свечей BTC")
         stop = KB.guard_blocks(k15[:, 4]) if self.guard else (False, False)
         moved = {s for s, pc in api.day_changes().items() if self.max_move and abs(pc) > self.max_move}
-        data = self.books(api, skip=moved)
+        data = self.books(api, skip=moved | set(self.throw_out(now_ms)))
         allowed = []
         for sym, book in data.items():
             got = self._judge(sym, book, self.takes[0])  # the nearest take has the easiest way: without it there is no other
@@ -262,8 +289,6 @@ class BookBot(KB.KeyBot):
                 allowed.append((abs(got[2]), sym, got))
         passed = [sum(self._judge(sym, data[sym], take) is not None for _s, sym, _g in allowed) for take in self.takes]
         busy = {t["s"] for t in self.book.open()}
-        busy |= {t["s"] for t in self.book.done()  # a stopped coin is banned for a while
-                 if not t["win"] and not t.get("manual") and now_ms - t["end"] < KB.STOP_BAN_MS}
         room = self.most_open() - self.coins_open()
         entered, trades, lines = [], [], []
         for _strength, sym, (side, _price, _lean) in sorted(allowed, reverse=True):
@@ -277,6 +302,8 @@ class BookBot(KB.KeyBot):
                 continue
             _side, price, lean = now
             at = now_ms + int((time.time() - started) * 1000)
+            if KB.resting(sym, at):
+                continue
             sl = price * (1 - side * self.cfg.stop_pct / 100)
             take = max(x for x in self.takes if self._judge(sym, book, x))  # one trade a coin: the farthest clear take
             t = PB.trade(sym, side, 5, "тейк " + pct(take), at, price, price * (1 + side * take / 100), sl,
@@ -298,7 +325,7 @@ class BookBot(KB.KeyBot):
     # ---- texts for the buttons
     def panel_head(self) -> str:
         return (f"{self.variant.mark} <b>МИКС: бумажный бот только на стакане</b>\nБез ключей. Вход только при перевесе денег в стакане от 2 раз (для AXIS любой перевес), полка позади (в пределах 0,5%) от 5 обычных заявок, стенка впереди блокирует от 3. Одна сделка на монету, тейк 1,5%: входит, только когда в стакане чисто до него. "
-                f"Стоп {pct(self.cfg.stop_pct)}. Раз в минуту смотрит стаканы всех монет.\nЛимита на движение монеты за сутки нет. Дёрганые берёт. После стопа монета в бане 4 часа. Перед CPI/NFP/FOMC входов нет. "
+                f"Стоп {pct(self.cfg.stop_pct)}. Раз в минуту смотрит стаканы всех монет.\nЛимита на движение монеты за сутки нет. Дёрганые берёт. После стопа бана нет. Монета, у которой 6 стопов из 10 последних сделок, выкидывается (кроме AXIS). AXIS с 5:00 до 6:30 по Варшаве не входит. Перед CPI/NFP/FOMC входов нет. "
                 + ("RSI 9 биткоина: выше 80 не берёт лонги, ниже 20 шорты. " if self.guard else "Датчика RSI биткоина нет. ") + "Сделки на бирже не открываются.")
 
     def _report(self) -> Dict[str, Any]:
@@ -336,6 +363,9 @@ class BookBot(KB.KeyBot):
                 out.append(f"Дёрганые не берём: {len(r['jumpy'])}" + (f" ({html.escape(names)})" if names else ""))
             if r.get("passed"):
                 out.append("Чисто до тейка: " + ", ".join(f"{pct(t)} у {n}" for t, n in zip(self.takes, r["passed"])))
+            out_names = sorted(x.removesuffix("USDT") for x in self.thrown())
+            if out_names:
+                out.append(f"Выкинуты ({self.OUT_STOPS} стопов из {self.OUT_OF}): {len(out_names)} ({html.escape(', '.join(out_names[:60]))})")
             if any(r["stop"]):
                 out.append("RSI биткоина на краю: " + ("лонги остановлены" if r["stop"][0] else "шорты остановлены"))
         return "\n".join(out)
@@ -447,7 +477,7 @@ class BookBot2(BookBot):
 
     def panel_head(self) -> str:
         return (f"{self.variant.mark} <b>МИКС 2: бумажный бот только на стакане</b>\nПравила те же, что у МИКСа, но тейк только 1%, перевес денег в стакане от 2 раз (для AXIS любой), "
-                f"стоп {pct(self.cfg.stop_pct)}, полка позади (в пределах 0,5%) от 5 обычных заявок, стенка впереди блокирует от 3. Лимита на движение монеты за сутки нет, дёрганые берёт. RSI 9 биткоина: выше 80 не берёт лонги, ниже 20 шорты. Сделки на бирже не открываются.")
+                f"стоп {pct(self.cfg.stop_pct)}, полка позади (в пределах 0,5%) от 5 обычных заявок, стенка впереди блокирует от 3. Лимита на движение монеты за сутки нет, дёрганые берёт. После стопа бана нет, монета с 6 стопами из 10 последних сделок выкидывается (кроме AXIS). AXIS с 5:00 до 6:30 по Варшаве не входит. RSI 9 биткоина: выше 80 не берёт лонги, ниже 20 шорты. Сделки на бирже не открываются.")
 
 
 class BinanceBot(BookBot):
@@ -506,6 +536,8 @@ class BinanceBot(BookBot):
                 t["counted"] = 1
             self.journal.set_kv(self.COINS, json.dumps(coins))
             self.journal.set_kv(self.book.kv_done, json.dumps(rows))
+
+    out_since = 0  # all its trades since the launch
 
     def run(self, now_ms: int, fresh: bool = True) -> List[str]:
         self.settle()
