@@ -62,6 +62,7 @@ class MainPaper(KB.KeyBot):
         self._book_at = 0
         self._book_busy = False
         self._watched = 0
+        self._looks: Dict[str, Tuple[int, int, int]] = {}  # coin: (side, looks in a row with the spare way clear, the last look)
         try:
             self.drop_removed()
             self.drop_breakeven()
@@ -171,22 +172,42 @@ class MainPaper(KB.KeyBot):
     def wall_of(self, symbol: str) -> float:
         return TIMES if symbol in BOOK_COINS else WALL
 
+    # owner, 31.12 14:05: the spare entry of AXIS. The take of 1.5% comes first; only when SPARE_LOOKS looks in a row (one a minute)
+    # find the way to it walled and the way to SPARE_TAKE clear, on one side, the trade is taken with SPARE_TAKE. The stop is the same.
+    SPARE_TAKE, SPARE_LOOKS, SPARE_GAP_MS = 1.0, 3, 150_000
+
+    def _spare(self, api: Any, sym: str, side: int, now_ms: int) -> bool:
+        """One more look at which 1.5% is closed: is it time for the spare entry?"""
+        lean, _price, walls, _reach = KB.book_lean(api, sym, self.SPARE_TAKE / 100, side)
+        if KB.book_blocks(side, lean, walls, self.wall_of(sym), self.shelf_of(sym), self.more_of(sym)):
+            self._looks.pop(sym, None)
+            return False
+        was_side, count, last = self._looks.get(sym, (0, 0, 0))
+        count = count + 1 if was_side == side and now_ms - last <= self.SPARE_GAP_MS else 1
+        self._looks[sym] = (side, count, now_ms)
+        return count >= self.SPARE_LOOKS
+
     def look_books(self, now_ms: int) -> None:
         """A coin without keys: entered to the side its book leans to, once the shelf stands and the way is clear."""
         api = self.api or RS.BybitPublic(self.cfg.requests_per_sec)
         slot = now_ms // KB.M15_MS * KB.M15_MS
         for sym in BOOK_COINS:
             if KB.resting(sym, now_ms):
+                self._looks.pop(sym, None)
                 continue
             with self._feeding:
                 mine = [t for t in self.book.open() + self.book.done() if t["s"] == sym]
                 if any(t["s"] == sym for t in self.book.open()) or any(t["t"] == slot for t in mine):
+                    self._looks.pop(sym, None)
                     continue
                 # no ban after a stop: owner, 31.12 10:22 (it was 4 hours)
                 lean, _price, walls, _reach = self.book_of(api, sym)
                 side = 1 if lean > 0 else -1
                 if not KB.book_blocks(side, lean, walls, self.wall_of(sym), self.shelf_of(sym), self.more_of(sym)):
+                    self._looks.pop(sym, None)
                     self.take([(sym, side, 15, BOOK_KEY)], slot)
+                elif self._spare(api, sym, side, now_ms):
+                    self.take([(sym, side, 15, BOOK_KEY)], slot, self.SPARE_TAKE)
 
     def feed(self, signals: List[Signal], slot: int) -> None:
         """The signals of one candle close, looked at in a thread of its own. Never raises: the real trading goes on."""
@@ -228,7 +249,9 @@ class MainPaper(KB.KeyBot):
         except Exception as exc:
             logger.warning("Main paper failed (no trading impact): %s", exc)
 
-    def take(self, signals: List[Signal], slot: int) -> List[Dict[str, Any]]:
+    def take(self, signals: List[Signal], slot: int, spare: float = 0.0) -> List[Dict[str, Any]]:
+        """spare: the smaller take of the spare entry, in %; such a trade is taken now or not at all, it never waits in the queue."""
+        take_pct = spare or self.cfg.take_pct
         if self.news_pause and self.news_pause(datetime.fromtimestamp(slot / 1000, tz=timezone.utc)):
             return []
         api = self.api or RS.BybitPublic(self.cfg.requests_per_sec)
@@ -246,15 +269,17 @@ class MainPaper(KB.KeyBot):
             if KB.jumpy_now(api, sym):
                 continue
             try:
-                lean, price, walls, _reach = self.book_of(api, sym, side)
+                lean, price, walls, _reach = KB.book_lean(api, sym, spare / 100, side) if spare else self.book_of(api, sym, side)
             except Exception as exc:
                 logger.info("Main paper %s: %s", sym, exc)
                 continue
             busy.add(sym)
-            row = PB.trade(sym, side, tf, KB.NAME, slot, price, price * (1 + side * self.cfg.take_pct / 100),
+            row = PB.trade(sym, side, tf, KB.NAME, slot, price, price * (1 + side * take_pct / 100),
                            price * (1 - side * self.cfg.stop_pct / 100), key=key, be=None if sym in BOOK_COINS else BE, ob=round(lean, 3),
                            wall=round(walls[0 if side > 0 else 1], 1), at=int(time.time() * 1000),
                            skip=KB.book_blocks(side, lean, walls, self.wall_of(sym), self.shelf_of(sym), self.more_of(sym)))
+            if row["skip"] and spare:
+                continue
             if row["skip"]:
                 wait = HOUR_WAIT_MS if tf == 60 else self.queue_ms()
                 self._queue_change(add=[{**row, "wait_ms": wait, "until": int(time.time() * 1000) + wait}])
@@ -262,7 +287,7 @@ class MainPaper(KB.KeyBot):
                 found.append(row)
         self.book.add(found)
         for text in KB.messages(found, slot, self.variant.mark, 15):
-            self.send_fn("<b>Основной бот на бумаге</b>\n" + text)
+            self.send_fn("<b>Основной бот на бумаге</b>" + (f" · запасной вход, тейк {spare:g}%" if spare else "") + "\n" + text)
         return found
 
     def run(self, slot: int, fresh: bool = True) -> List[Dict[str, Any]]:
@@ -317,7 +342,7 @@ class MainPaper(KB.KeyBot):
                 f"Тейк {self.cfg.take_pct:g}%, стоп {self.cfg.stop_pct:g}%, безубыток: с +{BE[0]:g}% стоп на +{BE[1]:g}%, стакан: денег на стороне сделки от {MORE:g} раз больше (у AXIS просто больше), полка позади {SHELF:g} в пределах {BACK * 100:g}%, стенка впереди {WALL:g} на всём пути до тейка (у AXIS 3 и 3, без безубытка), RSI 9 биткоина 20-80. "
                 f"Депозит ${KB.DEPOSIT:.0f}, сделка {SHARE * 100:.0f}%, плечо {self.variant.leverage}. Выключенные монеты тоже. Фильтры основного бота на его ключи не накладываются, сигнал берётся прямо с ключа. "
                 "После стопа по монете 72 часа без входов основных ключей (свои монеты без паузы), свои монеты закрываются через 72 часа, "
-                "как в основном боте. AXIS без ключей, только по стакану (после стопа паузы нет, с 5:00 до 6:30 по Варшаве новых сделок нет), её открытые сделки проверяются каждые 5 минут. На бирже ничего не открывается.")
+                f"как в основном боте. AXIS без ключей, только по стакану (если {self.SPARE_LOOKS} проверки подряд до {self.cfg.take_pct:g}% мешает стенка, а до {self.SPARE_TAKE:g}% чисто, входит с тейком {self.SPARE_TAKE:g}%; после стопа паузы нет, с 5:00 до 6:30 по Варшаве новых сделок нет), её открытые сделки проверяются каждые 5 минут. На бирже ничего не открывается.")
 
     def report(self) -> List[str]:
         """The open and the closed trades, then the deposit and what has been earned."""

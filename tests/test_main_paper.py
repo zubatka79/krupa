@@ -255,3 +255,56 @@ def test_axis_is_not_banned_after_its_stop(monkeypatch):
     monkeypatch.setattr(b, "take", lambda signals, slot: asked.append(signals))
     b.look_books(now)
     assert len(asked) == 1
+
+
+def test_axis_takes_one_percent_only_after_three_looks_with_the_long_way_closed(monkeypatch):
+    M = 60_000
+    way = {"far": 4.0, "near": 1.0, "lean": 0.4, "shelf": 8.0}
+
+    def lean(api, sym, ahead=0.0, side=0, back=0.0):
+        ahead_wall, up = way["far"] if ahead > 0.0101 else way["near"], (side or (1 if way["lean"] > 0 else -1)) > 0
+        return way["lean"], 100.0, ((ahead_wall, way["shelf"]) if up else (way["shelf"], ahead_wall)), (9.0, 9.0)
+
+    def fresh():
+        way.update(far=4.0, near=1.0, lean=0.4, shelf=8.0)
+        sent = []
+        b = MP.MainPaper(KB.KeyConfig(enabled=True, take_pct=1.5, stop_pct=1.5), Journal(), sent.append, api=object(), candles=Candles())
+        return b, sent
+    monkeypatch.setattr(KB, "book_lean", lean)
+    monkeypatch.setattr(KB, "resting", lambda sym, at: False)
+
+    b, sent = fresh()
+    b.look_books(SLOT); b.look_books(SLOT + M)
+    assert b.book.open() == []                          # two looks are not enough
+    b.look_books(SLOT + 2 * M)
+    t = b.book.open()[0]
+    assert (t["s"], t["side"], round(t["take"], 6), round(t["stop"], 6), t["tp"], t["sl"]) == ("AXISUSDT", 1, 101.0, 98.5, 1.0, 1.5)
+    assert "запасной вход, тейк 1%" in sent[0] and b.queue() == []
+
+    b, _ = fresh()                                      # 1.5% opens at the third look: it comes first
+    b.look_books(SLOT); b.look_books(SLOT + M)
+    way["far"] = 1.0
+    b.look_books(SLOT + 2 * M)
+    assert b.book.open()[0]["tp"] == 1.5
+
+    for change in ({"near": 5.0}, {"lean": -0.4}, {"shelf": 1.0}):  # the row is broken: the count starts again
+        b, _ = fresh()
+        b.look_books(SLOT); b.look_books(SLOT + M)
+        way.update(change)
+        b.look_books(SLOT + 2 * M)
+        assert b.book.open() == []
+        way.update(far=4.0, near=1.0, lean=0.4, shelf=8.0)
+        b.look_books(SLOT + 3 * M); b.look_books(SLOT + 4 * M)
+        assert b.book.open() == []
+        b.look_books(SLOT + 5 * M)
+        assert len(b.book.open()) == 1
+    b, _ = fresh()                                      # and by a long gap between the looks
+    b.look_books(SLOT); b.look_books(SLOT + M); b.look_books(SLOT + 9 * M)
+    assert b.book.open() == []
+    assert "3 проверки подряд до 1.5% мешает стенка, а до 1% чисто" in b.panel()
+
+
+def test_a_spare_entry_never_waits_in_the_queue_and_only_axis_has_it(monkeypatch):
+    b, _ = bot(monkeypatch, (5.0, 8.0))
+    assert b.take([("AXISUSDT", 1, 15, MP.BOOK_KEY)], SLOT, 1.0) == [] and b.queue() == []
+    assert MP.BOOK_COINS == ("AXISUSDT",) or set(MP.BOOK_COINS) == {"AXISUSDT"}
