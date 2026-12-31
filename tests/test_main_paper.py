@@ -210,9 +210,9 @@ def test_money_twice_and_shelf_within_half_a_percent():
     assert MP.BACK == KB.BOOK_BAND == 0.005
 
 
-def test_axis_enters_without_the_guard_of_bitcoin_and_the_others_do_not(monkeypatch):
+def test_the_guard_of_bitcoin_stops_axis_too(monkeypatch):
     b, _ = bot(monkeypatch, (0, 8.0))
     monkeypatch.setattr(KB, "guard_blocks", lambda close: (True, True))
     monkeypatch.setattr(KB, "jumpy_now", lambda api, sym: False)
     got = b.take([("BTCUSDT", 1, 15, "K1"), ("AXISUSDT", 1, 15, MP.BOOK_KEY)], SLOT)
-    assert [t["s"] for t in got] == ["AXISUSDT"]
+    assert got == []
