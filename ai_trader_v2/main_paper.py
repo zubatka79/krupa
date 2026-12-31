@@ -28,10 +28,12 @@ BE = [1.0, 0.3]  # breakeven as on the main bot: at +1% the stop goes to +0.3%
 SL_PAUSE_MS = 72 * 3_600_000  # as on the main bot: after a stop no new entry by the main keys on the coin (own rules: no pause)
 OWN_MAX_MS = 72 * 3_600_000   # as on the main bot: an own-coin trade is closed by time
 TIMES = 3.0    # BOOK_COINS: "3-3" again, owner 30.12 12:47 (was "5-5" from 12:18)
+BOOK_WALL = 6.0  # BOOK_COINS, owner 31.12 16:38: the wall ahead blocks from 6 (was 3), the shelf stays 3 ...
+BOOK_BACK = 0.01  # ... and is looked for within 1% of the price (was half a percent)
 SHELF = 5.0      # owner, 30.12 12:15: "5-5" for every coin but BOOK_COINS (they stay 3-3); the shelf behind was 7 from 11:43
 WALL = 3.0       # and the wall ahead that blocks; 3 since 30.12 14:31 ("5-3"), the shelf stays 5
 MORE = 2.0       # owner, 30.12 13:02: twice the money on the trade's side again; not on BOOK_COINS (AXIS)
-BACK = KB.BOOK_BAND  # the shelf behind is looked for within half a percent again, AXIS too; owner, 30.12 18:38 (1% from 12:34)
+BACK = KB.BOOK_BAND  # the shelf behind is looked for within half a percent again; owner, 30.12 18:38 (1% from 12:34)
 VARIANT = KB.Variant(KB.PACKS_FILE, "mp_on", "mp_slot", "mp_open", "mp_done", "mp_report", "mp_error",
                      "Основной бот на бумаге", "📄", leverage=15, book_filter=True, wall_times=TIMES)
 
@@ -159,9 +161,12 @@ class MainPaper(KB.KeyBot):
 
     def book_of(self, api: Any, symbol: str, side: int = 0):
         """Owner, 30.12 12:16: no wall all the way to the take, not only within half a percent."""
-        return KB.book_lean(api, symbol, self.cfg.take_pct / 100, side)
+        return KB.book_lean(api, symbol, self.cfg.take_pct / 100, side, self.back_of(symbol))
 
     rests = True
+
+    def back_of(self, symbol: str) -> float:
+        return BOOK_BACK if symbol in BOOK_COINS else 0.0  # 0 = BOOK_BAND
 
     def more_of(self, symbol: str) -> float:
         return 0.0 if symbol in BOOK_COINS else MORE
@@ -170,7 +175,7 @@ class MainPaper(KB.KeyBot):
         return TIMES if symbol in BOOK_COINS else SHELF
 
     def wall_of(self, symbol: str) -> float:
-        return TIMES if symbol in BOOK_COINS else WALL
+        return BOOK_WALL if symbol in BOOK_COINS else WALL
 
     # owner, 31.12 14:05: the spare entry of AXIS. The take of 1.5% comes first; only when SPARE_LOOKS looks in a row (one a minute)
     # find the way to it walled and the way to SPARE_TAKE clear, on one side, the trade is taken with SPARE_TAKE. The stop is the same.
@@ -178,7 +183,7 @@ class MainPaper(KB.KeyBot):
 
     def _spare(self, api: Any, sym: str, side: int, now_ms: int) -> bool:
         """One more look at which 1.5% is closed: is it time for the spare entry?"""
-        lean, _price, walls, _reach = KB.book_lean(api, sym, self.SPARE_TAKE / 100, side)
+        lean, _price, walls, _reach = KB.book_lean(api, sym, self.SPARE_TAKE / 100, side, self.back_of(sym))
         if KB.book_blocks(side, lean, walls, self.wall_of(sym), self.shelf_of(sym), self.more_of(sym)):
             self._looks.pop(sym, None)
             return False
@@ -269,7 +274,7 @@ class MainPaper(KB.KeyBot):
             if KB.jumpy_now(api, sym):
                 continue
             try:
-                lean, price, walls, _reach = KB.book_lean(api, sym, spare / 100, side) if spare else self.book_of(api, sym, side)
+                lean, price, walls, _reach = KB.book_lean(api, sym, spare / 100, side, self.back_of(sym)) if spare else self.book_of(api, sym, side)
             except Exception as exc:
                 logger.info("Main paper %s: %s", sym, exc)
                 continue
@@ -339,7 +344,7 @@ class MainPaper(KB.KeyBot):
 
     def panel(self) -> str:
         return ("📄 <b>ОСНОВНОЙ БОТ НА БУМАГЕ</b>: " + ("включён" if self.is_on() else "выключен") + "\n"
-                f"Тейк {self.cfg.take_pct:g}%, стоп {self.cfg.stop_pct:g}%, безубыток: с +{BE[0]:g}% стоп на +{BE[1]:g}%, стакан: денег на стороне сделки от {MORE:g} раз больше (у AXIS просто больше), полка позади {SHELF:g} в пределах {BACK * 100:g}%, стенка впереди {WALL:g} на всём пути до тейка (у AXIS 3 и 3, без безубытка), RSI 9 биткоина 20-80. "
+                f"Тейк {self.cfg.take_pct:g}%, стоп {self.cfg.stop_pct:g}%, безубыток: с +{BE[0]:g}% стоп на +{BE[1]:g}%, стакан: денег на стороне сделки от {MORE:g} раз больше (у AXIS просто больше), полка позади {SHELF:g} в пределах {BACK * 100:g}%, стенка впереди {WALL:g} на всём пути до тейка (у AXIS полка {TIMES:g} в пределах {BOOK_BACK * 100:g}%, стенка {BOOK_WALL:g}, без безубытка), RSI 9 биткоина 20-80. "
                 f"Депозит ${KB.DEPOSIT:.0f}, сделка {SHARE * 100:.0f}%, плечо {self.variant.leverage}. Выключенные монеты тоже. Фильтры основного бота на его ключи не накладываются, сигнал берётся прямо с ключа. "
                 "После стопа по монете 72 часа без входов основных ключей (свои монеты без паузы), свои монеты закрываются через 72 часа, "
                 f"как в основном боте. AXIS без ключей, только по стакану (если {self.SPARE_LOOKS} проверки подряд до {self.cfg.take_pct:g}% мешает стенка, а до {self.SPARE_TAKE:g}% чисто, входит с тейком {self.SPARE_TAKE:g}%; после стопа паузы нет, с 5:00 до 6:30 по Варшаве новых сделок нет), её открытые сделки проверяются каждые 5 минут. На бирже ничего не открывается.")
