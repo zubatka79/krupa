@@ -110,12 +110,12 @@ def test_nothing_is_scanned_without_a_group():
 def test_group_is_linked_by_the_owner_only():
     ui = TG.VikaTelegramUI.__new__(TG.VikaTelegramUI)
     ui.journal, ui.chat_id, ui.allowed_users, ui.enabled = Journal(), "1", {"1"}, False
-    ui.key_bot = KB.KeyBot(KB.KeyConfig(enabled=True), ui.journal, lambda t: None, packs={})
+    ui.key_bot_miks = KB.KeyBot(KB.KeyConfig(enabled=True), ui.journal, lambda t: None, packs={})
     said = []
     ui.send_message = lambda text, **kw: said.append(text) or True
-    msg = lambda uid: {"message": {"chat": {"id": -5, "type": "group"}, "from": {"id": uid}, "text": "/klyuchi"}}
-    assert ui._handle_keys_chat(msg(2)) is True and ui.keys_chat() == ""
-    assert ui._handle_keys_chat(msg(1)) is True and ui.keys_chat() == "-5"
+    msg = lambda uid: {"message": {"chat": {"id": -5, "type": "group"}, "from": {"id": uid}, "text": "/miks"}}
+    assert ui._handle_keys_chat(msg(2)) is True and ui.keys_chat("miks_chat_id") == ""
+    assert ui._handle_keys_chat(msg(1)) is True and ui.keys_chat("miks_chat_id") == "-5"
     assert any("Готово" in x for x in said)
 
 
@@ -124,18 +124,18 @@ def test_second_bot_has_its_own_keys_group_and_paper_book():
     assert len(packs) > 108 and sum(len(a) + len(b) for a, b in packs.values()) > 100_000
     ui = TG.VikaTelegramUI.__new__(TG.VikaTelegramUI)
     ui.journal, ui.chat_id, ui.allowed_users, ui.enabled = Journal(), "1", {"1"}, False
-    ui.key_bot = KB.KeyBot(KB.KeyConfig(enabled=True), ui.journal, lambda t: None, packs={})
-    ui.key_bot_all = KB.KeyBot(KB.KeyConfig(enabled=True), ui.journal, lambda t: None, packs={}, variant=KB.ALL)
+    ui.key_bot_miks = KB.KeyBot(KB.KeyConfig(enabled=True), ui.journal, lambda t: None, packs={})
+    ui.key_bot_miks2 = KB.KeyBot(KB.KeyConfig(enabled=True), ui.journal, lambda t: None, packs={}, variant=KB.ALL)
     said = []
     ui.send_message = lambda text, **kw: said.append((text, kw.get("chat_id"))) or True
     msg = lambda chat, cmd: {"message": {"chat": {"id": chat, "type": "group"}, "from": {"id": 1}, "text": cmd}}
-    assert ui._handle_keys_chat(msg(-5, "/klyuchi")) and ui._handle_keys_chat(msg(-7, "/klyuchi3"))
-    assert ui.keys_chat() == "-5" and ui.keys_chat(TG.KV_KEYS3_CHAT) == "-7"
-    assert ui._handle_keys_chat(msg(-5, "/klyuchi3")) and ui.keys_chat(TG.KV_KEYS3_CHAT) == "-7"  # the group is taken
+    assert ui._handle_keys_chat(msg(-5, "/miks")) and ui._handle_keys_chat(msg(-7, "/miks2"))
+    assert ui.keys_chat("miks_chat_id") == "-5" and ui.keys_chat("miks2_chat_id") == "-7"
+    assert ui._handle_keys_chat(msg(-5, "/miks2")) and ui.keys_chat("miks2_chat_id") == "-7"  # the group is taken
     assert any("Все ключи" in t and c == "-7" for t, c in said)
-    ui.key_bot_all.set_on(False)
-    assert ui.key_bot.is_on() and not ui.key_bot_all.is_on()
-    assert ui.key_bot_all.book.kv_open != ui.key_bot.book.kv_open
+    ui.key_bot_miks2.set_on(False)
+    assert ui.key_bot_miks.is_on() and not ui.key_bot_miks2.is_on()
+    assert ui.key_bot_miks2.book.kv_open != ui.key_bot_miks.book.kv_open
 
 
 M5 = KB.M5_MS
@@ -262,8 +262,8 @@ def test_deposit_close_all_and_stop_buttons():
     assert "Депозит: $401.63" in bot.money()      # 200 $ position, +1% less 0.186%
     bot.book.add([KB.PB.trade(f"{c}USDT", 1, 5, "k", start + 2 * M5, 100.0, 102.0, 98.0) for c in "ABC"])
     ui = TG.VikaTelegramUI.__new__(TG.VikaTelegramUI)
-    ui.journal, ui.chat_id, ui.allowed_users, ui.enabled, ui.key_bot_5 = journal, "1", {"1"}, False, bot
-    journal.set_kv("keys5_chat_id", "-9")
+    ui.journal, ui.chat_id, ui.allowed_users, ui.enabled, ui.key_bot_miks = journal, "1", {"1"}, False, bot
+    journal.set_kv("miks_chat_id", "-9")
     sent = []
     ui.send_message = lambda text, **kw: sent.append(text) or True
     ui.edit_message_text = lambda cid, mid, text, **kw: sent.append(text) or True
@@ -552,10 +552,6 @@ def test_the_short_take_bot_is_15_weak_with_its_own_group_and_records():
     assert (h.packs_file, h.tf, h.stake, h.leverage, h.guard, h.ban_stopped, h.hide_stops, h.freeze_ms, h.open_limit, h.rsi_long) == \
            (a.packs_file, a.tf, a.stake, a.leverage, a.guard, a.ban_stopped, a.hide_stops, a.freeze_ms, a.open_limit, a.rsi_long)
     assert not {h.on, h.slot, h.open, h.done, h.report, h.error} & {a.on, a.slot, a.open, a.done, a.report, a.error} and h.since == 0
-    assert ("/klyuchi05", "keys05_chat_id", "key_bot_half") in TG.KEY_GROUPS
-    for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
-        cfg = json.loads((KB.PACKS_FILE.with_name(name)).read_text())["key_bot_half"]
-        assert (cfg["take_pct"], cfg["stop_pct"], cfg["enabled"]) == (0.5, 1.5, True)
 
 
 def test_the_5m_short_take_bot_is_5_weak_with_its_own_group_and_records():
@@ -564,10 +560,6 @@ def test_the_5m_short_take_bot_is_5_weak_with_its_own_group_and_records():
     assert same(h) == same(a)
     own = lambda v: {v.on, v.slot, v.open, v.done, v.report, v.error}
     assert not own(h) & (own(a) | own(KB.ALL_HALF)) and h.all_done == (h.done,)
-    assert ("/klyuchi505", "keys505_chat_id", "key_bot_5_half") in TG.KEY_GROUPS
-    for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
-        cfg = json.loads((KB.PACKS_FILE.with_name(name)).read_text())["key_bot_5_half"]
-        assert (cfg["take_pct"], cfg["stop_pct"], cfg["enabled"]) == (0.5, 1.0, True)
 
 
 def test_the_order_book_leans_to_the_side_with_more_money_near_the_price():
@@ -709,3 +701,14 @@ def test_the_key_bots_want_five_and_three_and_a_clear_way_to_the_take():
 
 def test_the_stakan15_bot_is_gone():
     assert not hasattr(KB, "STAKAN15") and all(cmd != "/stakan15" for cmd, _kv, _attr in TG.KEY_GROUPS)
+
+
+def test_the_six_bots_on_keys_are_gone_and_the_others_stay():
+    """Owner, 2027-01-01 00:21: "delete all the bots on keys"."""
+    assert [cmd for cmd, _kv, _attr in TG.KEY_GROUPS] == ["/miks", "/miks2", "/binance", "/otskok", "/obem"]
+    for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
+        cfg = json.loads(KB.PACKS_FILE.with_name(name).read_text())
+        assert sorted(k for k in cfg if k.startswith("key_bot")) == ["key_bot_binance", "key_bot_bounce", "key_bot_miks", "key_bot_miks2", "key_bot_surge"]
+        assert cfg["main_paper"]["enabled"]
+    run = KB.PACKS_FILE.with_name("run_ai_trader.py").read_text()
+    assert "KEYS.KeyBot(" not in run and "self.main_paper]" in run
