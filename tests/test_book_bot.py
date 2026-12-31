@@ -373,3 +373,16 @@ def test_the_coins_thrown_out_before_are_back():
         for old in ("_out", "_out40"):
             bot.journal.set_kv(bot.variant.on + old, json.dumps({"AUSDT": [1, 9, 10]}))
         assert bot.thrown() == {} and bot.deposit() == KB.DEPOSIT
+
+
+def test_the_open_trades_from_before_the_new_start_are_taken_out_once():
+    since, cfg = BB.BookBot.out_since, KB.KeyConfig(enabled=True, stop_pct=1.5)
+    row = lambda sym, at: {k: v for k, v in closed(sym, [1], at)[0].items() if k not in ("win", "end", "exit")}
+    for cls, v in ((BB.BookBot, BB.MIKS), (BB.BookBot2, BB.MIKS2), (BB.BinanceBot, BB.BINANCE)):
+        j = Journal()
+        j.set_kv(v.open, json.dumps([row("OLDUSDT", since - 1), row("NEWUSDT", since)]))
+        bot = cls(cfg, j, [].append, api=Api())
+        assert [t["s"] for t in bot.book.open()] == ["NEWUSDT"] and bot.book.done() == []
+        assert len(json.loads(j.get_kv(v.open + "_before_new_start"))) == 2
+        j.set_kv(v.open, json.dumps([row("OLDUSDT", since - 1)]))
+        assert len(cls(cfg, j, [].append, api=Api()).book.open()) == 1  # only once
