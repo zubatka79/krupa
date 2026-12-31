@@ -11,6 +11,11 @@ from tests.test_key_bot import Journal
 NOW = 1_798_600_000_000
 
 
+@pytest.fixture(autouse=True)
+def all_trades(monkeypatch):
+    monkeypatch.setattr(BB.BookBot, "out_since", 0)  # the trades here are old ones
+
+
 class Reply:
     def __init__(self, body, code=200, headers=None):
         self.body, self.status_code, self.headers = body, code, headers or {}

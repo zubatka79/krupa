@@ -148,7 +148,7 @@ def test_no_ban_after_a_stop_and_more_than_40_percent_of_stops_throw_the_coin_ou
         assert 0 < up / (up + down) - cls.OUT_SHARE < 0.05
     sent = []
     bot = BB.BinanceBot(cfg, Journal(), sent.append, api=BP.BinancePublic(Session()))
-    bot.journal.set_kv(bot.variant.done, json.dumps(closed("GOODUSDT", [0] * 6, 1000)))  # all its trades since the launch count
+    bot.journal.set_kv(bot.variant.done, json.dumps(closed("GOODUSDT", [0] * 6, at)))
     assert "стопов больше 40%" in bot.panel_head()
     assert list(bot.throw_out(now)) == ["GOODUSDT"] and bot.coins()["GOODUSDT"]["ls"] == 6 and "binance.com" in sent[0]
 
@@ -286,8 +286,8 @@ def test_miks_axis_needs_no_double_money():
 
 
 def test_miks_has_the_statistics_of_binance_from_the_last_update_on():
-    since = BB.BookBot.out_since
     for cls, take in ((BB.BookBot, 1.5), (BB.BookBot2, 1.0)):
+        since = cls.out_since
         bot = cls(KB.KeyConfig(enabled=True, stop_pct=1.5), Journal(), [].append, api=Api())
         bot.journal.set_kv(bot.variant.done, json.dumps(closed("AUSDT", [0] * 7, since - 1000) + closed("AUSDT", [1] * 6 + [0], since, tp=take)
                                                         + closed("BUSDT", [0], since)))
@@ -300,9 +300,9 @@ def test_miks_has_the_statistics_of_binance_from_the_last_update_on():
         text = bot.stats()
         assert "Закрыто 8: тейк 6, стоп 2" in text and f"Депозит: ${dep:.2f}" in text and "Лонги: тейк 6, стоп 2" in text
         top, full = bot.coins_list()
-        assert "в плюсе 6 из 7" in top and "С 31.12, 10:30: 2" in full
+        assert "в плюсе 6 из 7" in top and f"{cls.since_text}: 2" in full
     kv = {c.coins_kv for c in (BB.BookBot, BB.BookBot2, BB.BinanceBot)}
-    assert len(kv) == 3 and BB.BinanceBot.coins_kv == "bin_coins" and BB.BinanceBot.out_since == 0  # Binance goes on as it was
+    assert len(kv) == 3 and BB.BinanceBot.out_since == BB.BookBot.out_since == BB.BookBot2.out_since
 
 
 def test_miks_takes_one_percent_only_after_three_looks_with_the_long_way_closed():
@@ -357,3 +357,19 @@ def test_a_coin_of_spare_trades_is_judged_by_their_own_take():
     assert gone and bot.coins()["AUSDT"]["spare"] == 10             # the same with the take of 1% goes
     assert "Из них запасных сделок с тейком 1%: 10" in bot.stats()
     assert bot.coins()["AUSDT"]["usd"] < 0
+
+
+def test_the_new_record_counts_a_trade_that_the_old_one_had_already_counted():
+    at = BB.BookBot.out_since + 1
+    bot = BB.BookBot(KB.KeyConfig(enabled=True, stop_pct=1.5), Journal(), [].append, api=Api())
+    bot.journal.set_kv(bot.variant.done, json.dumps(closed("AUSDT", [1], at, counted=1) + closed("BUSDT", [1], at - 1000, counted=1)))
+    bot.settle(), bot.settle()
+    assert {s: c["lt"] for s, c in bot.coins().items()} == {"AUSDT": 1}
+
+
+def test_the_coins_thrown_out_before_are_back():
+    for cls in (BB.BookBot, BB.BookBot2):
+        bot = cls(KB.KeyConfig(enabled=True, stop_pct=1.5), Journal(), [].append, api=Api())
+        for old in ("_out", "_out40"):
+            bot.journal.set_kv(bot.variant.on + old, json.dumps({"AUSDT": [1, 9, 10]}))
+        assert bot.thrown() == {} and bot.deposit() == KB.DEPOSIT
