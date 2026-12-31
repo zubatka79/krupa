@@ -238,7 +238,7 @@ class MainPaper(KB.KeyBot):
         paused = {t["s"] for t in self.book.done() if not t["win"] and not t.get("manual") and slot - t["end"] < SL_PAUSE_MS}
         found: List[Dict[str, Any]] = []
         for sym, side, tf, key in signals:
-            if sym in busy or (sym in paused and not OWN.is_own_key(key)) or (no_long if side > 0 else no_short):
+            if sym in busy or (sym in paused and not OWN.is_own_key(key)) or (sym not in BOOK_COINS and (no_long if side > 0 else no_short)):  # AXIS without the guard: owner, 31.12 02:16
                 continue
             if KB.jumpy_now(api, sym):
                 continue
@@ -311,7 +311,7 @@ class MainPaper(KB.KeyBot):
 
     def panel(self) -> str:
         return ("📄 <b>ОСНОВНОЙ БОТ НА БУМАГЕ</b>: " + ("включён" if self.is_on() else "выключен") + "\n"
-                f"Тейк {self.cfg.take_pct:g}%, стоп {self.cfg.stop_pct:g}%, безубыток: с +{BE[0]:g}% стоп на +{BE[1]:g}%, стакан: денег на стороне сделки от {MORE:g} раз больше (у AXIS просто больше), полка позади {SHELF:g} в пределах {BACK * 100:g}%, стенка впереди {WALL:g} на всём пути до тейка (у AXIS 3 и 3, без безубытка), RSI 9 биткоина 20-80. "
+                f"Тейк {self.cfg.take_pct:g}%, стоп {self.cfg.stop_pct:g}%, безубыток: с +{BE[0]:g}% стоп на +{BE[1]:g}%, стакан: денег на стороне сделки от {MORE:g} раз больше (у AXIS просто больше), полка позади {SHELF:g} в пределах {BACK * 100:g}%, стенка впереди {WALL:g} на всём пути до тейка (у AXIS 3 и 3, без безубытка), RSI 9 биткоина 20-80 (у AXIS нет). "
                 f"Депозит ${KB.DEPOSIT:.0f}, сделка {SHARE * 100:.0f}%, плечо {self.variant.leverage}. Выключенные монеты тоже. Фильтры основного бота на его ключи не накладываются, сигнал берётся прямо с ключа. "
                 "После стопа по монете 72 часа без входов основных ключей (свои монеты без паузы), свои монеты закрываются через 72 часа, "
                 "как в основном боте. AXIS без ключей, только по стакану (после стопа пауза 4 часа), её открытые сделки проверяются каждые 5 минут. На бирже ничего не открывается.")
