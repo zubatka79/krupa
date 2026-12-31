@@ -511,40 +511,6 @@ class VikaRunner:
                                                    news_pause=lambda t: self.macro_guard.evaluate(t).in_blackout,
                                                    linked=lambda: bool(self.tg.patterns_chat()))
         self.tg.pattern_scanner = self.pattern_scanner
-        # paper bot on per-coin keys: Telegram information only, never touches trades
-        self.key_bot = KEYS.KeyBot(KEYS.KeyConfig.from_cfg(cfg.get("key_bot")), self.journal, send_fn=self.tg.enqueue_keys,
-                                   news_pause=lambda t: self.macro_guard.evaluate(t).in_blackout,
-                                   linked=lambda: bool(self.tg.keys_chat()))
-        self.tg.key_bot = self.key_bot
-        # the second one, on every key from 3 cases; it goes later and reuses the loaded candles
-        self.key_bot_all = KEYS.KeyBot(KEYS.KeyConfig.from_cfg(cfg.get("key_bot_all")), self.journal, send_fn=self.tg.enqueue_keys_all,
-                                       news_pause=lambda t: self.macro_guard.evaluate(t).in_blackout,
-                                       linked=lambda: bool(self.tg.keys_chat("keys3_chat_id")),
-                                       variant=KEYS.ALL, candles=self.key_bot.candles)
-        self.tg.key_bot_all = self.key_bot_all
-        # two more on 5m candles, also information only
-        self.key_bot_5 = KEYS.KeyBot(KEYS.KeyConfig.from_cfg(cfg.get("key_bot_5")), self.journal, send_fn=self.tg.enqueue_keys_5,
-                                     news_pause=lambda t: self.macro_guard.evaluate(t).in_blackout,
-                                     linked=lambda: bool(self.tg.keys_chat("keys5_chat_id")),
-                                     variant=KEYS.FIVE, candles=self.key_bot.candles)
-        self.tg.key_bot_5 = self.key_bot_5
-        self.key_bot_5_all = KEYS.KeyBot(KEYS.KeyConfig.from_cfg(cfg.get("key_bot_5_all")), self.journal, send_fn=self.tg.enqueue_keys_5_all,
-                                         news_pause=lambda t: self.macro_guard.evaluate(t).in_blackout,
-                                         linked=lambda: bool(self.tg.keys_chat("keys53_chat_id")),
-                                         variant=KEYS.FIVE_ALL, candles=self.key_bot.candles)
-        self.tg.key_bot_5_all = self.key_bot_5_all
-        # "15 weak" once more with a short take, information only
-        self.key_bot_half = KEYS.KeyBot(KEYS.KeyConfig.from_cfg(cfg.get("key_bot_half")), self.journal, send_fn=self.tg.enqueue_keys_half,
-                                        news_pause=lambda t: self.macro_guard.evaluate(t).in_blackout,
-                                        linked=lambda: bool(self.tg.keys_chat("keys05_chat_id")),
-                                        variant=KEYS.ALL_HALF, candles=self.key_bot.candles)
-        self.tg.key_bot_half = self.key_bot_half
-        # "5 weak" once more with a short take, information only
-        self.key_bot_5_half = KEYS.KeyBot(KEYS.KeyConfig.from_cfg(cfg.get("key_bot_5_half")), self.journal, send_fn=self.tg.enqueue_keys_5_half,
-                                          news_pause=lambda t: self.macro_guard.evaluate(t).in_blackout,
-                                          linked=lambda: bool(self.tg.keys_chat("keys505_chat_id")),
-                                          variant=KEYS.FIVE_HALF, candles=self.key_bot.candles)
-        self.tg.key_bot_5_half = self.key_bot_5_half
         # "Микс": a paper bot on the order book alone, one trade a coin with the largest clear take
         self.key_bot_miks = BOOKS.BookBot(KEYS.KeyConfig.from_cfg(cfg.get("key_bot_miks")), self.journal, send_fn=self.tg.enqueue_miks,
                                           news_pause=lambda t: self.macro_guard.evaluate(t).in_blackout,
@@ -569,8 +535,7 @@ class VikaRunner:
         self.tg.key_bot_surge = self.key_bot_surge
         # owner, 30.12 01:28: the main bot's entries are also taken on paper, told in the main chat; the real trading is not changed
         self.main_paper = MPAPER.MainPaper(KEYS.KeyConfig.from_cfg(cfg.get("main_paper")), self.journal, send_fn=lambda text: self.tg.send_paper(text),
-                                           news_pause=lambda t: self.macro_guard.evaluate(t).in_blackout,
-                                           candles=self.key_bot.candles)
+                                           news_pause=lambda t: self.macro_guard.evaluate(t).in_blackout)
         self.tg.main_paper = self.main_paper
         try:  # told once that it is in
             if not self.journal.get_kv("mp_notice", "") and self.main_paper.cfg.enabled:
@@ -1226,18 +1191,8 @@ class VikaRunner:
         )
         stall_guard.start()
 
-        # owner, 2026-12-29 19:46: tell every key bot's group once that it was updated
-        for bot in (self.key_bot, self.key_bot_all, self.key_bot_5, self.key_bot_5_all, self.key_bot_half, self.key_bot_5_half):
-            try:
-                flag = bot.variant.on + "_notice_r3"
-                if bot.linked and bot.linked() and not self.journal.get_kv(flag, ""):
-                    bot.send_fn("🔄 Бот обновлён")
-                    self.journal.set_kv(flag, "1")
-            except Exception as exc:
-                logger.warning("Key bot notice failed (no trading impact): %s", exc)
-
         threading.Thread(target=RS.run_scheduler, name="reversal-clock", daemon=True,
-                         args=([self.rev_scanner, self.rev_scanner_1h, *self.rev_big.values(), self.rule_scanner, self.pattern_scanner, self.key_bot, self.key_bot_all, self.key_bot_5, self.key_bot_5_all, self.key_bot_half, self.key_bot_5_half, self.key_bot_miks, self.key_bot_miks2, self.key_bot_binance, self.key_bot_bounce, self.key_bot_surge, self.main_paper], self._stop_evt)).start()
+                         args=([self.rev_scanner, self.rev_scanner_1h, *self.rev_big.values(), self.rule_scanner, self.pattern_scanner, self.key_bot_miks, self.key_bot_miks2, self.key_bot_binance, self.key_bot_bounce, self.key_bot_surge, self.main_paper], self._stop_evt)).start()
 
         while not self._stop_evt.is_set():
             stall_guard.beat()
