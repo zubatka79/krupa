@@ -255,18 +255,20 @@ class BookBot(KB.KeyBot):
     # The share goes by the take and the stop: zero is at 43% stops with 1.5/1.5, at 32% with 1/1.5 (Микс 2: 30%).
     OUT_SHARE, OUT_MIN = 0.4, 10
     SPARE_SHARE = 0.3
-    # Микс and Микс 2 count everything from the trades taken after the update of 31.12 10:30: before it the rules were others
-    # (owner, 31.12 12:13). The old trades stay in the journal. Binance counts all of its own.
-    out_since = 1_798_709_400_000
-    since_text = "С 31.12, 10:30"
-    coins_kv = "miks_coins"
+    # The statistics, the deposit and the thrown out coins start anew on all three bots with the trades taken after 31.12 14:25,
+    # when the spare entry came (owner, 14:22-14:23). The old trades stay in the journal.
+    out_since = 1_798_723_500_000
+    since_text = "С 31.12, 14:25"
+    coins_kv = "miks_coins_2"
+    count_no = 2  # the mark of a trade that is in the record; the next record gets the next number
+    out_kv = "_out40_2"
 
     def _new(self, t: Dict[str, Any]) -> bool:
         return t.get("at", t["t"]) >= self.out_since
 
     def thrown(self) -> Dict[str, List[int]]:
         """coin: [the time, stops, trades]"""
-        return json.loads(self.journal.get_kv(self.variant.on + "_out40", "") or "{}")
+        return json.loads(self.journal.get_kv(self.variant.on + self.out_kv, "") or "{}")
 
     def throw_out(self, now_ms: int) -> Dict[str, List[int]]:
         out, fresh = self.thrown(), []
@@ -281,7 +283,7 @@ class BookBot(KB.KeyBot):
             out[sym] = [now_ms, stops, trades]
             fresh.append(f"{RS._link(sym)}: стопов {stops}, сделок {trades}")
         if fresh:
-            self.journal.set_kv(self.variant.on + "_out40", json.dumps(out))
+            self.journal.set_kv(self.variant.on + self.out_kv, json.dumps(out))
             for i in range(0, len(fresh), 30):
                 self.send_fn("\n".join([f"🚫 <b>Выкинуты, не слушаются стакана</b> (стопов больше {self.OUT_SHARE * 100:.0f}%)"] + fresh[i:i + 30]))
         return out
@@ -459,7 +461,7 @@ class BookBot(KB.KeyBot):
         with self.book._lock:
             coins, rows = self._saved(), self.book.done()
         for t in rows:
-            if self._new(t) and not t.get("counted"):
+            if self._new(t) and t.get("counted") != self.count_no:
                 self._count(coins, t)
         return coins
 
@@ -467,13 +469,13 @@ class BookBot(KB.KeyBot):
         """Every closed trade goes into the record of its coin once."""
         with self.book._lock:
             rows = self.book.done()
-            fresh = [t for t in rows if self._new(t) and not t.get("counted")]
+            fresh = [t for t in rows if self._new(t) and t.get("counted") != self.count_no]
             if not fresh:
                 return
             coins = self._saved()
             for t in fresh:
                 self._count(coins, t)
-                t["counted"] = 1
+                t["counted"] = self.count_no
             self.journal.set_kv(self.coins_kv, json.dumps(coins))
             self.journal.set_kv(self.book.kv_done, json.dumps(rows))
 
@@ -534,7 +536,7 @@ class BookBot2(BookBot):
     back = 0.0  # owner, 30.12 18:38: the shelf behind within half a percent again (BOOK_BAND; it was 1% from 12:42)
     more = 2.0  # owner, 30.12 12:27: enter only with twice the money on one side within half a percent
     name = "МИКС 2"
-    coins_kv = "miks2_coins"
+    coins_kv = "miks2_coins_2"
     SPARE_TAKE = 0.0  # its take is 1% anyway
     OUT_SHARE = 0.3  # owner, 31.12 12:38: by its own take and stop, 1% against 1.5%
     one_take = False  # its trades of the old 1.5% take were counted again and stay
@@ -615,9 +617,7 @@ class BinanceBot(BookBot):
         return super().panel_head().replace("МИКС: бумажный бот только на стакане", "BINANCE: бумажный бот только на стакане").replace(
             "Раз в минуту смотрит стаканы всех монет.", "Монеты, стаканы и свечи фьючерсов Binance, все стаканы обходит за 3-5 минут.")
 
-    out_since = 0  # all its trades since the launch
-    since_text = "С ЗАПУСКА"
-    coins_kv = "bin_coins"
+    coins_kv = "bin_coins_2"
 
     def most_open(self) -> int:
         return KB.KeyBot.most_open(self)  # as many as the $400 pay for: 200
