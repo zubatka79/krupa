@@ -134,6 +134,20 @@ class BookBot(KB.KeyBot):
     max_move = 0.0  # a coin that moved more than this % in 24 hours is left out (0 = no limit); owner, 30.12 13:18: off (was 10)
     one_take = True  # the trades of the removed accounts (0.5% and 1%) leave the records, once
 
+    # owner, 31.12 14:21, as AXIS has in the paper of the main bot: the take of 1.5% comes first; only when SPARE_LOOKS looks in
+    # a row find the way to it closed and the way to SPARE_TAKE clear, on one side, the coin is taken with SPARE_TAKE. The stop is the same.
+    SPARE_TAKE, SPARE_LOOKS, SPARE_GAP_MS = 1.0, 3, 15 * 60_000
+
+    def _spare(self, sym: str, book: Book, now_ms: int) -> Optional[Tuple[int, float, float]]:
+        got = self._judge(sym, book, self.SPARE_TAKE) if self.SPARE_TAKE else None
+        if not got:
+            self._looks.pop(sym, None)
+            return None
+        side, count, last = self._looks.get(sym, (0, 0, 0))
+        count = count + 1 if side == got[0] and now_ms - last <= self.SPARE_GAP_MS else 1
+        self._looks[sym] = (got[0], count, now_ms)
+        return got if count >= self.SPARE_LOOKS else None
+
     def _judge(self, sym: str, book: Book, take_pct: float) -> Optional[Tuple[int, float, float]]:
         more = 0.0 if sym in KB.ALWAYS_KEPT else self.more  # owner, 30.12 14:01: AXIS without the "twice the money" rule
         return judge(book, take_pct, self.shelf, self.wall, more, self.back)
@@ -147,6 +161,7 @@ class BookBot(KB.KeyBot):
         self._symbols_at = 0.0
         self._last = 0
         self._jumpy: List[str] = []
+        self._looks: Dict[str, Tuple[int, int, int]] = {}  # coin: (side, looks in a row with the spare way clear, the last look)
         if self.one_take:
             self.drop_legs()
 
@@ -239,6 +254,7 @@ class BookBot(KB.KeyBot):
     # start says nothing, five are enough at once. Its trades stay in the statistics. AXIS is never thrown out.
     # The share goes by the take and the stop: zero is at 43% stops with 1.5/1.5, at 32% with 1/1.5 (Микс 2: 30%).
     OUT_SHARE, OUT_MIN = 0.4, 10
+    SPARE_SHARE = 0.3
     # Микс and Микс 2 count everything from the trades taken after the update of 31.12 10:30: before it the rules were others
     # (owner, 31.12 12:13). The old trades stay in the journal. Binance counts all of its own.
     out_since = 1_798_709_400_000
@@ -257,7 +273,10 @@ class BookBot(KB.KeyBot):
         for sym, c in sorted(self.coins().items()):
             stops = c["ls"] + c["ss"]
             trades = stops + c["lt"] + c["st"]
-            if sym in out or sym in KB.ALWAYS_KEPT or stops <= self.OUT_SHARE * max(trades, self.OUT_MIN) + 1e-9:
+            # by the takes of the coin's own trades: a spare trade (1% against 1.5%) bears 30% stops, not 40%
+            small = c.get("spare", 0) / max(trades, 1)
+            share = self.OUT_SHARE * (1 - small) + self.SPARE_SHARE * small
+            if sym in out or sym in KB.ALWAYS_KEPT or stops <= share * max(trades, self.OUT_MIN) + 1e-9:
                 continue
             out[sym] = [now_ms, stops, trades]
             fresh.append(f"{RS._link(sym)}: стопов {stops}, сделок {trades}")
@@ -295,22 +314,30 @@ class BookBot(KB.KeyBot):
         stop = KB.guard_blocks(k15[:, 4]) if self.guard else (False, False)
         moved = {s for s, pc in api.day_changes().items() if self.max_move and abs(pc) > self.max_move}
         data = self.books(api, skip=moved | set(self.throw_out(now_ms)))
-        allowed = []
+        allowed, spare = [], []
+        busy = {t["s"] for t in self.book.open()}
         for sym, book in data.items():
             got = self._judge(sym, book, self.takes[0])  # the nearest take has the easiest way: without it there is no other
+            near = None if got or sym in busy else self._spare(sym, book, now_ms)
+            if near and not stop[0 if near[0] > 0 else 1]:
+                spare.append((abs(near[2]), sym, near))
+            if got or sym in busy:
+                self._looks.pop(sym, None)
             if got and not stop[0 if got[0] > 0 else 1]:
                 allowed.append((abs(got[2]), sym, got))
         passed = [sum(self._judge(sym, data[sym], take) is not None for _s, sym, _g in allowed) for take in self.takes]
-        busy = {t["s"] for t in self.book.open()}
         room = self.most_open() - self.coins_open()
         entered, trades, lines = [], [], []
-        for _strength, sym, (side, _price, _lean) in sorted(allowed, reverse=True):
+        for _strength, sym, (side, _price, _lean) in sorted(allowed, reverse=True) + sorted(spare, reverse=True):
             if len(entered) >= room:
                 break
             if sym in busy:
                 continue
             book = self._one(api, sym)  # the whole reading takes a while: the price and the book of the entry are read again
             now = self._judge(sym, book, self.takes[0]) if book else None
+            small = 0.0
+            if book and not now and any(x[1] == sym for x in spare):  # the long way is still closed: the spare take
+                now, small = self._judge(sym, book, self.SPARE_TAKE), self.SPARE_TAKE
             if not now or now[0] != side:
                 continue
             _side, price, lean = now
@@ -318,26 +345,27 @@ class BookBot(KB.KeyBot):
             if KB.resting(sym, at):
                 continue
             sl = price * (1 - side * self.cfg.stop_pct / 100)
-            take = max(x for x in self.takes if self._judge(sym, book, x))  # one trade a coin: the farthest clear take
+            take = small or max(x for x in self.takes if self._judge(sym, book, x))  # one trade a coin: the farthest clear take
             t = PB.trade(sym, side, 5, "тейк " + pct(take), at, price, price * (1 + side * take / 100), sl,
-                         leg=take, ob=round(lean, 3), at=at)
+                         leg=take, ob=round(lean, 3), at=at, **({"spare": 1} if small else {}))
+            self._looks.pop(sym, None)
             t["next"] = at // M5_MS * M5_MS  # the candle of the entry is looked at too
             trades.append(t)
             entered.append(sym)
-            lines.append(f"{'🟢 лонг' if side > 0 else '🔴 шорт'} {RS._link(sym)} <code>{RS._px(price)}</code> · тейк {pct(take)}" + (f" {RS._px(t['take'])}" if self.take_price else "") + f" · стоп {RS._px(sl)}")
+            lines.append(f"{'🟢 лонг' if side > 0 else '🔴 шорт'} {RS._link(sym)} <code>{RS._px(price)}</code> · {'запасной ' if small else ''}тейк {pct(take)}" + (f" {RS._px(t['take'])}" if self.take_price else "") + f" · стоп {RS._px(sl)}")
         self.book.add(trades)
         when = datetime.fromtimestamp(now_ms / 1000, tz=RS.WARSAW).strftime("%d.%m %H:%M")
         head = f"{self.variant.mark} <b>{when}</b> · стакан · входов {len(lines)} · на бумаге"
         for i in range(0, len(lines), 20):
             self.send_fn("\n".join([head] + lines[i:i + 20]))
-        self.journal.set_kv(self.variant.report, json.dumps({**report, "moved": len(moved.intersection(self._symbols)), "jumpy": self._jumpy, "checked": len(data), "allowed": len(allowed), "passed": passed, "signals": len(entered),
+        self.journal.set_kv(self.variant.report, json.dumps({**report, "moved": len(moved.intersection(self._symbols)), "jumpy": self._jumpy, "checked": len(data), "allowed": len(allowed), "passed": passed, "spare": sum(bool(t.get("spare")) for t in trades), "signals": len(entered),
                                                              "stop": list(stop), "sec": int(time.time() - started)}))
         self.journal.set_kv(self.variant.error, "")
         return entered
 
     # ---- texts for the buttons
     def panel_head(self) -> str:
-        return (f"{self.variant.mark} <b>МИКС: бумажный бот только на стакане</b>\nБез ключей. Вход только при перевесе денег в стакане от 2 раз (для AXIS любой перевес), полка позади (в пределах 0,5%) от 5 обычных заявок, стенка впереди блокирует от 3. Одна сделка на монету, тейк 1,5%: входит, только когда в стакане чисто до него. "
+        return (f"{self.variant.mark} <b>МИКС: бумажный бот только на стакане</b>\nБез ключей. Вход только при перевесе денег в стакане от 2 раз (для AXIS любой перевес), полка позади (в пределах 0,5%) от 5 обычных заявок, стенка впереди блокирует от 3. Одна сделка на монету, тейк 1,5%: входит, только когда в стакане чисто до него. Если 3 проверки подряд до 1,5% закрыто, а до 1% чисто, входит с тейком 1%. "
                 f"Стоп {pct(self.cfg.stop_pct)}. Раз в минуту смотрит стаканы всех монет.\nЛимита на движение монеты за сутки нет. Дёрганые берёт. После стопа бана нет. Монета, у которой стопов больше {self.OUT_SHARE * 100:.0f}% от всех сделок, выкидывается (кроме AXIS). AXIS с 5:00 до 6:30 по Варшаве не входит. Перед CPI/NFP/FOMC входов нет. "
                 + ("RSI 9 биткоина: выше 80 не берёт лонги, ниже 20 шорты. " if self.guard else "Датчика RSI биткоина нет. ") + "Сделки на бирже не открываются.")
 
@@ -419,6 +447,8 @@ class BookBot(KB.KeyBot):
         c["usd"] = round(c["usd"] + self._result(t), 4)
         c["min"] += max(t["end"] - t.get("at", t["t"]), 0) // 60_000
         c["first"], c["last"] = min(c["first"], t["end"]), max(c["last"], t["end"])
+        if t.get("spare") and not t.get("manual"):
+            c["spare"] = c.get("spare", 0) + 1
         c["hand" if t.get("manual") else ("l" if t["side"] > 0 else "s") + ("t" if t["win"] else "s")] += 1
 
     def _saved(self) -> Dict[str, Dict[str, Any]]:
@@ -458,6 +488,9 @@ class BookBot(KB.KeyBot):
                f"Лонги: тейк {total('lt')}, стоп {total('ls')}", f"Шорты: тейк {total('st')}, стоп {total('ss')}",
                (f"Тейков из 100: {wins * 100 / (wins + stops):.0f}, для нуля нужно {need:.0f}" if wins + stops else f"Для нуля нужно {need:.0f} тейков из 100"),
                f"Депозит: ${dep:.2f} ({(dep / KB.DEPOSIT - 1) * 100:+.2f}%)", f"Монет со сделками: {len(coins)}"]
+        small = sum(c.get("spare", 0) for c in coins.values())
+        if small:
+            out.append(f"Из них запасных сделок с тейком {pct(self.SPARE_TAKE)}: {small}")
         return "\n".join(out + ([f"Закрыто вручную: {hand}"] if hand else []))
 
     TOP, TOP_TRADES = 10, 5  # so many coins in the top, each with at least so many trades: one lucky take is no top
@@ -502,6 +535,7 @@ class BookBot2(BookBot):
     more = 2.0  # owner, 30.12 12:27: enter only with twice the money on one side within half a percent
     name = "МИКС 2"
     coins_kv = "miks2_coins"
+    SPARE_TAKE = 0.0  # its take is 1% anyway
     OUT_SHARE = 0.3  # owner, 31.12 12:38: by its own take and stop, 1% against 1.5%
     one_take = False  # its trades of the old 1.5% take were counted again and stay
     take_price = True
