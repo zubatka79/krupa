@@ -83,7 +83,8 @@ KEY_GROUPS = ((KEYS_CMD, KV_KEYS_CHAT, "key_bot"), (KEYS3_CMD, KV_KEYS3_CHAT, "k
               ("/miks", "miks_chat_id", "key_bot_miks"),
               ("/miks2", "miks2_chat_id", "key_bot_miks2"),
               ("/binance", "binance_chat_id", "key_bot_binance"),
-              ("/otskok", "otskok_chat_id", "key_bot_bounce"))
+              ("/otskok", "otskok_chat_id", "key_bot_bounce"),
+              ("/obem", "obem_chat_id", "key_bot_surge"))
 # the main bot on paper lives in the main chat, so its buttons have their own names: "stop" here stops the paper only
 PAPER_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки", "callback_data": "mp_panel"}, {"text": "📋 Сделки", "callback_data": "mp_trades"}, {"text": "📊 Итоги", "callback_data": "mp_stats"}],
                                              [{"text": "⏯ Бумага вкл/выкл", "callback_data": "mp_toggle"}, {"text": "❌ Закрыть все (бумага)", "callback_data": "mp_close"}]]}
@@ -160,6 +161,7 @@ class VikaTelegramUI:
         self.key_bot_miks2: Any = None  # the same with one take and a stricter shelf
         self.key_bot_binance: Any = None  # the order book alone on Binance futures
         self.key_bot_bounce: Any = None  # the bounce off the shelf, chosen coins of Binance
+        self.key_bot_surge: Any = None  # the surge of the volume, all coins of Binance
         self.main_paper: Any = None  # the main bot's entries on paper, /bumaga in the main chat
         self.pattern_scanner: Any = None  # PatternScanner (4h doji/hammer, 1d engulfing)
         self.rev_big: Dict[str, Any] = {}  # day / week / month scanners by "1d", "1w", "1mo"
@@ -384,7 +386,8 @@ class VikaTelegramUI:
                     "miks": lambda t: self.send_keys(t, "miks_chat_id"),
                     "miks2": lambda t: self.send_keys(t, "miks2_chat_id"),
                     "binance": lambda t: self.send_keys(t, "binance_chat_id"),
-                    "bounce": lambda t: self.send_keys(t, "otskok_chat_id")}.get(kind, self.send_message)
+                    "bounce": lambda t: self.send_keys(t, "otskok_chat_id"),
+                    "surge": lambda t: self.send_keys(t, "obem_chat_id")}.get(kind, self.send_message)
             try:
                 if not send(text):
                     self._note_send_error(text)
@@ -739,6 +742,9 @@ class VikaTelegramUI:
 
     def enqueue_bounce(self, text: str) -> None:
         self.enqueue_keys(text, "bounce")
+
+    def enqueue_surge(self, text: str) -> None:
+        self.enqueue_keys(text, "surge")
 
     def _handle_keys_chat(self, upd: Dict[str, Any]) -> bool:
         """Linking the groups of the paper bots and everything typed or pressed there."""

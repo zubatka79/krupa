@@ -563,6 +563,10 @@ class VikaRunner:
                                               news_pause=lambda t: self.macro_guard.evaluate(t).in_blackout,
                                               linked=lambda: bool(self.tg.keys_chat("otskok_chat_id")))
         self.tg.key_bot_bounce = self.key_bot_bounce
+        self.key_bot_surge = BOOKS.SurgeBot(KEYS.KeyConfig.from_cfg(cfg.get("key_bot_surge")), self.journal, send_fn=self.tg.enqueue_surge,
+                                            news_pause=lambda t: self.macro_guard.evaluate(t).in_blackout,
+                                            linked=lambda: bool(self.tg.keys_chat("obem_chat_id")))
+        self.tg.key_bot_surge = self.key_bot_surge
         # owner, 30.12 01:28: the main bot's entries are also taken on paper, told in the main chat; the real trading is not changed
         self.main_paper = MPAPER.MainPaper(KEYS.KeyConfig.from_cfg(cfg.get("main_paper")), self.journal, send_fn=lambda text: self.tg.send_paper(text),
                                            news_pause=lambda t: self.macro_guard.evaluate(t).in_blackout,
@@ -1233,7 +1237,7 @@ class VikaRunner:
                 logger.warning("Key bot notice failed (no trading impact): %s", exc)
 
         threading.Thread(target=RS.run_scheduler, name="reversal-clock", daemon=True,
-                         args=([self.rev_scanner, self.rev_scanner_1h, *self.rev_big.values(), self.rule_scanner, self.pattern_scanner, self.key_bot, self.key_bot_all, self.key_bot_5, self.key_bot_5_all, self.key_bot_half, self.key_bot_5_half, self.key_bot_miks, self.key_bot_miks2, self.key_bot_binance, self.key_bot_bounce, self.main_paper], self._stop_evt)).start()
+                         args=([self.rev_scanner, self.rev_scanner_1h, *self.rev_big.values(), self.rule_scanner, self.pattern_scanner, self.key_bot, self.key_bot_all, self.key_bot_5, self.key_bot_5_all, self.key_bot_half, self.key_bot_5_half, self.key_bot_miks, self.key_bot_miks2, self.key_bot_binance, self.key_bot_bounce, self.key_bot_surge, self.main_paper], self._stop_evt)).start()
 
         while not self._stop_evt.is_set():
             stall_guard.beat()

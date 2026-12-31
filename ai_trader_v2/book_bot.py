@@ -59,6 +59,9 @@ BOUNCE_COINS = tuple(x + "USDT" for x in (
     "CETUS CHILLGUY COW CYS DEXE DODOX EDGE ENJ F FHE G GMX H HEMI ICNT KMNO LIGHT MAGIC MMT MON NAORIS ONE OPG PHA PLAY PRL RAVE REZ "
     "SHELL SYN TOSHI US VET WET ZKP").split())
 
+# owner, 31.12 23:31: a robot as in the video he found, on Binance and on paper. Its group: /obem.
+SURGE = KB.Variant(KB.PACKS_FILE, "obem_on", "obem_slot", "obem_open", "obem_done", "obem_report", "obem_error",
+                   "Binance, всплеск объёма, стоп идёт за ценой", "🚀", tf=5, leverage=15)
 Book = Tuple[List[Tuple[float, float]], List[Tuple[float, float]]]  # (bids, asks) as (price, quantity)
 
 
@@ -807,3 +810,109 @@ class BounceBot(BinanceBot):
                 f"Стенка впереди блокирует от 3 на всём пути до тейка. Тейк {pct(self.takes[0])}, стоп {pct(self.cfg.stop_pct)}. Перевес в 2 раза не нужен.\n"
                 f"Одна сделка на монету. Монета, у которой стопов больше {self.OUT_SHARE * 100:.0f}% от всех сделок, выкидывается. Перед CPI/NFP/FOMC входов нет. "
                 "RSI 9 биткоина: выше 80 не берёт лонги, ниже 20 шорты. Сделки на бирже не открываются.")
+
+
+class SurgeBot(BinanceBot):
+    """Owner, 31.12 23:14-23:38: "the same robot, only on Binance", by the volume alone, no shelves and walls. After every 5m candle all
+    the coins are looked at. In: the money of the candle is at least SURGE_X times that of an average 5 minutes of the last day and
+    the price rose by RISE percent, no more: what has flown away is not chased. Longs only. No take: the stop follows the price.
+    The numbers are from the check on 145 coins of Bybit, a year to 27.12.2026 (0.05% worse price and the fees of Binance taken):
+    990 variants, 40 with a plus both in the first 7 months and in the last 5; this one +0.33% and +0.52% a trade, 478 trades,
+    one in five in plus, the five best trades made almost all of it. A surge of 3-10 times lost everywhere, so did shorts."""
+    name = "ОБЪЁМ"
+    own = SURGE
+    SURGE_X, RISE, TRAIL = 40.0, (1.0, 3.0), (8.0, 4.0)
+    MAX_SPREAD = 0.3       # % between the best bid and ask: the entry would lose it at once
+    LATE_MS = 200_000      # a candle closed longer ago is not entered any more
+    volume_from = SPARE_TAKE = 0.0
+    out_since, since_text = 0, "С ЗАПУСКА"
+    coins_kv, ALL_KV, ALL_SENT = "obem_coins", "obem_coins_all", "obem_all_sent"
+    count_no = 1
+    deposit, money, most_open = BookBot.deposit, BookBot.money, BookBot.most_open
+    all_list = None
+
+    def __init__(self, *args: Any, **kw: Any) -> None:
+        self._seen = 0
+        super().__init__(*args, **kw)
+
+    def throw_out(self, now_ms: int) -> Dict[str, List[int]]:
+        return {}  # four stops of five are usual here, nothing to throw a coin out for
+
+    thrown = lambda self: {}
+
+    def _surge(self, api: Any, sym: str, slot: int, day: float) -> Optional[Tuple[str, float, float]]:
+        """(coin, how many times the usual volume, close) of the candle that has just closed, when it is an entry."""
+        try:
+            k = api.klines(sym, 5, slot, 2)
+            if not len(k) or int(k[-1, 0]) != slot - M5_MS:
+                return None
+            _t, o, h, l, c, v = k[-1, :6]
+            money = v * (o + h + l + c) / 4
+            usual = (day - money) / 288
+            rise = (c / o - 1) * 100
+            return (sym, money / usual, c) if usual > 0 and money >= self.SURGE_X * usual and self.RISE[0] <= rise < self.RISE[1] else None
+        except Exception as exc:
+            logger.info("Surge bot %s: %s", sym, exc)
+            return None
+
+    def _look(self, now_ms: int, fresh: bool = True) -> List[str]:
+        api = self.api
+        started, slot = time.time(), now_ms // M5_MS * M5_MS
+        self.book.advance(api, slot)
+        if slot <= self._seen or now_ms - slot > self.LATE_MS:
+            return []
+        report = {"slot": now_ms, "paused": False, "checked": 0, "allowed": 0, "signals": 0, "stop": [False, False], "sec": 0}
+        if self.news_pause and self.news_pause(datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc)):
+            self.journal.set_kv(self.variant.report, json.dumps({**report, "paused": True}))
+            return []
+        if not self._symbols or time.monotonic() - self._symbols_at > SYMBOLS_SEC:
+            self._symbols, self._symbols_at = list(api.symbols()), time.monotonic()
+        turn, busy = api.turnovers(), {t["s"] for t in self.book.open()}
+        coins = [s for s in self._symbols if turn.get(s, 0.0) >= MIN_TURNOVER and s not in busy]
+        if not coins:
+            raise RuntimeError("монеты не загрузились")
+        self._seen = slot
+        with ThreadPoolExecutor(max(self.cfg.workers, 1)) as pool:
+            found = sorted((x for x in pool.map(lambda s: self._surge(api, s, slot, turn[s]), coins) if x), key=lambda x: -x[1])
+        trades, lines = [], []
+        for sym, times, close in found:
+            book = self._one(api, sym)
+            if not book or not book[0] or not book[1]:
+                continue
+            bid, ask = max(p for p, _q in book[0]), min(p for p, _q in book[1])
+            if (ask / bid - 1) * 100 > self.MAX_SPREAD or abs(ask / close - 1) * 100 > self.cfg.stop_pct / 2:
+                continue  # a wide gap, or the price has already left the close it was judged by
+            at = now_ms + int((time.time() - started) * 1000)
+            stop = ask * (1 - self.cfg.stop_pct / 100)
+            t = PB.trade(sym, 1, 5, f"объём ×{times:.0f}", at, ask, ask * 11, stop, leg=0, at=at, vol=round(times, 1), trail=list(self.TRAIL))
+            t["next"] = at // M5_MS * M5_MS
+            trades.append(t)
+            lines.append(f"🟢 лонг {RS._link(sym)} <code>{RS._px(ask)}</code> · объём ×{times:.0f} · стоп {RS._px(stop)}, с +{self.TRAIL[0]:g}% идёт за ценой")
+        self.book.add(trades)
+        when = datetime.fromtimestamp(now_ms / 1000, tz=RS.WARSAW).strftime("%d.%m %H:%M")
+        for i in range(0, len(lines), 20):
+            self.send_fn("\n".join([f"{self.variant.mark} <b>{when}</b> · объём · входов {len(lines)} · на бумаге"] + lines[i:i + 20]))
+        self.journal.set_kv(self.variant.report, json.dumps({**report, "checked": len(coins), "allowed": len(found), "signals": len(trades), "sec": int(time.time() - started)}))
+        self.journal.set_kv(self.variant.error, "")
+        return [t["s"] for t in trades]
+
+    def status(self) -> str:
+        return super().status().replace("стаканов", "монет").replace("подошли", "всплесков")
+
+    def stats(self) -> str:
+        coins, dep = self.coins(), self.deposit()
+        wins, stops, hand = (sum(c[k] for c in coins.values()) for k in ("lt", "ls", "hand"))
+        done = [r for r in self.paper()[1] if not r.get("manual")]
+        mean = lambda rows, k: sum(r[k] for r in rows) / len(rows) if rows else 0.0
+        up, down = [r for r in done if r["win"]], [r for r in done if not r["win"]]
+        return "\n".join([f"📊 <b>ИТОГИ {self.name} (на бумаге)</b>", f"Стоп {pct(self.cfg.stop_pct)}, с +{self.TRAIL[0]:g}% идёт за ценой в {self.TRAIL[1]:g}% от вершины. Комиссии уже вычтены из депозита.", "",
+                          f"Закрыто {wins + stops}: в плюс {wins}, в минус {stops}. Ещё открыто {self.coins_open()}",
+                          f"Средний плюс: +{mean(up, 'tp'):.1f}%", f"Средний минус: −{mean(down, 'sl'):.1f}%",
+                          f"Лучшая сделка: +{max((r['tp'] for r in up), default=0.0):.1f}%",
+                          f"Депозит: ${dep:.2f} ({(dep / KB.DEPOSIT - 1) * 100:+.2f}%)", f"Монет со сделками: {len(coins)}"] + ([f"Закрыто вручную: {hand}"] if hand else []))
+
+    def panel_head(self) -> str:
+        return (f"{self.variant.mark} <b>ОБЪЁМ: бумажный бот на Binance</b>\nСтакан, полки и стенки не смотрит, только объём. Каждые 5 минут проверяет все монеты с оборотом от миллиона. "
+                f"Вход в лонг: за 5 минут денег прошло в {self.SURGE_X:g} и больше раз больше обычного (среднего за сутки), а цена выросла на {self.RISE[0]:g}-{self.RISE[1]:g}%. Улетело дальше: не догоняет. Шортов нет.\n"
+                f"Стоп {pct(self.cfg.stop_pct)}. Тейка нет: с +{self.TRAIL[0]:g}% стоп идёт за ценой, на {self.TRAIL[1]:g}% ниже самой высокой, назад не отходит. Двигается по закрытым свечам 5 минут.\n"
+                f"Не берёт, если между покупкой и продажей больше {pct(self.MAX_SPREAD)}. Одна сделка на монету. Перед CPI/NFP/FOMC входов нет. Большинство сделок кончается стопом, держится на редких больших движениях. Сделки на бирже не открываются.")
