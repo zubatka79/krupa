@@ -303,3 +303,57 @@ def test_miks_has_the_statistics_of_binance_from_the_last_update_on():
         assert "в плюсе 6 из 7" in top and "С 31.12, 10:30: 2" in full
     kv = {c.coins_kv for c in (BB.BookBot, BB.BookBot2, BB.BinanceBot)}
     assert len(kv) == 3 and BB.BinanceBot.coins_kv == "bin_coins" and BB.BinanceBot.out_since == 0  # Binance goes on as it was
+
+
+def test_miks_takes_one_percent_only_after_three_looks_with_the_long_way_closed():
+    now, M = BB.BookBot.out_since + 9_000_000, 60_000
+
+    class Way(Api):
+        wall = 1.2  # % above the price: 1.5% is closed, 1% is clear
+
+        def symbols(self):
+            return ["AUSDT", "AXISUSDT"]
+
+        def get(self, path, **p):
+            bids, asks = book(wall_at=self.wall)
+            return {"b": bids, "a": asks}
+
+    def fresh(cls=BB.BookBot):
+        api, sent = Way(), []
+        return cls(KB.KeyConfig(enabled=True, stop_pct=1.5), Journal(), sent.append, api=api), api, sent
+
+    bot, api, sent = fresh()
+    assert bot.run(now) == [] and bot.run(now + M) == []
+    assert sorted(bot.run(now + 2 * M)) == ["AUSDT", "AXISUSDT"]
+    t = bot.book.open()[0]
+    assert (t["tp"], t["sl"], t["leg"], t["spare"]) == (1.0, 1.5, 1.0, 1) and "запасной тейк 1%" in sent[0]
+
+    bot, api, _ = fresh()                       # the long way opens at the third look: it comes first
+    bot.run(now), bot.run(now + M)
+    api.wall = None
+    bot.run(now + 2 * M)
+    assert {(x["tp"], x.get("spare")) for x in bot.book.open()} == {(1.5, None)}
+
+    bot, api, _ = fresh()                       # a wall nearer than 1% breaks the row
+    bot.run(now), bot.run(now + M)
+    api.wall = 0.8
+    assert bot.run(now + 2 * M) == []
+    api.wall = 1.2
+    assert bot.run(now + 3 * M) == [] and bot.run(now + 4 * M) == [] and len(bot.run(now + 5 * M)) == 2
+
+    assert BB.BinanceBot.SPARE_TAKE == 1.0 and BB.BookBot2.SPARE_TAKE == 0.0 and "а до 1% чисто" in bot.panel_head()
+
+
+def test_a_coin_of_spare_trades_is_judged_by_their_own_take():
+    at, now = BB.BookBot.out_since + 1, BB.BookBot.out_since + 9_000_000
+
+    def out(rows):
+        bot = BB.BookBot(KB.KeyConfig(enabled=True, stop_pct=1.5), Journal(), [].append, api=Api())
+        bot.journal.set_kv(bot.variant.done, json.dumps(rows))
+        return bot, bool(bot.throw_out(now))
+    four = [0] * 4 + [1] * 6
+    assert not out(closed("AUSDT", four, at))[1]                    # 40% with the take of 1.5% stays
+    bot, gone = out(closed("AUSDT", four, at, tp=1.0, leg=1.0, spare=1))
+    assert gone and bot.coins()["AUSDT"]["spare"] == 10             # the same with the take of 1% goes
+    assert "Из них запасных сделок с тейком 1%: 10" in bot.stats()
+    assert bot.coins()["AUSDT"]["usd"] < 0
