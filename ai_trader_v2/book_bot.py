@@ -236,7 +236,7 @@ class BookBot(KB.KeyBot):
 
     # owner, 31.12 10:23: no ban after a stop any more; a coin with 6 stops in its last 10 trades is thrown out for good.
     # Its trades stay in the statistics. AXIS is never thrown out.
-    OUT_OF, OUT_STOPS = 10, 4  # Микс and Микс 2: 4 stops since 31.12 12:24 (was 6); Binance keeps 6
+    OUT_OF, OUT_STOPS = 10, 5  # Микс and Микс 2: 5 stops since 31.12 12:25 (was 6, for some minutes 4); Binance keeps 6
     # Микс and Микс 2 count everything from the trades taken after the update of 31.12 10:30: before it the rules were others
     # (owner, 31.12 12:13). The old trades stay in the journal. Binance counts all of its own.
     out_since = 1_798_709_400_000
@@ -247,8 +247,9 @@ class BookBot(KB.KeyBot):
         return t.get("at", t["t"]) >= self.out_since
 
     def thrown(self) -> Dict[str, List[int]]:
-        """coin: [the time, stops, trades]"""
-        return json.loads(self.journal.get_kv(self.variant.on + "_out", "") or "{}")
+        """coin: [the time, stops, trades]. One thrown out by a stricter limit than the present one is back."""
+        rows = json.loads(self.journal.get_kv(self.variant.on + "_out", "") or "{}")
+        return {s: v for s, v in rows.items() if v[1] >= self.OUT_STOPS}
 
     def throw_out(self, now_ms: int) -> Dict[str, List[int]]:
         out, last = self.thrown(), {}
