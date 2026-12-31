@@ -100,7 +100,6 @@
   "key_bot_5_all": {"enabled": true, "take_pct": 1.0, "stop_pct": 1.0, "delay_sec": 75, "workers": 3},
   "key_bot_half": {"enabled": true, "take_pct": 0.5, "stop_pct": 1.5, "delay_sec": 175, "workers": 3},
   "key_bot_5_half": {"enabled": true, "take_pct": 0.5, "stop_pct": 1.0, "delay_sec": 100, "workers": 3},
-  "key_bot_stakan15": {"enabled": true, "take_pct": 0.5, "stop_pct": 1.0, "delay_sec": 200, "workers": 3},
   "key_bot_miks": {"enabled": true, "take_pct": 1.5, "stop_pct": 1.5, "delay_sec": 60, "workers": 3},
   "key_bot_miks2": {"enabled": true, "take_pct": 1.0, "stop_pct": 1.5, "delay_sec": 60, "workers": 3},
   "key_bot_binance": {"enabled": true, "take_pct": 1.5, "stop_pct": 1.5, "delay_sec": 60, "workers": 3},
