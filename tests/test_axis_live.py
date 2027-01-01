@@ -17,15 +17,17 @@ class Journal(dict):
 
 
 class Client:
-    equity, free, held, ret = 75.0, 75.0, [], 0
+    equity, free, held, ret, paid = 75.0, 75.0, [], 0, 0.0
 
     def __init__(self):
-        self.orders = []
+        self.orders, self.moved = [], []
 
     def get_wallet_balance(self):
         return {"total_equity": self.equity, "available": self.free}
 
     def get_positions(self, sym):
+        if self.orders and self.paid:
+            return [{"size": "1", "avgPrice": str(self.paid)}]
         return self.held
 
     def get_instrument_specs_for_symbols(self, syms):
@@ -38,7 +40,23 @@ class Client:
         def place_order(**kw):
             self.orders.append(kw)
             return {"retCode": self.ret, "retMsg": "no"}
-        return SimpleNamespace(place_order=place_order)
+
+        def set_trading_stop(**kw):
+            self.moved.append(kw)
+            return {"retCode": 0}
+        return SimpleNamespace(place_order=place_order, set_trading_stop=set_trading_stop)
+
+
+class Api:
+    """A quiet book around 0.072; `wall` puts a big order that many % above the middle."""
+    wall = 0.0
+
+    def get(self, path, **kw):
+        bids = [[0.072 * (1 - 0.0001 * i), 1000] for i in range(1, 101)]
+        asks = [[0.072 * (1 + 0.0001 * i), 1000] for i in range(1, 301)]
+        if self.wall:
+            asks[int(self.wall * 100) - 1][1] = 20000
+        return {"b": bids, "a": asks}
 
 
 TRADE = {"s": "AXISUSDT", "side": -1, "entry": 0.072, "take": 0.07092, "stop": 0.07308}
@@ -46,7 +64,7 @@ TRADE = {"s": "AXISUSDT", "side": -1, "entry": 0.072, "take": 0.07092, "stop": 0
 
 def make():
     sent = []
-    return AXL.AxisLive(Client(), Journal(), sent.append), sent
+    return AXL.AxisLive(Client(), Journal(), sent.append, Api()), sent
 
 
 def test_nothing_is_sent_until_it_is_switched_on():
@@ -118,4 +136,26 @@ def test_not_enough_money_is_tried_again_with_a_smaller_order():
         return {"retCode": 0}
 
     live.client._require_private = lambda: SimpleNamespace(place_order=place_order)
+    live.client.paid = 0.072
     assert live.enter(TRADE) and len(seen) == 2 and seen[1] < seen[0] and "шорт" in sent[-1]
+
+
+LONG = {"s": "AXISUSDT", "side": 1, "entry": 0.07, "take": 0.07105, "stop": 0.06895}
+
+
+def test_take_and_stop_stand_from_the_price_paid():
+    live, sent = make()
+    live.turn_on()
+    live.client.paid = 0.0703
+    assert live.enter(LONG)
+    m = live.client.moved[0]
+    assert (m["takeProfit"], m["stopLoss"]) == ("0.07135", "0.06925") and "0.0703" in sent[-1]
+
+
+def test_a_wall_within_two_percent_keeps_it_out():
+    live, sent = make()
+    live.turn_on()
+    live.api.wall = 1.8
+    assert not live.enter(LONG) and live.client.orders == [] and "стенка" in sent[-1]
+    live.api.wall = 2.5
+    assert live.enter(LONG)
