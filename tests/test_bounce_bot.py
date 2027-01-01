@@ -9,7 +9,7 @@ from ai_trader_v2 import telegram_ui as TG
 from tests.test_binance_bot import NOW, Session, fast  # noqa: F401
 from tests.test_key_bot import Journal
 
-COIN = "WLDUSDT"
+COIN = "ARXUSDT"
 
 
 def bot(sent=None, api=None):
@@ -47,7 +47,7 @@ def test_no_entry_without_the_shelf_behind_a_wall_or_too_late(monkeypatch):
     assert b._judge(COIN, book(99.5, 99.45), 1.5) is None                            # the price went through it
     b = bot()
     b._judge(COIN, book(100.0, 99.6), 1.5)
-    assert b._judge(COIN, book(99.7, 99.6, wall=6.0), 1.5) is None                   # a wall in the way
+    assert b._judge(COIN, book(99.7, 99.6, wall=8.0), 1.5) is None                   # a wall in the way
     b._wait[COIN] = (1, 99.6, b._wait[COIN][2] - b.WAIT_MS - 1)
     assert b._judge(COIN, book(99.7, 99.6), 1.5) is None                             # half an hour has passed
     b = bot()
@@ -64,7 +64,7 @@ class Moving(Session):
         if path == "/fapi/v1/exchangeInfo":
             row = lambda s: {"symbol": s, "baseAsset": s[:-4], "quoteAsset": "USDT", "contractType": "PERPETUAL", "status": "TRADING", "underlyingType": "COIN"}
             got = super().get(url, params, timeout)
-            got.body["symbols"] += [row(COIN), row("HAEDALUSDT")]
+            got.body["symbols"] += [row(COIN), row("MORPHOUSDT")]
             return got
         if path == "/fapi/v1/depth":
             self.asked = (*self.asked, params["symbol"])
@@ -80,8 +80,8 @@ def test_a_whole_look_takes_only_the_chosen_coins_and_one_trade_a_shelf():
     b = bot(sent, BP.BinancePublic(session))
     assert b.run(NOW) == []
     session.mid = 99.7
-    assert sorted(b.run(NOW + 60_000)) == ["HAEDALUSDT", COIN] and not b._wait
-    assert {t["s"] for t in b.paper()[0]} == {COIN, "HAEDALUSDT"}  # the coins banned on the other bots live here
+    assert sorted(b.run(NOW + 60_000)) == [COIN, "MORPHOUSDT"] and not b._wait
+    assert {t["s"] for t in b.paper()[0]} == {COIN, "MORPHOUSDT"}  # the coins banned on the other bots live here
     b.purge()
     assert len(b.book.open()) == 2 and "GOODUSDT" not in session.asked
     t = b.book.open()[0]
@@ -89,12 +89,12 @@ def test_a_whole_look_takes_only_the_chosen_coins_and_one_trade_a_shelf():
 
 
 def test_its_coins_records_and_group():
-    assert len(BB.BOUNCE_COINS) == len(set(BB.BOUNCE_COINS)) == 85
+    assert len(BB.BOUNCE_COINS) == len(set(BB.BOUNCE_COINS)) == 50
     vs = (BB.MIKS, BB.MIKS2, BB.BINANCE, BB.BOUNCE)
     assert len({v.open for v in vs}) == len({v.done for v in vs}) == len({v.on for v in vs}) == 4
     bots = (BB.BookBot, BB.BookBot2, BB.BinanceBot, BB.BounceBot)
     assert len({c.coins_kv for c in bots}) == 4 and BB.BinanceBot.ALL_KV != BB.BounceBot.ALL_KV
-    assert BB.BinanceBot.own is BB.BINANCE and "HAEDALUSDT" in BB.BookBot.banned and "HAEDALUSDT" in BB.BookBot2.banned and BB.BinanceBot.shelf == 5.0
+    assert BB.BinanceBot.own is BB.BINANCE and "MORPHOUSDT" in BB.BookBot.banned and "MORPHOUSDT" in BB.BookBot2.banned and BB.BinanceBot.shelf == 5.0
     assert ("/otskok", "otskok_chat_id", "key_bot_bounce") in TG.KEY_GROUPS
     for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
         got = json.loads(KB.PACKS_FILE.with_name(name).read_text())["key_bot_bounce"]
@@ -102,7 +102,7 @@ def test_its_coins_records_and_group():
     b = bot()
     ui = TG.VikaTelegramUI.__new__(TG.VikaTelegramUI)
     kb = str(ui._keys_kb(b))
-    assert "key_coins" in kb and "key_all" not in kb and "85 монет" in b.panel_head() and "10% депозита, плечо 10" in b.money() and "без ограничения" in b.money()
+    assert "key_coins" in kb and "key_all" not in kb and "50 монет" in b.panel_head() and "10% депозита, плечо 10" in b.money() and "без ограничения" in b.money()
 
 
 def test_a_tenth_of_the_deposit_goes_into_a_trade_and_no_limit():
@@ -121,15 +121,15 @@ def test_a_coin_that_hits_a_stop_leaves_the_work_at_once_and_the_coins_add_up_to
     b = bot(sent, BP.BinancePublic(session))
     b.journal.set_kv(b.ALL_SENT, "1")
     row = lambda s, i, win: {"s": s, "side": 1, "tf": 5, "name": "x", "t": NOW - 90_000_000 + i, "at": NOW - 90_000_000 + i, "end": NOW - 80_000_000 + i, "tp": 1.5, "sl": 1.5, "win": win, "leg": 1.5, "counted": 2}
-    b.journal.set_kv(b.book.kv_done, json.dumps([row(COIN, 1, 1), row(COIN, 2, 0), row("HAEDALUSDT", 3, 1)]))
+    b.journal.set_kv(b.book.kv_done, json.dumps([row(COIN, 1, 1), row(COIN, 2, 0), row("MORPHOUSDT", 3, 1)]))
     b.run(NOW)
     session.mid = 99.7
-    assert b.run(NOW + 60_000) == ["HAEDALUSDT"] and b.removed_coins() == [COIN]
-    assert sum("убраны из работы" in x and "WLD" in x for x in sent) == 1
+    assert b.run(NOW + 60_000) == ["MORPHOUSDT"] and b.removed_coins() == [COIN]
+    assert sum("убраны из работы" in x and "ARX" in x for x in sent) == 1
     assert abs(sum(c["usd"] for c in b.coins().values()) - (b.deposit() - 400)) < 0.01
-    assert "Уже убраны: 1 (WLD)" in b.panel_head() and "10% депозита" in b.coins_list()[1]
-    b.journal.set_kv(b.book.kv_done, json.dumps(b.book.done() + [row("HAEDALUSDT", 4, 0)]))  # a later stop too
-    assert b.removed_coins() == ["HAEDALUSDT", COIN]
+    assert "Уже убраны: 1 (ARX)" in b.panel_head() and "10% депозита" in b.coins_list()[1]
+    b.journal.set_kv(b.book.kv_done, json.dumps(b.book.done() + [row("MORPHOUSDT", 4, 0)]))  # a later stop too
+    assert b.removed_coins() == [COIN, "MORPHOUSDT"]
 
 
 def test_no_new_longs_while_bitcoin_has_fallen_more_than_one_percent_in_15_minutes():
@@ -142,7 +142,7 @@ def test_no_new_longs_while_bitcoin_has_fallen_more_than_one_percent_in_15_minut
                 got.body = [[*x[:4], "100", *x[5:]] for x in got.body[:-1]] + [[*got.body[-1][:4], str(self.last), *got.body[-1][5:]]]
             return got
 
-    for last, entered in ((98.9, []), (99.1, ["HAEDALUSDT", COIN])):
+    for last, entered in ((98.9, []), (99.1, [COIN, "MORPHOUSDT"])):
         session = Falling()
         session.last = last
         b = bot(api=BP.BinancePublic(session))
@@ -154,5 +154,16 @@ def test_no_new_longs_while_bitcoin_has_fallen_more_than_one_percent_in_15_minut
 
 def test_the_removed_coins_stay_out_when_the_statistics_start_anew():
     b = bot()
-    b.journal.set_kv(b.REMOVED_KV, '["WLDUSDT"]')  # stopped before the new start, no trade of it in the new lists
-    assert b.removed_coins() == [COIN] and not b.coins() and b.own.leverage == 10 and b.own.done == "otsk_done_2" and b.shelf == 4.0
+    b.journal.set_kv(b.REMOVED_KV, '["ARXUSDT"]')  # stopped before the new start, no trade of it in the new lists
+    assert b.removed_coins() == [COIN] and not b.coins() and b.own.leverage == 10 and b.own.done == "otsk_done_3" and b.shelf == 4.0
+
+
+def test_the_way_ahead_has_to_be_clear_up_to_two_percent():
+    def far(mid, at):
+        bids, asks = book(mid, 99.6)
+        return bids, [(p, 8.0 if p == at else q) for p, q in asks]
+
+    for at, entered in ((101.46, False), (102.16, True)):  # 1.8% and 2.5% above the price of the entry
+        b = bot()
+        b._judge(COIN, far(100.0, at), 1.5)
+        assert (b._judge(COIN, far(99.7, at), 1.5) is not None) == entered
