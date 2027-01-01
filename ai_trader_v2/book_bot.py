@@ -650,7 +650,7 @@ class BookBot2(BookBot):
                 f"стоп {pct(self.cfg.stop_pct)}, полка позади (в пределах 0,5%) от 5 обычных заявок, стенка впереди блокирует от 3. Лимита на движение монеты за сутки нет, дёрганые берёт. После стопа бана нет, монета, у которой стопов больше {self.OUT_SHARE * 100:.0f}% от всех сделок, выкидывается (кроме AXIS). AXIS с 5:00 до 6:30 по Варшаве не входит. RSI 9 биткоина: выше 80 не берёт лонги, ниже 20 шорты. Сделки на бирже не открываются.")
 
 
-BIG_TIMES, BIG_NEAR = 100.0, 0.001  # owner, 01.01.2027 04:26: an order 100 times the usual one within 0.1% of the price (was 0.2%)
+BIG_TIMES, BIG_NEAR = 100.0, 0.002  # owner, 01.01.2027 01:31: an order 100 times the usual one within 0.2% of the price
 
 
 def big_order(book: Optional[Book]) -> Optional[Tuple[int, float, float]]:
