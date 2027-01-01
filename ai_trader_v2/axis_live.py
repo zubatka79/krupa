@@ -13,7 +13,10 @@ from bot.bybit_client import fmt_num, round_step_down, round_tick
 logger = logging.getLogger(__name__)
 SYMBOL = "AXISUSDT"
 LEVERAGE = 10
-SHARE = 0.98        # of the free money: the rest pays for the entry and the exit
+# of the free money, tried in turn: Bybit also holds the fees of both sides and a price reserve of a market order, and at
+# x10 0.98 was refused (110007, 01.01.2027 06:37). A refused order does not exist, so a smaller one is safe to send.
+SHARES = (0.92, 0.85, 0.75)
+NOT_ENOUGH = "110007"
 LOSS_PCT = 30.0     # owner, 05:29: "put 30" (about two stops in a row)
 KV_ON, KV_BASE = "axis_live_on", "axis_live_base"
 
@@ -66,8 +69,15 @@ class AxisLive:
             logger.warning("AXIS live: balance check failed: %s", exc)
             return False  # unknown money: no new trade
 
+    def _order(self, side: int, qty: float, take: float, stop: float) -> None:
+        resp = self.client._require_private().place_order(
+            category="linear", symbol=SYMBOL, side="Buy" if side > 0 else "Sell", orderType="Market", qty=fmt_num(qty),
+            timeInForce="IOC", positionIdx=0, tpslMode="Full", takeProfit=fmt_num(take), stopLoss=fmt_num(stop), slTriggerBy="MarkPrice")
+        if resp.get("retCode") != 0:
+            raise RuntimeError(f"{resp.get('retMsg')} (ErrCode: {resp.get('retCode')})")
+
     def enter(self, trade: Dict[str, Any]) -> bool:
-        """A market order to the side of the paper trade, with its take and stop on the exchange. Never raises, never repeats."""
+        """A market order to the side of the paper trade, with its take and stop on the exchange. Never raises; only a refusal for lack of money is sent again, smaller."""
         with self._lock:
             try:
                 # the pause of the main bot does not stop AXIS (owner, 01.01.2027 05:33: main bot off, AXIS only)
@@ -78,17 +88,20 @@ class AxisLive:
                 spec = self.client.get_instrument_specs_for_symbols([SYMBOL])[SYMBOL]
                 price, side = float(trade["entry"]), int(trade["side"])
                 free = float(self.client.get_wallet_balance()["available"])
-                qty = round_step_down(free * SHARE * LEVERAGE / price, spec.qty_step)
-                if qty < spec.min_order_qty or qty * price < spec.min_notional:
-                    self.send_fn(f"⚠️ AXIS живой: не вошёл, свободных денег ${free:.2f} не хватает на сделку.")
-                    return False
                 self.client.ensure_isolated_margin_and_leverage(SYMBOL, LEVERAGE)
                 take, stop = round_tick(float(trade["take"]), spec.tick_size), round_tick(float(trade["stop"]), spec.tick_size)
-                resp = self.client._require_private().place_order(
-                    category="linear", symbol=SYMBOL, side="Buy" if side > 0 else "Sell", orderType="Market", qty=fmt_num(qty),
-                    timeInForce="IOC", positionIdx=0, tpslMode="Full", takeProfit=fmt_num(take), stopLoss=fmt_num(stop), slTriggerBy="MarkPrice")
-                if resp.get("retCode") != 0:
-                    raise RuntimeError(resp.get("retMsg", resp))
+                for share in SHARES:
+                    qty = round_step_down(free * share * LEVERAGE / price, spec.qty_step)
+                    if qty < spec.min_order_qty or qty * price < spec.min_notional:
+                        self.send_fn(f"⚠️ AXIS живой: не вошёл, свободных денег ${free:.2f} не хватает на сделку.")
+                        return False
+                    try:
+                        self._order(side, qty, take, stop)
+                        break
+                    except Exception as exc:
+                        if NOT_ENOUGH not in str(exc) or share == SHARES[-1]:
+                            raise
+                        logger.warning("AXIS live: %.0f%% of $%.2f refused, trying less", share * 100, free)
                 self.send_fn(f"🔴 <b>AXIS живой: {'лонг' if side > 0 else 'шорт'}</b> на ${qty * price:.0f}, плечо {LEVERAGE}. "
                              f"Вход около {price:.4f}, тейк {take:.4f}, стоп {stop:.4f}.")
                 return True

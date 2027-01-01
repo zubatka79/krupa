@@ -60,7 +60,7 @@ def test_the_order_takes_the_free_money_with_take_and_stop_on_the_exchange():
     assert live.enter(TRADE)
     o = live.client.orders[0]
     assert (o["side"], o["orderType"], o["takeProfit"], o["stopLoss"]) == ("Sell", "Market", "0.07092", "0.07308")
-    assert float(o["qty"]) == int(75 * 0.98 * 10 / 0.072) and "шорт" in sent[-1]
+    assert float(o["qty"]) == int(75 * 0.92 * 10 / 0.072) and "шорт" in sent[-1]
 
 
 def test_one_position_only_and_the_pause_of_the_main_bot_does_not_stop_axis():
@@ -104,3 +104,18 @@ def test_main_bot_is_paused_and_daily_stop_lifted_once():
     j.paused = False
     R.main_off_once(j, ex, sent.append)
     assert not j.paused and calls == [1]
+
+
+def test_not_enough_money_is_tried_again_with_a_smaller_order():
+    live, sent = make()
+    live.turn_on()
+    seen = []
+
+    def place_order(**kw):
+        seen.append(float(kw["qty"]))
+        if len(seen) == 1:
+            raise RuntimeError("ab not enough for new order (ErrCode: 110007)")
+        return {"retCode": 0}
+
+    live.client._require_private = lambda: SimpleNamespace(place_order=place_order)
+    assert live.enter(TRADE) and len(seen) == 2 and seen[1] < seen[0] and "шорт" in sent[-1]
