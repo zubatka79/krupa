@@ -18,7 +18,7 @@ STEPS = [1.0, 0.5, 1.5, 0.5]
 
 class Surge(Session):
     """An average 5 minutes of GOODUSDT is about 17 thousand; the last candle: open 100, close, volume."""
-    close, volume, gap = 102.0, 22_000.0, 0.02
+    close, volume, gap = 102.0, 32_000.0, 0.02
 
     def get(self, url, params=None, timeout=0):
         got = super().get(url, params, timeout)
@@ -41,14 +41,14 @@ def test_a_long_on_the_surge_of_the_volume():
     b = bot(sent)
     assert b.run(SLOT + 20_000) == ["GOODUSDT"]
     t = b.book.open()[0]
-    assert (t["side"], t["sl"], t["steps"]) == (1, 2.0, [5.0, 5.0]) and t["vol"] > 100 and t["entry"] == 102.02
+    assert (t["side"], t["sl"], t["steps"]) == (1, 2.0, [5.0, 5.0]) and t["vol"] > 400 and t["entry"] == 102.02
     assert "binance.com/en/futures/GOODUSDT" in sent[0] and "объём" in sent[0]
     assert b.run(SLOT + 80_000) == [] and len(b.book.open()) == 1
 
 
 def test_what_it_leaves_alone():
     at = SLOT + 20_000
-    assert bot(volume=9_000.0).run(at) == []     # the volume is not enough
+    assert bot(volume=26_000.0).run(at) == []    # about 300 times: the volume is not enough
     assert bot(close=100.5).run(at) == []        # the price has not moved
     assert bot(close=104.0).run(at) == []        # it has flown away
     assert bot(close=98.0).run(at) == []         # no shorts

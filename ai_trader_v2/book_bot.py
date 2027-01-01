@@ -849,8 +849,8 @@ class SurgeBot(BinanceBot):
     one in five in plus, the five best trades made almost all of it. A surge of 3-10 times lost everywhere, so did shorts."""
     name = "ОБЪЁМ"
     own = SURGE
-    # 100 times since 01.01.2027 01:19 (owner); 40 before
-    SURGE_X, RISE, STEPS = 100.0, (1.0, 3.0), (5.0, 5.0)
+    # 400 times since 01.01.2027 09:29 (owner); 100 from 01:19, 40 before
+    SURGE_X, RISE, STEPS = 400.0, (1.0, 3.0), (5.0, 5.0)
     MAX_SPREAD = 0.3       # % between the best bid and ask: the entry would lose it at once
     LATE_MS = 200_000      # a candle closed longer ago is not entered any more
     BIG_SEC = 60.0         # a big order seen longer ago is not looked at any more
