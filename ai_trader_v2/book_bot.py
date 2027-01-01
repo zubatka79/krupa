@@ -831,6 +831,8 @@ class BounceBot(BinanceBot):
 
     def __init__(self, *args: Any, **kw: Any) -> None:
         self._wait: Dict[str, Tuple[int, float, int]] = {}  # coin: (side of the trade, price of the shelf, when it was seen)
+        # owner, 01.01.2027 17:37: 500 levels end before CLEAR on many coins, so this bot reads 1000
+        kw["api"] = kw.get("api") or BP.BinancePublic(depth=1000)
         super().__init__(*args, **kw)
 
     def books(self, api: Any, skip: Any = ()) -> Dict[str, Book]:
