@@ -70,7 +70,8 @@ class AxisLive:
         """A market order to the side of the paper trade, with its take and stop on the exchange. Never raises, never repeats."""
         with self._lock:
             try:
-                if trade.get("s") != SYMBOL or self.journal.is_paused() or not self.check_limit():
+                # the pause of the main bot does not stop AXIS (owner, 01.01.2027 05:33: main bot off, AXIS only)
+                if trade.get("s") != SYMBOL or not self.check_limit():
                     return False
                 if self.client.get_positions(SYMBOL):
                     return False  # one AXIS trade at a time
