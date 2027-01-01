@@ -562,12 +562,15 @@ class BookBot(KB.KeyBot):
         rows = [f"{n}) <b>{html.escape(s.removesuffix('USDT'))}</b>: +${c['usd']:.2f}, в плюсе {wins(c)} из {wins(c) + stops(c)}" for n, (s, c) in enumerate(good, 1)]
         return "\n".join([f"🏆 <b>САМЫЕ КРУТЫЕ МОНЕТЫ</b>\nУ каждой не меньше {self.TOP_TRADES} сделок, первая заработала больше всех."] + rows)
 
+    def stake_note(self) -> str:
+        return f"Каждая сделка посчитана как ${self.variant.stake:.0f}, плечо {self.variant.leverage}, комиссии уже вычтены."
+
     def coins_list(self, record: Optional[Dict[str, Dict[str, Any]]] = None, since: str = "") -> List[str]:
         """The button: every coin, the best first, in parts Telegram takes."""
         coins = sorted((self.coins() if record is None else record).items(), key=lambda x: (-x[1]["usd"], x[0]))
         if not coins:
             return ["🪙 Закрытых сделок пока нет."]
-        parts = [self.top_text(dict(coins)), f"🪙 <b>ВСЕ МОНЕТЫ {since or self.since_text}: {len(coins)}</b>\nЛучшие сверху. Каждая сделка посчитана как ${self.variant.stake:.0f}, плечо {self.variant.leverage}, комиссии уже вычтены."]
+        parts = [self.top_text(dict(coins)), f"🪙 <b>ВСЕ МОНЕТЫ {since or self.since_text}: {len(coins)}</b>\nЛучшие сверху. {self.stake_note()}"]
         for n, (sym, c) in enumerate(coins, 1):
             wins, stops = c["lt"] + c["st"], c["ls"] + c["ss"]
             trades = wins + stops + c["hand"]
@@ -785,6 +788,39 @@ class BounceBot(BinanceBot):
     deposit, money, most_open = BookBot.deposit, BookBot.money, BookBot.most_open
     all_list = None  # its "По монетам" is everything there is
 
+    # owner, 01.01.2027 15:28: "remove from work the coins that gave stops". Once: those with a stop at that moment.
+    REMOVED_KV = "otsk_removed"
+
+    def removed_coins(self) -> List[str]:
+        return json.loads(self.journal.get_kv(self.REMOVED_KV, "") or "[]")
+
+    def _remove_stopped(self) -> None:
+        if self.journal.get_kv(self.REMOVED_KV, ""):
+            return
+        out = sorted(s for s, c in self.coins().items() if c["ls"] + c["ss"])
+        self.journal.set_kv(self.REMOVED_KV, json.dumps(out))
+        if out:
+            names = ", ".join(x.removesuffix("USDT") for x in out)
+            self.send_fn(f"🚫 <b>{self.name}: убраны из работы монеты со стопами: {len(out)}</b>\n{html.escape(names)}")
+
+    def coins(self) -> Dict[str, Dict[str, Any]]:
+        """The $ of a coin is what its trades gave the deposit: together they make its profit."""
+        coins = super().coins()
+        got: Dict[str, float] = {}
+        dep = KB.DEPOSIT
+        for r in sorted(PB.current(self.paper()[1]), key=lambda r: r["end"]):
+            move = r["tp"] - (KB.COST_OTHER if r.get("manual") else KB.COST_TAKE) if r["win"] else -r["sl"] - KB.COST_OTHER
+            gain = dep * self.share * self.variant.leverage * move / 100
+            got[r["s"]] = got.get(r["s"], 0.0) + gain
+            dep += gain
+        for sym, c in coins.items():
+            c["usd"] = round(got.get(sym, 0.0), 4)
+        return coins
+
+    def stake_note(self) -> str:
+        return (f"Каждая сделка: {self.share * 100:.0f}% депозита, плечо {self.variant.leverage}, комиссии уже вычтены. "
+                "Суммы по монетам вместе дают прибыль депозита.")
+
     def __init__(self, *args: Any, **kw: Any) -> None:
         self._wait: Dict[str, Tuple[int, float, int]] = {}  # coin: (side of the trade, price of the shelf, when it was seen)
         super().__init__(*args, **kw)
@@ -795,7 +831,8 @@ class BounceBot(BinanceBot):
             self._symbols, self._symbols_at = [s for s in BOUNCE_COINS if s in live], time.monotonic()
             if not self._symbols:
                 raise RuntimeError("монеты не загрузились")
-        return super().books(api, skip)
+        self._remove_stopped()
+        return super().books(api, set(skip) | set(self.removed_coins()))
 
     def _judge(self, sym: str, book: Book, take_pct: float) -> Optional[Tuple[int, float, float]]:
         bids, asks = book
@@ -839,7 +876,9 @@ class BounceBot(BinanceBot):
                 "Полка: самая крупная заявка не дальше 0,5% от цены, от 3 обычных, на той стороне, где денег больше. Бот её запоминает, и когда цена подошла "
                 "к ней (0,15%), а полка ещё стоит, входит от неё: от нижней в лонг, от верхней в шорт. Полку сняли или цена не дошла за 30 минут: входа нет. "
                 f"Стенка впереди блокирует от 3 на всём пути до тейка. Тейк {pct(self.takes[0])}, стоп {pct(self.cfg.stop_pct)}. Перевес в 2 раза не нужен.\n"
-                f"Одна сделка на монету. После стопа монета 2 часа не берётся. Монета, у которой стопов больше {self.OUT_SHARE * 100:.0f}% от всех сделок, выкидывается. Перед CPI/NFP/FOMC входов нет. "
+                f"Одна сделка на монету. После стопа монета 2 часа не берётся. "
+                + (f"Убраны из работы (давали стоп): {len(self.removed_coins())} ({html.escape(', '.join(x.removesuffix('USDT') for x in self.removed_coins()))}). " if self.removed_coins() else "")
+                + f"Монета, у которой стопов больше {self.OUT_SHARE * 100:.0f}% от всех сделок, выкидывается. Перед CPI/NFP/FOMC входов нет. "
                 "RSI 9 биткоина: выше 80 не берёт лонги, ниже 20 шорты. Сделки на бирже не открываются.")
 
 
