@@ -128,3 +128,17 @@ def test_a_coin_is_not_taken_for_two_hours_after_its_stop():
     assert b.run(NOW + 60_000) == ["HAEDALUSDT"]
     b.journal.set_kv(b.book.kv_done, json.dumps([{**row, "win": 1}]))
     assert b.paused_coins(NOW) == set()
+
+
+def test_coins_with_a_stop_leave_the_work_once_and_the_coins_add_up_to_the_deposit():
+    sent, session = [], Moving()
+    b = bot(sent, BP.BinancePublic(session))
+    b.journal.set_kv(b.ALL_SENT, "1")
+    row = lambda s, i, win: {"s": s, "side": 1, "tf": 5, "name": "x", "t": NOW - 90_000_000 + i, "at": NOW - 90_000_000 + i, "end": NOW - 80_000_000 + i, "tp": 1.5, "sl": 1.5, "win": win, "leg": 1.5, "counted": 2}
+    b.journal.set_kv(b.book.kv_done, json.dumps([row(COIN, 1, 1), row(COIN, 2, 0), row("HAEDALUSDT", 3, 1)]))
+    b.run(NOW)
+    session.mid = 99.7
+    assert b.run(NOW + 60_000) == ["HAEDALUSDT"] and b.removed_coins() == [COIN]
+    assert any("убраны из работы" in x and "WLD" in x for x in sent)
+    assert abs(sum(c["usd"] for c in b.coins().values()) - (b.deposit() - 400)) < 0.01
+    assert "Убраны из работы (давали стоп): 1 (WLD)" in b.panel_head() and "10% депозита" in b.coins_list()[1]
