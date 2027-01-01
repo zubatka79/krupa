@@ -296,6 +296,7 @@ class BookBot(KB.KeyBot):
     # start says nothing, five are enough at once. Its trades stay in the statistics. AXIS is never thrown out.
     # The share goes by the take and the stop: zero is at 43% stops with 1.5/1.5, at 32% with 1/1.5 (Микс 2: 30%).
     OUT_SHARE, OUT_MIN = 0.4, 10
+    BTC_DROP = 0.0
     SPARE_SHARE = 0.3
     # The statistics, the deposit and the thrown out coins start anew on all three bots with the trades taken after 31.12 14:25,
     # when the spare entry came (owner, 14:22-14:23). The old trades stay in the journal.
@@ -330,6 +331,13 @@ class BookBot(KB.KeyBot):
                 self.send_fn("\n".join([f"🚫 <b>Выкинуты, не слушаются стакана</b> (стопов больше {self.OUT_SHARE * 100:.0f}%)"] + fresh[i:i + 30]))
         return out
 
+    def btc_fell(self, api: Any, now_ms: int) -> bool:
+        """Bitcoin has lost more than BTC_DROP % in the last 15 minutes: no new longs."""
+        if not self.BTC_DROP:
+            return False
+        k = api.klines(KB.BTC, 1, now_ms // 60_000 * 60_000, 16)  # 15 minutes between the first close and the last
+        return k is not None and len(k) >= 16 and (float(k[-1, 4]) / float(k[-16, 4]) - 1) * 100 < -self.BTC_DROP
+
     def run(self, now_ms: int, fresh: bool = True) -> List[str]:
         self.settle()
         try:
@@ -358,6 +366,8 @@ class BookBot(KB.KeyBot):
         stop = KB.guard_blocks(k15[:, 4]) if self.guard else (False, False)
         moved = {s for s, pc in api.day_changes().items() if self.max_move and abs(pc) > self.max_move}
         data = self.books(api, skip=moved | set(self.throw_out(now_ms)))
+        if self.btc_fell(api, now_ms):
+            stop, report["btc_down"] = (True, stop[1]), True
         allowed, spare = [], []
         busy = {t["s"] for t in self.book.open()}
         for sym, book in data.items():
@@ -457,7 +467,9 @@ class BookBot(KB.KeyBot):
             out_names = sorted(x.removesuffix("USDT") for x in self.thrown())
             if out_names:
                 out.append(f"Выкинуты (стопов больше {self.OUT_SHARE * 100:.0f}%): {len(out_names)} ({html.escape(', '.join(out_names[:60]))})")
-            if any(r["stop"]):
+            if r.get("btc_down"):
+                out.append(f"Биткоин за 15 минут упал больше чем на {pct(self.BTC_DROP)}: лонги не открываем")
+            elif any(r["stop"]):
                 out.append("RSI биткоина на краю: " + ("лонги остановлены" if r["stop"][0] else "шорты остановлены"))
         return "\n".join(out)
 
@@ -770,6 +782,7 @@ class BounceBot(BinanceBot):
     shelf, wall, more = 3.0, 3.0, 0.0
     volume_from = 0.0
     SPARE_TAKE = 0.0
+    BTC_DROP = 1.0           # owner, 01.01.2027 16:05: bitcoin down more than 1% in 15 minutes: no new longs
     NEAR = 0.0015            # the price has come to the shelf; one seen first this near is not waited for
     WAIT_MS = 30 * 60_000    # as in the check: a shelf the price has not reached by then is forgotten
     banned = removed = frozenset()  # "all these coins", the ones he had switched off on the other bots too
@@ -867,7 +880,7 @@ class BounceBot(BinanceBot):
                 "Полка: самая крупная заявка не дальше 0,5% от цены, от 3 обычных, на той стороне, где денег больше. Бот её запоминает, и когда цена подошла "
                 "к ней (0,15%), а полка ещё стоит, входит от неё: от нижней в лонг, от верхней в шорт. Полку сняли или цена не дошла за 30 минут: входа нет. "
                 f"Стенка впереди блокирует от 3 на всём пути до тейка. Тейк {pct(self.takes[0])}, стоп {pct(self.cfg.stop_pct)}. Перевес в 2 раза не нужен.\n"
-                f"Одна сделка на монету. Монета, поймавшая стоп, убирается из работы сразу. "
+                f"Одна сделка на монету. Монета, поймавшая стоп, убирается из работы сразу. Если биткоин за 15 минут упал больше чем на 1%, новые лонги не открывает. "
                 + (f"Уже убраны: {len(self.removed_coins())} ({html.escape(', '.join(x.removesuffix('USDT') for x in self.removed_coins()))}). " if self.removed_coins() else "")
                 + f"Перед CPI/NFP/FOMC входов нет. "
                 "RSI 9 биткоина: выше 80 не берёт лонги, ниже 20 шорты. Сделки на бирже не открываются.")
