@@ -705,10 +705,10 @@ def test_the_stakan15_bot_is_gone():
 
 def test_the_six_bots_on_keys_are_gone_and_the_others_stay():
     """Owner, 2027-01-01 00:21: "delete all the bots on keys"."""
-    assert [cmd for cmd, _kv, _attr in TG.KEY_GROUPS] == ["/miks", "/binance", "/otskok", "/obem"]
+    assert [cmd for cmd, _kv, _attr in TG.KEY_GROUPS] == ["/miks", "/binance", "/otskok", "/otskok85", "/obem"]
     for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
         cfg = json.loads(KB.PACKS_FILE.with_name(name).read_text())
-        assert sorted(k for k in cfg if k.startswith("key_bot")) == ["key_bot_binance", "key_bot_bounce", "key_bot_miks", "key_bot_surge"]
+        assert sorted(k for k in cfg if k.startswith("key_bot")) == ["key_bot_binance", "key_bot_bounce", "key_bot_bounce85", "key_bot_miks", "key_bot_surge"]
         assert cfg["main_paper"]["enabled"]
     run = KB.PACKS_FILE.with_name("run_ai_trader.py").read_text()
     assert "KEYS.KeyBot(" not in run and "self.main_paper]" in run

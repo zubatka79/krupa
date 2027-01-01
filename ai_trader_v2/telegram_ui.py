@@ -75,6 +75,7 @@ PATTERNS_CMD = "/signaly"
 KEY_GROUPS = (("/miks", "miks_chat_id", "key_bot_miks"),
               ("/binance", "binance_chat_id", "key_bot_binance"),
               ("/otskok", "otskok_chat_id", "key_bot_bounce"),
+              ("/otskok85", "otskok85_chat_id", "key_bot_bounce85"),
               ("/obem", "obem_chat_id", "key_bot_surge"))
 # the main bot on paper lives in the main chat, so its buttons have their own names: "stop" here stops the paper only
 PAPER_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки", "callback_data": "mp_panel"}, {"text": "📋 Сделки", "callback_data": "mp_trades"}, {"text": "📊 Итоги", "callback_data": "mp_stats"}],
@@ -146,6 +147,7 @@ class VikaTelegramUI:
         self.key_bot_miks: Any = None  # the order book alone, three takes
         self.key_bot_binance: Any = None  # the order book alone on Binance futures
         self.key_bot_bounce: Any = None  # the bounce off the shelf, chosen coins of Binance
+        self.key_bot_bounce85: Any = None  # the same as it was before the changes of 01.01, on 85 coins
         self.key_bot_surge: Any = None  # the surge of the volume, all coins of Binance
         self.main_paper: Any = None  # the main bot's entries on paper, /bumaga in the main chat
         self.pattern_scanner: Any = None  # PatternScanner (4h doji/hammer, 1d engulfing)
@@ -367,6 +369,7 @@ class VikaTelegramUI:
                     "miks": lambda t: self.send_keys(t, "miks_chat_id"),
                     "binance": lambda t: self.send_keys(t, "binance_chat_id"),
                     "bounce": lambda t: self.send_keys(t, "otskok_chat_id"),
+                    "bounce85": lambda t: self.send_keys(t, "otskok85_chat_id"),
                     "surge": lambda t: self.send_keys(t, "obem_chat_id")}.get(kind, self.send_message)
             try:
                 if not send(text):
@@ -700,6 +703,9 @@ class VikaTelegramUI:
 
     def enqueue_bounce(self, text: str) -> None:
         self.enqueue_keys(text, "bounce")
+
+    def enqueue_bounce85(self, text: str) -> None:
+        self.enqueue_keys(text, "bounce85")
 
     def enqueue_surge(self, text: str) -> None:
         self.enqueue_keys(text, "surge")
