@@ -71,9 +71,8 @@ RULES_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Наст
 # The 4h/1d pattern scanner (doji, hammer, engulfing) has its own group, linked by /signaly; nothing is scanned before that.
 PATTERNS_CMD = "/signaly"
 # The paper bots have their own groups; nothing is scanned or sent before one is linked by its command. The six bots on per-coin
-# keys (/klyuchi...) were taken out by the owner on 2027-01-01 00:21. (command, journal key of the group, attribute of the bot)
+# keys (/klyuchi...) were taken out by the owner on 2027-01-01 00:21, /miks2 at 02:09. (command, journal key of the group, attribute of the bot)
 KEY_GROUPS = (("/miks", "miks_chat_id", "key_bot_miks"),
-              ("/miks2", "miks2_chat_id", "key_bot_miks2"),
               ("/binance", "binance_chat_id", "key_bot_binance"),
               ("/otskok", "otskok_chat_id", "key_bot_bounce"),
               ("/obem", "obem_chat_id", "key_bot_surge"))
@@ -144,7 +143,6 @@ class VikaTelegramUI:
         self.rev_scanner_1h: Any = None  # the same for 1h candles
         self.rule_scanner: Any = None  # RuleScanner (11 fixed rules)
         self.key_bot_miks: Any = None  # the order book alone, three takes
-        self.key_bot_miks2: Any = None  # the same with one take and a stricter shelf
         self.key_bot_binance: Any = None  # the order book alone on Binance futures
         self.key_bot_bounce: Any = None  # the bounce off the shelf, chosen coins of Binance
         self.key_bot_surge: Any = None  # the surge of the volume, all coins of Binance
@@ -366,7 +364,6 @@ class VikaTelegramUI:
             kind, text = text if isinstance(text, tuple) else ("", text)
             send = {"scanner": self.send_scanner, "rules": self.send_rules, "patterns": self.send_patterns,
                     "miks": lambda t: self.send_keys(t, "miks_chat_id"),
-                    "miks2": lambda t: self.send_keys(t, "miks2_chat_id"),
                     "binance": lambda t: self.send_keys(t, "binance_chat_id"),
                     "bounce": lambda t: self.send_keys(t, "otskok_chat_id"),
                     "surge": lambda t: self.send_keys(t, "obem_chat_id")}.get(kind, self.send_message)
@@ -696,9 +693,6 @@ class VikaTelegramUI:
 
     def enqueue_miks(self, text: str) -> None:
         self.enqueue_keys(text, "miks")
-
-    def enqueue_miks2(self, text: str) -> None:
-        self.enqueue_keys(text, "miks2")
 
     def enqueue_binance(self, text: str) -> None:
         self.enqueue_keys(text, "binance")

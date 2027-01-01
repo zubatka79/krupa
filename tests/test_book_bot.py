@@ -195,9 +195,7 @@ def test_miks2_takes_one_only_behind_a_shelf_of_five():
     won = {"win": 1, "tp": 1.5, "sl": 1.5, "end": now, "t": now, "s": "AUSDT", "side": 1, "leg": 1.5}
     assert round(bot._money_of([won]), 2) == round(400 * 0.1 * 15 * (1.5 - KB.COST_TAKE) / 100, 2) and bot.most_open() > 1000
     one = BB.pct(1.0)
-    assert one == "1%" and ("/miks2", "miks2_chat_id", "key_bot_miks2") in TG.KEY_GROUPS
-    for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
-        assert json.loads(KB.PACKS_FILE.with_name(name).read_text())["key_bot_miks2"]["take_pct"] == 1.0
+    assert one == "1%" and all(cmd != "/miks2" for cmd, _kv, _attr in TG.KEY_GROUPS)  # the owner took it out on 01.01.2027
 
 
 def test_miks2_has_no_limit_on_the_move_of_the_day():

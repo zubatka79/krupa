@@ -72,7 +72,6 @@
   "rule_scanner": {"only_div": true, "enabled": true, "take_pct": 1.2, "stop_pct": 5.0, "min_turnover_usd": 1000000, "delay_sec": 5, "btc_hour": true, "day_limit": 5, "skip_coins": ["ZROUSDT", "CATIUSDT", "JELLYJELLYUSDT", "KASUSDT"]},
   "pattern_scanner": {"rules": true, "take_pct": 1.2, "only_div": true, "engulfing": false, "enabled": true, "min_turnover_usd": 1000000, "delay_sec": 5},
   "key_bot_miks": {"enabled": true, "take_pct": 1.5, "stop_pct": 1.5, "delay_sec": 60, "workers": 3},
-  "key_bot_miks2": {"enabled": true, "take_pct": 1.0, "stop_pct": 1.5, "delay_sec": 60, "workers": 3},
   "key_bot_binance": {"enabled": true, "take_pct": 1.5, "stop_pct": 1.5, "delay_sec": 60, "workers": 3},
   "key_bot_bounce": {"enabled": true, "take_pct": 1.5, "stop_pct": 1.5, "delay_sec": 60, "workers": 3},
   "key_bot_surge": {"enabled": true, "take_pct": 1.5, "stop_pct": 2.0, "delay_sec": 60, "workers": 6},
