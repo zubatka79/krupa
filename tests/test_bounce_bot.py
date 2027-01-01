@@ -131,20 +131,19 @@ def test_a_tenth_of_the_deposit_goes_into_a_trade_and_no_limit():
     assert b.coins()[COIN]["lt"] == 2 and "Депозит: $" in b.stats()
 
 
-def test_a_coin_that_hits_a_stop_leaves_the_work_at_once_and_the_coins_add_up_to_the_deposit():
+def test_a_coin_stays_in_the_work_after_a_stop_and_the_coins_add_up_to_the_deposit():
     sent, session = [], Moving()
     b = bot(sent, BP.BinancePublic(session))
     b.journal.set_kv(b.ALL_SENT, "1")
+    b.journal.set_kv("otsk_removed", '["ARXUSDT"]')  # thrown out under the old rule: back in the work
     row = lambda s, i, win: {"s": s, "side": 1, "tf": 5, "name": "x", "t": NOW - 90_000_000 + i, "at": NOW - 90_000_000 + i, "end": NOW - 80_000_000 + i, "tp": 1.5, "sl": 1.5, "win": win, "leg": 1.5, "counted": 2}
     b.journal.set_kv(b.book.kv_done, json.dumps([row(COIN, 1, 1), row(COIN, 2, 0), row("MORPHOUSDT", 3, 1)]))
     b.run(NOW)
     session.mid = 99.7
-    assert b.run(NOW + 60_000) == ["MORPHOUSDT"] and b.removed_coins() == [COIN]
-    assert sum("убраны из работы" in x and "ARX" in x for x in sent) == 1
+    assert sorted(b.run(NOW + 60_000)) == [COIN, "MORPHOUSDT"]
+    assert not any("убраны" in x for x in sent)
     assert abs(sum(c["usd"] for c in b.coins().values()) - (b.deposit() - 400)) < 0.01
-    assert "Уже убраны: 1 (ARX)" in b.panel_head() and "10% депозита" in b.coins_list()[1]
-    b.journal.set_kv(b.book.kv_done, json.dumps(b.book.done() + [row("MORPHOUSDT", 4, 0)]))  # a later stop too
-    assert b.removed_coins() == [COIN, "MORPHOUSDT"]
+    assert "убраны" not in b.panel_head() and "остаются в работе" in b.panel_head() and "10% депозита" in b.coins_list()[1]
 
 
 def test_no_new_longs_while_bitcoin_has_fallen_more_than_one_percent_in_15_minutes():
@@ -165,12 +164,6 @@ def test_no_new_longs_while_bitcoin_has_fallen_more_than_one_percent_in_15_minut
         session.mid = 99.7
         assert sorted(b.run(NOW + 60_000)) == entered
         assert ("лонги не открываем" in b.status()) == (not entered)
-
-
-def test_the_removed_coins_stay_out_when_the_statistics_start_anew():
-    b = bot()
-    b.journal.set_kv(b.REMOVED_KV, '["ARXUSDT"]')  # stopped before the new start, no trade of it in the new lists
-    assert b.removed_coins() == [COIN] and not b.coins() and b.own.leverage == 10 and b.own.done == "otsk_done_3" and b.shelf == 4.0
 
 
 def test_the_way_ahead_has_to_be_clear_up_to_two_percent():
