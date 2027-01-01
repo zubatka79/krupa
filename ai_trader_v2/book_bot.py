@@ -778,10 +778,10 @@ class BinanceBot(BookBot):
 class BounceBot(BinanceBot):
     """Owner, 31.12 19:28: the rule by which BOUNCE_COINS worked. The shelf is the biggest order within half a percent on the side
     with more money. It is remembered; once the price has come to it and it still stands, the trade goes away from it: up from
-    a shelf below, down from one above. Shelf 5 (3 till 01.01), wall 3 up to the take (his word), take and stop 1.5%."""
+    a shelf below, down from one above. Shelf 10 (3, then 5 on 01.01), wall 3 up to the take (his word), take and stop 1.5%."""
     name = "ОТСКОК"
     own = BOUNCE
-    shelf, wall, more = 5.0, 3.0, 0.0  # owner, 01.01.2027 16:13: the shelf from 5 (was 3)
+    shelf, wall, more = 10.0, 3.0, 0.0  # owner, 01.01.2027 16:19: the shelf from 10 (3, then 5 from 16:13)
     volume_from = 0.0
     SPARE_TAKE = 0.0
     BTC_DROP = 1.0           # owner, 01.01.2027 16:05: bitcoin down more than 1% in 15 minutes: no new longs
@@ -879,7 +879,7 @@ class BounceBot(BinanceBot):
 
     def panel_head(self) -> str:
         return (f"{self.variant.mark} <b>ОТСКОК: бумажный бот на Binance</b>\n{len(BOUNCE_COINS)} монет, которые отскочили от полки на 1,5% (проверка 31.12 и ночной скан). "
-                "Полка: самая крупная заявка не дальше 0,5% от цены, от 5 обычных, на той стороне, где денег больше. Бот её запоминает, и когда цена подошла "
+                "Полка: самая крупная заявка не дальше 0,5% от цены, от 10 обычных, на той стороне, где денег больше. Бот её запоминает, и когда цена подошла "
                 "к ней (0,15%), а полка ещё стоит, входит от неё: от нижней в лонг, от верхней в шорт. Полку сняли или цена не дошла за 30 минут: входа нет. "
                 f"Стенка впереди блокирует от 3 на всём пути до тейка. Тейк {pct(self.takes[0])}, стоп {pct(self.cfg.stop_pct)}. Перевес в 2 раза не нужен.\n"
                 f"Одна сделка на монету. Монета, поймавшая стоп, убирается из работы сразу. Если биткоин за 15 минут упал больше чем на 1%, новые лонги не открывает. "
