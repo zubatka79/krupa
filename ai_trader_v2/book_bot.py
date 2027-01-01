@@ -296,7 +296,6 @@ class BookBot(KB.KeyBot):
     # start says nothing, five are enough at once. Its trades stay in the statistics. AXIS is never thrown out.
     # The share goes by the take and the stop: zero is at 43% stops with 1.5/1.5, at 32% with 1/1.5 (Микс 2: 30%).
     OUT_SHARE, OUT_MIN = 0.4, 10
-    STOP_PAUSE_MS = 0
     SPARE_SHARE = 0.3
     # The statistics, the deposit and the thrown out coins start anew on all three bots with the trades taken after 31.12 14:25,
     # when the spare entry came (owner, 14:22-14:23). The old trades stay in the journal.
@@ -331,12 +330,6 @@ class BookBot(KB.KeyBot):
                 self.send_fn("\n".join([f"🚫 <b>Выкинуты, не слушаются стакана</b> (стопов больше {self.OUT_SHARE * 100:.0f}%)"] + fresh[i:i + 30]))
         return out
 
-    def paused_coins(self, now_ms: int) -> set:
-        """The coins that hit their stop less than STOP_PAUSE_MS ago."""
-        if not self.STOP_PAUSE_MS:
-            return set()
-        return {t["s"] for t in self.book.done() if not t["win"] and not t.get("manual") and now_ms - t["end"] < self.STOP_PAUSE_MS}
-
     def run(self, now_ms: int, fresh: bool = True) -> List[str]:
         self.settle()
         try:
@@ -364,7 +357,7 @@ class BookBot(KB.KeyBot):
             raise RuntimeError("нет свечей BTC")
         stop = KB.guard_blocks(k15[:, 4]) if self.guard else (False, False)
         moved = {s for s, pc in api.day_changes().items() if self.max_move and abs(pc) > self.max_move}
-        data = self.books(api, skip=moved | set(self.throw_out(now_ms)) | self.paused_coins(now_ms))
+        data = self.books(api, skip=moved | set(self.throw_out(now_ms)))
         allowed, spare = [], []
         busy = {t["s"] for t in self.book.open()}
         for sym, book in data.items():
@@ -777,7 +770,6 @@ class BounceBot(BinanceBot):
     shelf, wall, more = 3.0, 3.0, 0.0
     volume_from = 0.0
     SPARE_TAKE = 0.0
-    STOP_PAUSE_MS = 2 * 60 * 60_000  # owner, 01.01.2027 15:23: no coin again for 2 hours after its stop
     NEAR = 0.0015            # the price has come to the shelf; one seen first this near is not waited for
     WAIT_MS = 30 * 60_000    # as in the check: a shelf the price has not reached by then is forgotten
     banned = removed = frozenset()  # "all these coins", the ones he had switched off on the other bots too
@@ -788,20 +780,19 @@ class BounceBot(BinanceBot):
     deposit, money, most_open = BookBot.deposit, BookBot.money, BookBot.most_open
     all_list = None  # its "По монетам" is everything there is
 
-    # owner, 01.01.2027 15:28: "remove from work the coins that gave stops". Once: those with a stop at that moment.
-    REMOVED_KV = "otsk_removed"
+    # owner, 01.01.2027 15:31: "if a coin caught a stop, throw it out at once", for good. Before that (15:28) those that had one.
+    REMOVED_KV = "otsk_removed"  # the ones already told about
 
     def removed_coins(self) -> List[str]:
-        return json.loads(self.journal.get_kv(self.REMOVED_KV, "") or "[]")
+        return sorted(s for s, c in self.coins().items() if c["ls"] + c["ss"])
 
-    def _remove_stopped(self) -> None:
-        if self.journal.get_kv(self.REMOVED_KV, ""):
-            return
-        out = sorted(s for s, c in self.coins().items() if c["ls"] + c["ss"])
-        self.journal.set_kv(self.REMOVED_KV, json.dumps(out))
-        if out:
-            names = ", ".join(x.removesuffix("USDT") for x in out)
-            self.send_fn(f"🚫 <b>{self.name}: убраны из работы монеты со стопами: {len(out)}</b>\n{html.escape(names)}")
+    def _tell_removed(self) -> None:
+        told = set(json.loads(self.journal.get_kv(self.REMOVED_KV, "") or "[]"))
+        new = [s for s in self.removed_coins() if s not in told]
+        if new:
+            self.journal.set_kv(self.REMOVED_KV, json.dumps(sorted(told | set(new))))
+            names = ", ".join(x.removesuffix("USDT") for x in new)
+            self.send_fn(f"🚫 <b>{self.name}: убраны из работы после стопа: {len(new)}</b>\n{html.escape(names)}")
 
     def coins(self) -> Dict[str, Dict[str, Any]]:
         """The $ of a coin is what its trades gave the deposit: together they make its profit."""
@@ -831,7 +822,7 @@ class BounceBot(BinanceBot):
             self._symbols, self._symbols_at = [s for s in BOUNCE_COINS if s in live], time.monotonic()
             if not self._symbols:
                 raise RuntimeError("монеты не загрузились")
-        self._remove_stopped()
+        self._tell_removed()
         return super().books(api, set(skip) | set(self.removed_coins()))
 
     def _judge(self, sym: str, book: Book, take_pct: float) -> Optional[Tuple[int, float, float]]:
@@ -876,9 +867,9 @@ class BounceBot(BinanceBot):
                 "Полка: самая крупная заявка не дальше 0,5% от цены, от 3 обычных, на той стороне, где денег больше. Бот её запоминает, и когда цена подошла "
                 "к ней (0,15%), а полка ещё стоит, входит от неё: от нижней в лонг, от верхней в шорт. Полку сняли или цена не дошла за 30 минут: входа нет. "
                 f"Стенка впереди блокирует от 3 на всём пути до тейка. Тейк {pct(self.takes[0])}, стоп {pct(self.cfg.stop_pct)}. Перевес в 2 раза не нужен.\n"
-                f"Одна сделка на монету. После стопа монета 2 часа не берётся. "
-                + (f"Убраны из работы (давали стоп): {len(self.removed_coins())} ({html.escape(', '.join(x.removesuffix('USDT') for x in self.removed_coins()))}). " if self.removed_coins() else "")
-                + f"Монета, у которой стопов больше {self.OUT_SHARE * 100:.0f}% от всех сделок, выкидывается. Перед CPI/NFP/FOMC входов нет. "
+                f"Одна сделка на монету. Монета, поймавшая стоп, убирается из работы сразу. "
+                + (f"Уже убраны: {len(self.removed_coins())} ({html.escape(', '.join(x.removesuffix('USDT') for x in self.removed_coins()))}). " if self.removed_coins() else "")
+                + f"Перед CPI/NFP/FOMC входов нет. "
                 "RSI 9 биткоина: выше 80 не берёт лонги, ниже 20 шорты. Сделки на бирже не открываются.")
 
 
