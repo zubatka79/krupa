@@ -516,10 +516,6 @@ class VikaRunner:
                                           news_pause=lambda t: self.macro_guard.evaluate(t).in_blackout,
                                           linked=lambda: bool(self.tg.keys_chat("miks_chat_id")))
         self.tg.key_bot_miks = self.key_bot_miks
-        self.key_bot_miks2 = BOOKS.BookBot2(KEYS.KeyConfig.from_cfg(cfg.get("key_bot_miks2")), self.journal, send_fn=self.tg.enqueue_miks2,
-                                            news_pause=lambda t: self.macro_guard.evaluate(t).in_blackout,
-                                            linked=lambda: bool(self.tg.keys_chat("miks2_chat_id")))
-        self.tg.key_bot_miks2 = self.key_bot_miks2
         # the same rules on the coins of Binance futures; paper, asks nothing until its group is linked
         self.key_bot_binance = BOOKS.BinanceBot(KEYS.KeyConfig.from_cfg(cfg.get("key_bot_binance")), self.journal, send_fn=self.tg.enqueue_binance,
                                                 news_pause=lambda t: self.macro_guard.evaluate(t).in_blackout,
@@ -1192,7 +1188,7 @@ class VikaRunner:
         stall_guard.start()
 
         threading.Thread(target=RS.run_scheduler, name="reversal-clock", daemon=True,
-                         args=([self.rev_scanner, self.rev_scanner_1h, *self.rev_big.values(), self.rule_scanner, self.pattern_scanner, self.key_bot_miks, self.key_bot_miks2, self.key_bot_binance, self.key_bot_bounce, self.key_bot_surge, self.main_paper], self._stop_evt)).start()
+                         args=([self.rev_scanner, self.rev_scanner_1h, *self.rev_big.values(), self.rule_scanner, self.pattern_scanner, self.key_bot_miks, self.key_bot_binance, self.key_bot_bounce, self.key_bot_surge, self.main_paper], self._stop_evt)).start()
 
         while not self._stop_evt.is_set():
             stall_guard.beat()

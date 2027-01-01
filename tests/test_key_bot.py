@@ -125,17 +125,17 @@ def test_second_bot_has_its_own_keys_group_and_paper_book():
     ui = TG.VikaTelegramUI.__new__(TG.VikaTelegramUI)
     ui.journal, ui.chat_id, ui.allowed_users, ui.enabled = Journal(), "1", {"1"}, False
     ui.key_bot_miks = KB.KeyBot(KB.KeyConfig(enabled=True), ui.journal, lambda t: None, packs={})
-    ui.key_bot_miks2 = KB.KeyBot(KB.KeyConfig(enabled=True), ui.journal, lambda t: None, packs={}, variant=KB.ALL)
+    ui.key_bot_binance = KB.KeyBot(KB.KeyConfig(enabled=True), ui.journal, lambda t: None, packs={}, variant=KB.ALL)
     said = []
     ui.send_message = lambda text, **kw: said.append((text, kw.get("chat_id"))) or True
     msg = lambda chat, cmd: {"message": {"chat": {"id": chat, "type": "group"}, "from": {"id": 1}, "text": cmd}}
-    assert ui._handle_keys_chat(msg(-5, "/miks")) and ui._handle_keys_chat(msg(-7, "/miks2"))
-    assert ui.keys_chat("miks_chat_id") == "-5" and ui.keys_chat("miks2_chat_id") == "-7"
-    assert ui._handle_keys_chat(msg(-5, "/miks2")) and ui.keys_chat("miks2_chat_id") == "-7"  # the group is taken
+    assert ui._handle_keys_chat(msg(-5, "/miks")) and ui._handle_keys_chat(msg(-7, "/binance"))
+    assert ui.keys_chat("miks_chat_id") == "-5" and ui.keys_chat("binance_chat_id") == "-7"
+    assert ui._handle_keys_chat(msg(-5, "/binance")) and ui.keys_chat("binance_chat_id") == "-7"  # the group is taken
     assert any("Все ключи" in t and c == "-7" for t, c in said)
-    ui.key_bot_miks2.set_on(False)
-    assert ui.key_bot_miks.is_on() and not ui.key_bot_miks2.is_on()
-    assert ui.key_bot_miks2.book.kv_open != ui.key_bot_miks.book.kv_open
+    ui.key_bot_binance.set_on(False)
+    assert ui.key_bot_miks.is_on() and not ui.key_bot_binance.is_on()
+    assert ui.key_bot_binance.book.kv_open != ui.key_bot_miks.book.kv_open
 
 
 M5 = KB.M5_MS
@@ -705,10 +705,10 @@ def test_the_stakan15_bot_is_gone():
 
 def test_the_six_bots_on_keys_are_gone_and_the_others_stay():
     """Owner, 2027-01-01 00:21: "delete all the bots on keys"."""
-    assert [cmd for cmd, _kv, _attr in TG.KEY_GROUPS] == ["/miks", "/miks2", "/binance", "/otskok", "/obem"]
+    assert [cmd for cmd, _kv, _attr in TG.KEY_GROUPS] == ["/miks", "/binance", "/otskok", "/obem"]
     for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
         cfg = json.loads(KB.PACKS_FILE.with_name(name).read_text())
-        assert sorted(k for k in cfg if k.startswith("key_bot")) == ["key_bot_binance", "key_bot_bounce", "key_bot_miks", "key_bot_miks2", "key_bot_surge"]
+        assert sorted(k for k in cfg if k.startswith("key_bot")) == ["key_bot_binance", "key_bot_bounce", "key_bot_miks", "key_bot_surge"]
         assert cfg["main_paper"]["enabled"]
     run = KB.PACKS_FILE.with_name("run_ai_trader.py").read_text()
     assert "KEYS.KeyBot(" not in run and "self.main_paper]" in run
