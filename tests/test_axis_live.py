@@ -63,14 +63,15 @@ def test_the_order_takes_the_free_money_with_take_and_stop_on_the_exchange():
     assert float(o["qty"]) == int(75 * 0.98 * 10 / 0.072) and "шорт" in sent[-1]
 
 
-def test_one_position_only_and_the_pause_of_the_bot_holds():
+def test_one_position_only_and_the_pause_of_the_main_bot_does_not_stop_axis():
     live, _ = make()
     live.turn_on()
     live.client.held = [{"size": "1"}]
     assert not live.enter(TRADE)
     live.client.held = []
+    assert not live.enter({**TRADE, "s": "IOUSDT"}) and live.client.orders == []
     live.journal.paused = True
-    assert not live.enter(TRADE) and live.client.orders == [] and not live.enter({**TRADE, "s": "IOUSDT"})
+    assert live.enter(TRADE)
 
 
 def test_minus_thirty_percent_switches_it_off():
@@ -90,3 +91,16 @@ def test_a_refused_order_is_told_and_not_repeated():
     live.turn_on()
     live.client.ret = 10001
     assert not live.enter(TRADE) and len(live.client.orders) == 1 and "не получился" in sent[-1]
+
+
+def test_main_bot_is_paused_and_daily_stop_lifted_once():
+    from ai_trader_v2 import run_ai_trader as R
+
+    j, calls, sent = Journal(), [], []
+    j.set_paused = lambda v: setattr(j, "paused", v)
+    ex = SimpleNamespace(reset_daily_stop_only=lambda: calls.append(1))
+    R.main_off_once(j, ex, sent.append)
+    assert j.paused and calls == [1] and len(sent) == 1
+    j.paused = False
+    R.main_off_once(j, ex, sent.append)
+    assert not j.paused and calls == [1]

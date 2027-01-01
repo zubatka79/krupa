@@ -367,6 +367,21 @@ def fetch_history(client: BybitClient, symbol: str, interval: str, total: int = 
     return df.copy()
 
 
+def main_off_once(journal: Any, executor: Any, send_fn: Any) -> None:
+    """Owner, 01.01.2027 05:33, after taking money off the account: lift the daily stop and keep the MAIN bot off.
+    Once only: the "pause" button switches it on again. AXIS on real money does not look at this pause."""
+    if journal.get_kv("main_off_0101", ""):
+        return
+    journal.set_paused(True)
+    journal.set_kv("main_off_0101", "1")
+    try:
+        executor.reset_daily_stop_only()
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Daily stop reset failed: %s", exc)
+    send_fn("⏸ <b>Основной бот выключен</b> (пауза), новые сделки он не берёт. Дневной стоп снят. "
+            "Открытые сделки остаются со своими стопами и тейками. AXIS от этой паузы не зависит.")
+
+
 class VikaRunner:
     def __init__(self, cfg: Dict[str, Any], dry_run_override: bool = False) -> None:
         self.cfg = cfg
@@ -536,6 +551,7 @@ class VikaRunner:
         self.tg.main_paper = self.main_paper
         if self.exchange == "bybit" and not self.executor.dry_run and self.client.has_credentials:
             self.main_paper.live = AXL.AxisLive(self.client, self.journal, self.tg.enqueue_message)  # off until switched on in /bumaga
+            main_off_once(self.journal, self.executor, self.tg.enqueue_message)
         try:  # told once that it is in
             if not self.journal.get_kv("mp_notice", "") and self.main_paper.cfg.enabled:
                 self.journal.set_kv("mp_notice", "1")

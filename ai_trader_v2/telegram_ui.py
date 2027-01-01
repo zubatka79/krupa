@@ -1993,6 +1993,9 @@ class VikaTelegramUI:
                 return
             if cdata == "panic_confirm":
                 self._answer_callback(cq["id"])
+                live = getattr(getattr(self, "main_paper", None), "live", None)
+                if live is not None:
+                    live.turn_off()  # panic close stops AXIS on real money too
                 self.send_message(self.executor.panic_close_all(), chat_id=cid)
             elif cdata == "panic_cancel":
                 self._answer_callback(cq["id"])
