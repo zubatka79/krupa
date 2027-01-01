@@ -23,8 +23,8 @@ class BinancePublic:
     _next = 0.0
     _blocked = 0.0            # Binance asked to stop until then (monotonic)
 
-    def __init__(self, session: Any = None) -> None:
-        self._session = session
+    def __init__(self, session: Any = None, depth: int = DEPTH) -> None:
+        self._session, self.depth = session, depth
         self._local = threading.local()
 
     @property
@@ -80,7 +80,7 @@ class BinancePublic:
         """The one Bybit path the paper bots ask directly: the order book, nearest prices first."""
         if path != "/v5/market/orderbook":
             raise ValueError(path)
-        d = self._ask("/fapi/v1/depth", 10, symbol=params["symbol"], limit=DEPTH)
+        d = self._ask("/fapi/v1/depth", 20 if self.depth > 500 else 10, symbol=params["symbol"], limit=self.depth)
         return {"b": d["bids"], "a": d["asks"]}
 
     def symbols(self) -> List[str]:

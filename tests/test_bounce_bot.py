@@ -167,3 +167,8 @@ def test_the_way_ahead_has_to_be_clear_up_to_two_percent():
         b = bot()
         b._judge(COIN, far(100.0, at), 1.5)
         assert (b._judge(COIN, far(99.7, at), 1.5) is not None) == entered
+
+
+def test_it_asks_for_a_thousand_levels_so_as_to_see_two_percent():
+    b = BB.BounceBot(KB.KeyConfig(enabled=True, take_pct=1.5, stop_pct=1.5), Journal(), [].append)
+    assert b.api.depth == 1000 and BP.BinancePublic().depth == 500
