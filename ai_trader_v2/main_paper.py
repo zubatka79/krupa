@@ -29,6 +29,7 @@ BINANCE_LEFT = ("USELESSUSDT",)  # owner, 01.01.2027 01:48: taken out, no entrie
 NO_KEYS = BOOK_COINS + BINANCE_COINS + BINANCE_LEFT  # entered on the book alone: no breakeven, checked every WATCH_MS
 BOOK_LOOK_MS = 60_000
 WATCH_MS = 300_000           # owner, 30.12 02:58: the open trades of BOOK_COINS are checked this often, by the minute candles
+RUSH_PCT, RUSH_MIN = 2.0, 15  # owner, 01.01.2027 07:33: BOOK_COINS do not chase a jump of more than 2% made in 15 minutes
 BOOK_KEY = "OWN_BOOK"       # counted with the own coins: no 72h pause, closed by time after 72h
 SHARE = 0.10   # of the deposit in one trade
 BE = [1.0, 0.3]  # breakeven as on the main bot: at +1% the stop goes to +0.3%
@@ -251,6 +252,12 @@ class MainPaper(KB.KeyBot):
         self._looks[sym] = (side, count, now_ms)
         return count >= self.SPARE_LOOKS
 
+    @staticmethod
+    def _rushed(api: Any, sym: str, side: int, price: float, now_ms: int) -> bool:
+        """The price has already run more than RUSH_PCT to the side of the trade in the last RUSH_MIN minutes."""
+        k = api.klines(sym, 1, now_ms // 60_000 * 60_000 - RUSH_MIN * 60_000, 1)
+        return k is None or not len(k) or side * (price / float(k[-1, 4]) - 1) * 100 > RUSH_PCT
+
     def look_books(self, now_ms: int) -> None:
         """A coin without keys: entered to the side its book leans to, once the shelf stands and the way is clear."""
         api = self.api or RS.BybitPublic(self.cfg.requests_per_sec)
@@ -265,8 +272,11 @@ class MainPaper(KB.KeyBot):
                     self._looks.pop(sym, None)
                     continue
                 # no ban after a stop: owner, 31.12 10:22 (it was 4 hours)
-                lean, _price, walls, _reach = self.book_of(api, sym)
+                lean, price, walls, _reach = self.book_of(api, sym)
                 side = 1 if lean > 0 else -1
+                if self._rushed(api, sym, side, price, now_ms):
+                    self._looks.pop(sym, None)
+                    continue
                 if not KB.book_blocks(side, lean, walls, self.wall_of(sym), self.shelf_of(sym), self.more_of(sym)):
                     self._looks.pop(sym, None)
                     self.take([(sym, side, 15, BOOK_KEY)], slot)
@@ -452,7 +462,7 @@ class MainPaper(KB.KeyBot):
                 f"Тейк {self.cfg.take_pct:g}%, стоп {self.cfg.stop_pct:g}%, безубыток: с +{BE[0]:g}% стоп на +{BE[1]:g}%, стакан: денег на стороне сделки от {MORE:g} раз больше (у AXIS просто больше), полка позади {SHELF:g} в пределах {BACK * 100:g}%, стенка впереди {WALL:g} на всём пути до тейка (у AXIS полка {TIMES:g} в пределах {BOOK_BACK * 100:g}%, стенка {BOOK_WALL:g}, без безубытка), RSI 9 биткоина 20-80. "
                 f"Депозит ${KB.DEPOSIT:.0f}, сделка {SHARE * 100:.0f}%, плечо {self.variant.leverage}. Выключенные монеты тоже. Фильтры основного бота на его ключи не накладываются, сигнал берётся прямо с ключа. "
                 "После стопа по монете 72 часа без входов основных ключей (свои монеты без паузы), свои монеты закрываются через 72 часа, "
-                f"как в основном боте. AXIS без ключей, только по стакану (если {self.SPARE_LOOKS} проверки подряд до {self.cfg.take_pct:g}% мешает стенка, а до {self.SPARE_TAKE:g}% чисто, входит с тейком {self.SPARE_TAKE:g}%; после стопа паузы нет, с 5:00 до 6:30 по Варшаве новых сделок нет), её открытые сделки проверяются каждые 5 минут. "
+                f"как в основном боте. AXIS без ключей, только по стакану (если {self.SPARE_LOOKS} проверки подряд до {self.cfg.take_pct:g}% мешает стенка, а до {self.SPARE_TAKE:g}% чисто, входит с тейком {self.SPARE_TAKE:g}%; после стопа паузы нет, с 5:00 до 6:30 по Варшаве новых сделок нет; после рывка больше {RUSH_PCT:g}% за {RUSH_MIN} минут в сторону сделки не входит), её открытые сделки проверяются каждые 5 минут. "
                 "VELVET, IO и GMX тоже без ключей, по стакану и свечам Binance: перевес от 2 раз, полка от 5 в пределах 0,5%, стенка от 3 не пускает, тейк 1,5%, запасной 1%, стоп 1,5%, без безубытка, оборот не важен. На бирже ничего не открывается, кроме AXIS, если он включён кнопкой на живых деньгах.")
 
     def report(self) -> List[str]:
