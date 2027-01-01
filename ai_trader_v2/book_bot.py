@@ -801,9 +801,6 @@ class BounceBot(BinanceBot):
     deposit, money, most_open = BookBot.deposit, BookBot.money, BookBot.most_open
     all_list = None  # its "По монетам" is everything there is
 
-    # owner, 01.01.2027 15:31: "if a coin caught a stop, throw it out at once", for good. Before that (15:28) those that had one.
-    REMOVED_KV = "otsk_removed"  # the ones already told about
-
     def _liquid(self, api: Any, sym: str) -> bool:
         """Owner, 01.01.2027 17:51: a coin is taken from $1M a day, looked at every time before the entry.
         A turnover that did not load: no entry."""
@@ -812,19 +809,6 @@ class BounceBot(BinanceBot):
         except Exception:  # noqa: BLE001
             logger.warning("%s: turnover of %s did not load", self.name, sym, exc_info=True)
             return False
-
-    def removed_coins(self) -> List[str]:
-        """Those told about stay out for good, also after the statistics were started anew."""
-        told = json.loads(self.journal.get_kv(self.REMOVED_KV, "") or "[]")
-        return sorted(set(told) | {s for s, c in self.coins().items() if c["ls"] + c["ss"]})
-
-    def _tell_removed(self) -> None:
-        told = set(json.loads(self.journal.get_kv(self.REMOVED_KV, "") or "[]"))
-        new = [s for s in self.removed_coins() if s not in told]
-        if new:
-            self.journal.set_kv(self.REMOVED_KV, json.dumps(sorted(told | set(new))))
-            names = ", ".join(x.removesuffix("USDT") for x in new)
-            self.send_fn(f"🚫 <b>{self.name}: убраны из работы после стопа: {len(new)}</b>\n{html.escape(names)}")
 
     def coins(self) -> Dict[str, Dict[str, Any]]:
         """The $ of a coin is what its trades gave the deposit: together they make its profit."""
@@ -856,8 +840,7 @@ class BounceBot(BinanceBot):
             self._symbols, self._symbols_at = [s for s in BOUNCE_COINS if s in live], time.monotonic()
             if not self._symbols:
                 raise RuntimeError("монеты не загрузились")
-        self._tell_removed()
-        return super().books(api, set(skip) | set(self.removed_coins()))
+        return super().books(api, skip)  # owner, 01.01.2027 18:23: a stop does not take a coin out
 
     def _judge(self, sym: str, book: Book, take_pct: float) -> Optional[Tuple[int, float, float]]:
         bids, asks = book
@@ -902,8 +885,7 @@ class BounceBot(BinanceBot):
                 "к ней (0,15%), а полка ещё стоит, входит от неё: от нижней в лонг, от верхней в шорт. Полку сняли или цена не дошла за 30 минут: входа нет. "
                 f"Стенка впереди блокирует от 5 в пределах {self.CLEAR:g}%. Тейк {pct(self.takes[0])}, стоп {pct(self.cfg.stop_pct)}. Перевес в 2 раза не нужен. "
                 "Перед каждым входом смотрит оборот монеты за сутки: меньше $1 млн, входа нет.\n"
-                f"Одна сделка на монету. Монета, поймавшая стоп, убирается из работы сразу. Если биткоин за 15 минут упал больше чем на 1%, новые лонги не открывает. "
-                + (f"Уже убраны: {len(self.removed_coins())} ({html.escape(', '.join(x.removesuffix('USDT') for x in self.removed_coins()))}). " if self.removed_coins() else "")
+                f"Одна сделка на монету. Монеты после стопа остаются в работе. Если биткоин за 15 минут упал больше чем на 1%, новые лонги не открывает. "
                 + f"Перед CPI/NFP/FOMC входов нет. "
                 "RSI 9 биткоина: выше 80 не берёт лонги, ниже 20 шорты. Сделки на бирже не открываются.")
 
