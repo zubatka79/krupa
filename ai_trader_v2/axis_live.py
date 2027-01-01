@@ -6,8 +6,12 @@ from __future__ import annotations
 import html
 import logging
 import threading
+import time
 from typing import Any, Callable, Dict
 
+from ai_trader_v2 import key_bot as KB
+from ai_trader_v2 import rule_scanner as RS
+from ai_trader_v2.main_paper import BOOK_BACK, BOOK_WALL
 from bot.bybit_client import fmt_num, round_step_down, round_tick
 
 logger = logging.getLogger(__name__)
@@ -18,12 +22,15 @@ LEVERAGE = 10
 SHARES = (0.92, 0.85, 0.75)
 NOT_ENOUGH = "110007"
 LOSS_PCT = 30.0     # owner, 05:29: "put 30" (about two stops in a row)
+# owner, 01.01.2027 17:07: on real money the way ahead has to be free of a wall up to 2% (the paper looks up to its take),
+# and take and stop are counted from the price really paid, not from the paper's price
+CLEAR = 0.02
 KV_ON, KV_BASE = "axis_live_on", "axis_live_base"
 
 
 class AxisLive:
-    def __init__(self, client: Any, journal: Any, send_fn: Callable[[str], None]) -> None:
-        self.client, self.journal, self.send_fn = client, journal, send_fn
+    def __init__(self, client: Any, journal: Any, send_fn: Callable[[str], None], api: Any = None) -> None:
+        self.client, self.journal, self.send_fn, self.api = client, journal, send_fn, api
         self._lock = threading.Lock()
 
     def is_on(self) -> bool:
@@ -48,7 +55,8 @@ class AxisLive:
 
     def status(self) -> str:
         state = "ВКЛЮЧЁН" if self.is_on() else "выключен"
-        return (f"🔴 <b>AXIS на живых деньгах: {state}</b>\nВсе свободные деньги счёта, плечо {LEVERAGE}, тейк и стоп стоят на Bybit. "
+        return (f"🔴 <b>AXIS на живых деньгах: {state}</b>\nВсе свободные деньги счёта, плечо {LEVERAGE}, тейк и стоп стоят на Bybit "
+                f"и считаются от цены покупки. Не входит, если стенка ближе {CLEAR * 100:g}%. "
                 f"Стоп торговли AXIS: минус {LOSS_PCT:g}% от денег на счёте при включении.")
 
     def check_limit(self) -> bool:
@@ -76,6 +84,37 @@ class AxisLive:
         if resp.get("retCode") != 0:
             raise RuntimeError(f"{resp.get('retMsg')} (ErrCode: {resp.get('retCode')})")
 
+    def _wall(self, side: int) -> float:
+        """The biggest order in the way within CLEAR, in usual orders."""
+        api = self.api or RS.BybitPublic(5)
+        walls = KB.book_lean(api, SYMBOL, CLEAR, side, BOOK_BACK)[2]
+        return walls[0 if side > 0 else 1]
+
+    def _from_fill(self, side: int, take_part: float, stop_part: float, tick: float) -> Any:
+        """Moves take and stop to stand from the price of the open position: (price, take, stop), or None if that failed."""
+        try:
+            for _ in range(5):
+                held = self.client.get_positions(SYMBOL)
+                paid = float(held[0].get("avgPrice") or 0) if held else 0.0
+                if paid > 0:
+                    break
+                time.sleep(0.5)
+            else:
+                return None
+            take = round_tick(paid * (1 + side * take_part), tick)
+            stop = round_tick(paid * (1 - side * stop_part), tick)
+            resp = self.client._require_private().set_trading_stop(
+                category="linear", symbol=SYMBOL, positionIdx=0, tpslMode="Full", takeProfit=fmt_num(take),
+                stopLoss=fmt_num(stop), slTriggerBy="MarkPrice")
+            if resp.get("retCode") not in (0, 34040):  # 34040 = not modified
+                raise RuntimeError(f"{resp.get('retMsg')} (ErrCode: {resp.get('retCode')})")
+            return paid, take, stop
+        except Exception as exc:
+            if "34040" in str(exc):
+                return paid, take, stop
+            logger.error("AXIS live: take and stop not moved: %s", exc)
+            return None
+
     def enter(self, trade: Dict[str, Any]) -> bool:
         """A market order to the side of the paper trade, with its take and stop on the exchange. Never raises; only a refusal for lack of money is sent again, smaller."""
         with self._lock:
@@ -85,8 +124,13 @@ class AxisLive:
                     return False
                 if self.client.get_positions(SYMBOL):
                     return False  # one AXIS trade at a time
+                side = int(trade["side"])
+                wall = self._wall(side)  # unknown book: it raises, and no order is sent
+                if wall >= BOOK_WALL:
+                    self.send_fn(f"⚠️ AXIS живой: не вошёл, впереди в пределах {CLEAR * 100:g}% стенка.")
+                    return False
                 spec = self.client.get_instrument_specs_for_symbols([SYMBOL])[SYMBOL]
-                price, side = float(trade["entry"]), int(trade["side"])
+                price = float(trade["entry"])
                 free = float(self.client.get_wallet_balance()["available"])
                 self.client.ensure_isolated_margin_and_leverage(SYMBOL, LEVERAGE)
                 take, stop = round_tick(float(trade["take"]), spec.tick_size), round_tick(float(trade["stop"]), spec.tick_size)
@@ -102,8 +146,11 @@ class AxisLive:
                         if NOT_ENOUGH not in str(exc) or share == SHARES[-1]:
                             raise
                         logger.warning("AXIS live: %.0f%% of $%.2f refused, trying less", share * 100, free)
-                self.send_fn(f"🔴 <b>AXIS живой: {'лонг' if side > 0 else 'шорт'}</b> на ${qty * price:.0f}, плечо {LEVERAGE}. "
-                             f"Вход около {price:.4f}, тейк {take:.4f}, стоп {stop:.4f}.")
+                moved = self._from_fill(side, abs(float(trade["take"]) / price - 1), abs(float(trade["stop"]) / price - 1), spec.tick_size)
+                paid, take, stop = moved or (price, take, stop)
+                self.send_fn(f"🔴 <b>AXIS живой: {'лонг' if side > 0 else 'шорт'}</b> на ${qty * paid:.0f}, плечо {LEVERAGE}. "
+                             f"Вход {'' if moved else 'около '}{paid:.4f}, тейк {take:.4f}, стоп {stop:.4f}."
+                             + ("" if moved else " ⚠️ Тейк и стоп остались от цены бота, а не от покупки."))
                 return True
             except Exception as exc:
                 logger.error("AXIS live entry failed: %s", exc)
