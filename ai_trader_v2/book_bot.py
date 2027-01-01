@@ -51,18 +51,14 @@ MIKS2 = KB.Variant(KB.PACKS_FILE, "miks2_on", "miks2_slot", "miks2_open", "miks2
 BINANCE = KB.Variant(KB.PACKS_FILE, "bin_on", "bin_slot", "bin_open", "bin_done", "bin_report", "bin_error",
                      "Binance, только стакан, тейк 1,5%", "📙", tf=5, leverage=15, stake=2.0)  # $2 a trade: owner, 30.12 21:47
 # owner, 31.12 19:28: a bot of its own for the coins that bounced off their shelf. Its group: /otskok. Paper only.
-# owner, 01.01.2027 16:50: everything started anew (new lists of trades), $400, 10% a trade, leverage 10
-BOUNCE = KB.Variant(KB.PACKS_FILE, "otsk_on", "otsk_slot", "otsk_open_2", "otsk_done_2", "otsk_report", "otsk_error",
+# owner, 01.01.2027 16:50 and again 17:21: everything started anew (new lists of trades), $400, 10% a trade, leverage 10
+BOUNCE = KB.Variant(KB.PACKS_FILE, "otsk_on", "otsk_slot", "otsk_open_3", "otsk_done_3", "otsk_report", "otsk_error",
                     "Binance, отскок от полки, тейк 1,5%", "🏓", tf=5, leverage=10)
-# the coins of the check of 31.12 18:24-19:25: the price came to the shelf, turned and made 1.5%, and never lost 1.5% through it
+# owner, 01.01.2027 17:19: the whole list replaced by 50 coins of the night scan (31.12 19:32 - 01.01 11:55) with shelf 4
+# and wall 5: 2 takes or more and not one stop
 BOUNCE_COINS = tuple(x + "USDT" for x in (
-    "WLD TRUMP HANA FARTCOIN PONS VIRTUAL ZEN PIPPIN RESOLV FIGHT HAEDAL BLUR OPN AIO ACH AGT AKT APR ARIA ARKM BIO BLUAI BMT BREV CC "
-    "CETUS CHILLGUY COW CYS DEXE DODOX EDGE ENJ F FHE G GMX H HEMI ICNT KMNO LIGHT MAGIC MMT MON NAORIS ONE OPG PHA PLAY PRL RAVE REZ "
-    "SHELL SYN TOSHI US VET WET ZKP "
-    # owner, 01.01.2027 16:10: from the night scan, 3 takes or more and not one stop
-    "BICO JELLYJELLY DOS TOWNS 1000CAT IRYS SUPER TAC ARX "
-    # owner, 01.01.2027 16:49: the rest from the scan with shelf 4 and wall 3, 2 takes or more and not one stop
-    "ESP SOPH MAV Q RONIN BIRB SPACE TLM VANA SIGN XAN ATH NEIRO COLLECT TA GWEI").split())
+    "4 ARX AXS BANANAS31 BIRB BMT BREV CHR COLLECT DEXE DIA DOS EIGEN ESP ETHFI EVAA FET FOGO GWEI HANA HEMI HUMA JASMY JUP MORPHO "
+    "NEIRO OP PENGU PYTH Q RSR SANTOS SEI SIGN SOPH SUPER SYN SYRUP TA THE TLM TOWNS TST UAI USELESS VANA VELVET XAN XVG YGG").split())
 
 # owner, 31.12 23:31: a robot as in the video he found, on Binance and on paper. Its group: /obem.
 SURGE = KB.Variant(KB.PACKS_FILE, "obem_on", "obem_slot", "obem_open", "obem_done", "obem_report", "obem_error",
@@ -781,18 +777,19 @@ class BinanceBot(BookBot):
 class BounceBot(BinanceBot):
     """Owner, 31.12 19:28: the rule by which BOUNCE_COINS worked. The shelf is the biggest order within half a percent on the side
     with more money. It is remembered; once the price has come to it and it still stands, the trade goes away from it: up from
-    a shelf below, down from one above. Shelf 4 since 01.01 16:49 (3, 5, 10 before), wall 3 up to the take (his word), take and stop 1.5%."""
+    a shelf below, down from one above. Shelf 4, wall 5 up to CLEAR (01.01 17:20), take and stop 1.5%."""
     name = "ОТСКОК"
     own = BOUNCE
-    shelf, wall, more = 4.0, 3.0, 0.0  # owner, 01.01.2027 16:49: the shelf from 4 (3, then 5 from 16:13, 10 from 16:19)
+    shelf, wall, more = 4.0, 5.0, 0.0  # owner, 01.01.2027: the shelf from 4 since 16:49 (3, 5, 10 before), the wall from 5 since 17:20 (3)
     volume_from = 0.0
     SPARE_TAKE = 0.0
+    CLEAR = 2.0              # owner, 01.01.2027 17:19: no wall ahead up to 2% (it was up to the take)
     BTC_DROP = 1.0           # owner, 01.01.2027 16:05: bitcoin down more than 1% in 15 minutes: no new longs
     NEAR = 0.0015            # the price has come to the shelf; one seen first this near is not waited for
     WAIT_MS = 30 * 60_000    # as in the check: a shelf the price has not reached by then is forgotten
     banned = removed = frozenset()  # "all these coins", the ones he had switched off on the other bots too
     out_since, since_text = 0, "С ЗАПУСКА"
-    coins_kv, ALL_KV, ALL_SENT = "otsk_coins_3", "otsk_coins_all_2", "otsk_all_sent"
+    coins_kv, ALL_KV, ALL_SENT = "otsk_coins_4", "otsk_coins_all_3", "otsk_all_sent"
     count_no = 3  # the coins counted again at the stake of Микс
     # owner, 31.12 19:55: 10% of the deposit a trade, leverage 15, no limit on the open ones, as on Микс
     deposit, money, most_open = BookBot.deposit, BookBot.money, BookBot.most_open
@@ -862,7 +859,7 @@ class BounceBot(BinanceBot):
             if stands and away > 0 and now - seen <= self.WAIT_MS:
                 if away > self.NEAR:
                     return None
-                rows, reach = asks if side > 0 else bids, take_pct / 100
+                rows, reach = asks if side > 0 else bids, max(take_pct, self.CLEAR) / 100
                 if not any(side * (p / mid - 1) >= reach for p, _q in rows):
                     return None  # the book ends before the take: the way is not seen
                 if max((p * q for p, q in rows if side * (p / mid - 1) <= reach + 1e-12), default=0.0) >= self.wall * usual:
@@ -883,10 +880,10 @@ class BounceBot(BinanceBot):
         return entered
 
     def panel_head(self) -> str:
-        return (f"{self.variant.mark} <b>ОТСКОК: бумажный бот на Binance</b>\n{len(BOUNCE_COINS)} монет, которые отскочили от полки на 1,5% (проверка 31.12 и ночной скан). "
+        return (f"{self.variant.mark} <b>ОТСКОК: бумажный бот на Binance</b>\n{len(BOUNCE_COINS)} монет из ночного скана: два тейка и больше, ни одного стопа. "
                 "Полка: самая крупная заявка не дальше 0,5% от цены, от 4 обычных, на той стороне, где денег больше. Бот её запоминает, и когда цена подошла "
                 "к ней (0,15%), а полка ещё стоит, входит от неё: от нижней в лонг, от верхней в шорт. Полку сняли или цена не дошла за 30 минут: входа нет. "
-                f"Стенка впереди блокирует от 3 на всём пути до тейка. Тейк {pct(self.takes[0])}, стоп {pct(self.cfg.stop_pct)}. Перевес в 2 раза не нужен.\n"
+                f"Стенка впереди блокирует от 5 в пределах {self.CLEAR:g}%. Тейк {pct(self.takes[0])}, стоп {pct(self.cfg.stop_pct)}. Перевес в 2 раза не нужен.\n"
                 f"Одна сделка на монету. Монета, поймавшая стоп, убирается из работы сразу. Если биткоин за 15 минут упал больше чем на 1%, новые лонги не открывает. "
                 + (f"Уже убраны: {len(self.removed_coins())} ({html.escape(', '.join(x.removesuffix('USDT') for x in self.removed_coins()))}). " if self.removed_coins() else "")
                 + f"Перед CPI/NFP/FOMC входов нет. "
