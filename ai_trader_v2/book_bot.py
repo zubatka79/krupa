@@ -59,7 +59,9 @@ BOUNCE_COINS = tuple(x + "USDT" for x in (
     "CETUS CHILLGUY COW CYS DEXE DODOX EDGE ENJ F FHE G GMX H HEMI ICNT KMNO LIGHT MAGIC MMT MON NAORIS ONE OPG PHA PLAY PRL RAVE REZ "
     "SHELL SYN TOSHI US VET WET ZKP "
     # owner, 01.01.2027 16:10: from the night scan, 3 takes or more and not one stop
-    "BICO JELLYJELLY DOS TOWNS 1000CAT IRYS SUPER TAC ARX").split())
+    "BICO JELLYJELLY DOS TOWNS 1000CAT IRYS SUPER TAC ARX "
+    # owner, 01.01.2027 16:49: the rest from the scan with shelf 4 and wall 3, 2 takes or more and not one stop
+    "ESP SOPH MAV Q RONIN BIRB SPACE TLM VANA SIGN XAN ATH NEIRO COLLECT TA GWEI").split())
 
 # owner, 31.12 23:31: a robot as in the video he found, on Binance and on paper. Its group: /obem.
 SURGE = KB.Variant(KB.PACKS_FILE, "obem_on", "obem_slot", "obem_open", "obem_done", "obem_report", "obem_error",
