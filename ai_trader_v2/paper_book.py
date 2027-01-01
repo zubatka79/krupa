@@ -67,6 +67,8 @@ def step_level(best: float, steps: Any) -> Optional[float]:
     """Where the way out stands, % from the entry, once the price has been best % in plus. steps = [first at, first to, trail
     from, up]: at +1 it goes to +0.5; the trail is on from +1.5, and every whole percent above it adds 0.5: +2.5 -> +2,
     +3.5 -> +2.5, +4.5 -> +3."""
+    if len(steps) == 2:  # a plain trail [from, behind]: on from +5% at zero, then 5% below the best price
+        return max(((1 + best / 100) * (1 - steps[1] / 100) - 1) * 100, 0.0) if best >= steps[0] - 1e-9 else None
     first_at, first_to, trail_from, up = steps
     n = math.floor(best - trail_from + 1e-9)
     return trail_from + up * n if n >= 1 else first_to if best >= first_at - 1e-9 else None

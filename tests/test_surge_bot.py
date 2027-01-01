@@ -40,7 +40,7 @@ def test_a_long_on_the_surge_of_the_volume():
     b = bot(sent)
     assert b.run(SLOT + 20_000) == ["GOODUSDT"]
     t = b.book.open()[0]
-    assert (t["side"], t["sl"], t["steps"]) == (1, 2.0, [1.0, 0.5, 1.5, 0.5]) and t["vol"] > 100 and t["entry"] == 102.02
+    assert (t["side"], t["sl"], t["steps"]) == (1, 2.0, [5.0, 5.0]) and t["vol"] > 100 and t["entry"] == 102.02
     assert "binance.com/en/futures/GOODUSDT" in sent[0] and "объём" in sent[0]
     assert b.run(SLOT + 80_000) == [] and len(b.book.open()) == 1
 
@@ -103,14 +103,24 @@ def test_minutes_what_was_before_the_entry_and_the_moved_one_is_kept():
     assert abs(book.open()[0]["stop"] - 102.0) < 1e-9 and book.open()[0]["trailed"]
 
 
-def test_the_first_trades_go_by_the_steps_too():
+def test_the_wide_trail_lets_the_price_breathe():
+    w = [5.0, 5.0]
+    assert [PB.step_level(x, w) for x in (1.0, 4.9, 5.0)] == [None, None, 0.0]
+    assert [round(PB.step_level(x, w), 2) for x in (10.0, 20.0, 50.0)] == [4.5, 14.0, 42.5]
+    t = {**long(), "steps": w}
+    assert PB.follow(t, candles((100, 104.9, 98.5, 99)), M5) is None and t["stop"] == 98.0
+    k = candles((0, 0, 0, 0), (99, 110, 99, 109.5), (109.5, 110, 104, 104.2))
+    done = PB.follow(t, k, M5)
+    assert (done["win"], done["tp"]) == (1, 4.5)
+
+
+def test_the_open_trades_go_by_the_present_trail_and_keep_their_stop():
     b = bot()
     b.run(SLOT + 20_000)
     row = b.book.open()[0]
-    row.pop("steps")
-    b.journal.set_kv(b.book.kv_open, json.dumps([{**row, "trail": [8.0, 4.0], "peak": 103.0}]))
+    b.journal.set_kv(b.book.kv_open, json.dumps([{**row, "steps": STEPS, "stop": 102.53, "trailed": True}]))
     again = BB.SurgeBot(b.cfg, b.journal, print, api=b.api).book.open()[0]
-    assert again["steps"] == STEPS and "trail" not in again and "peak" not in again
+    assert again["steps"] == [5.0, 5.0] and again["stop"] == 102.53 and again["trailed"]
 
 
 def test_its_group_money_and_texts():
@@ -121,7 +131,7 @@ def test_its_group_money_and_texts():
     b.settle()
     text = b.stats()
     assert "в плюс 1, в минус 8" in text and "+20.0%" in text and b.thrown() == b.throw_out(NOW) == {}
-    assert "10% депозита, плечо 15" in b.money() and "трейл на +2,5%" in b.panel_head() and "монет" in b.status()
+    assert "10% депозита, плечо 15" in b.money() and "на 5% ниже самой высокой" in b.panel_head() and "в 100 раз" in b.panel_head() and "монет" in b.status()
     assert ("/obem", "obem_chat_id", "key_bot_surge") in TG.KEY_GROUPS
     for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
         assert json.loads(KB.PACKS_FILE.with_name(name).read_text())["key_bot_surge"]["stop_pct"] == 2.0
