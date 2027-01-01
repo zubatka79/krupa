@@ -650,6 +650,21 @@ class BookBot2(BookBot):
                 f"стоп {pct(self.cfg.stop_pct)}, полка позади (в пределах 0,5%) от 5 обычных заявок, стенка впереди блокирует от 3. Лимита на движение монеты за сутки нет, дёрганые берёт. После стопа бана нет, монета, у которой стопов больше {self.OUT_SHARE * 100:.0f}% от всех сделок, выкидывается (кроме AXIS). AXIS с 5:00 до 6:30 по Варшаве не входит. RSI 9 биткоина: выше 80 не берёт лонги, ниже 20 шорты. Сделки на бирже не открываются.")
 
 
+BIG_TIMES, BIG_NEAR = 100.0, 0.002  # owner, 01.01.2027 01:31: an order 100 times the usual one within 0.2% of the price
+
+
+def big_order(book: Optional[Book]) -> Optional[Tuple[int, float, float]]:
+    """(side, how many times the usual order, its price): +1 is a buy order below the price, -1 a sell order above it. The bigger one when there are both."""
+    if not book or not book[0] or not book[1]:
+        return None
+    bids, asks = book
+    mid = (max(p for p, _q in bids) + min(p for p, _q in asks)) / 2
+    usual = sum(p * q for p, q in bids + asks) / len(bids + asks)
+    near = [(p * q, side, p) for side, rows in ((1, bids), (-1, asks)) for p, q in rows if abs(p / mid - 1) <= BIG_NEAR + 1e-12]
+    money, side, price = max(near, default=(0.0, 0, 0.0))
+    return (side, money / usual, price) if usual > 0 and money >= BIG_TIMES * usual else None
+
+
 class BinanceBot(BookBot):
     """The rules of "Микс" on Binance USDT futures: the books, the candles and Bitcoin's RSI are Binance's own."""
     name = "BINANCE"
@@ -657,6 +672,14 @@ class BinanceBot(BookBot):
     take_price = True
     own: KB.Variant = BINANCE
     banned = removed = frozenset()  # owner, 31.12 20:25: the coins switched off on Bybit are free here, the books of Binance are others
+    big: Dict[str, float] = {}  # shared: coins in whose book a big order has just been seen (coin: when); SurgeBot enters by them
+
+    @staticmethod
+    def _one(api: Any, symbol: str) -> Optional[Book]:
+        book = BookBot._one(api, symbol)
+        if big_order(book):
+            BinanceBot.big[symbol] = time.time()
+        return book
 
     def __init__(self, cfg: KB.KeyConfig, journal: Any, send_fn: Callable[[str], None],
                  news_pause: Optional[Callable[[datetime], bool]] = None, api: Any = None,
@@ -818,6 +841,9 @@ class SurgeBot(BinanceBot):
     the price rose by RISE percent, no more: what has flown away is not chased. Longs only. No take: the stop
     stays at 2% until +5%, goes to zero there and then follows 5% below the best price (owner, 01.01.2027 01:25: "let it breathe";
     the year at a surge of 100: 50 trades, 14 in plus, $400 -> $727 counted carefully, $325 by the narrow steps he had before).
+    A second way in (owner, 01.01.2027 01:31): an order BIG_TIMES the usual one within BIG_NEAR of the price, the trade goes the way
+    of the order, long from a buy order, short from a sell order, at once and with the same way out. The books are those that the
+    bot of /binance reads anyway: a round of its own would take the limit of Binance from the others. Not checked on the past.
     The numbers are from the check on 145 coins of Bybit, a year to 27.12.2026 (0.05% worse price and the fees of Binance taken):
     990 variants, 40 with a plus both in the first 7 months and in the last 5; the best, with a stop 4% behind from +8% (not his steps), +0.33% and +0.52% a trade, 478 trades,
     one in five in plus, the five best trades made almost all of it. A surge of 3-10 times lost everywhere, so did shorts."""
@@ -827,6 +853,7 @@ class SurgeBot(BinanceBot):
     SURGE_X, RISE, STEPS = 100.0, (1.0, 3.0), (5.0, 5.0)
     MAX_SPREAD = 0.3       # % between the best bid and ask: the entry would lose it at once
     LATE_MS = 200_000      # a candle closed longer ago is not entered any more
+    BIG_SEC = 60.0         # a big order seen longer ago is not looked at any more
     volume_from = SPARE_TAKE = 0.0
     out_since, since_text = 0, "С ЗАПУСКА"
     coins_kv, ALL_KV, ALL_SENT = "obem_coins", "obem_coins_all", "obem_all_sent"
@@ -862,16 +889,58 @@ class SurgeBot(BinanceBot):
             logger.info("Surge bot %s: %s", sym, exc)
             return None
 
+    def tick(self, now_ms: int) -> bool:
+        if self.big:  # a big order has just been seen: not waiting for the next minute
+            self._last = 0
+        return super().tick(now_ms)
+
+    def _trade(self, sym: str, side: int, book: Book, name: str, at: int, **more: Any) -> Optional[Dict[str, Any]]:
+        bid, ask = max(p for p, _q in book[0]), min(p for p, _q in book[1])
+        if (ask / bid - 1) * 100 > self.MAX_SPREAD:
+            return None  # a wide gap: the entry would lose it at once
+        price = ask if side > 0 else bid
+        t = PB.trade(sym, side, 5, name, at, price, price * (11 if side > 0 else 0.01), price * (1 - side * self.cfg.stop_pct / 100),
+                     leg=0, at=at, steps=list(self.STEPS), **more)
+        t["next"] = at // M5_MS * M5_MS
+        return t
+
+    def _tell(self, trades: List[Dict[str, Any]], now_ms: int) -> None:
+        self.book.add(trades)
+        when = datetime.fromtimestamp(now_ms / 1000, tz=RS.WARSAW).strftime("%d.%m %H:%M")
+        lines = [f"{'🟢 лонг' if t['side'] > 0 else '🔴 шорт'} {RS._link(t['s'])} <code>{RS._px(t['entry'])}</code> · {t['name']} · стоп {RS._px(t['stop'])}, трейл с +5%" for t in trades]
+        for i in range(0, len(lines), 20):
+            self.send_fn("\n".join([f"{self.variant.mark} <b>{when}</b> · объём · входов {len(lines)} · на бумаге"] + lines[i:i + 20]))
+
+    def _orders(self, api: Any, now_ms: int, started: float) -> List[str]:
+        """In by the big orders seen since the last time. The book is read again first: the order has to stand there still."""
+        seen = [(s, BinanceBot.big.pop(s, 0.0)) for s in list(BinanceBot.big)]
+        busy, trades = {t["s"] for t in self.book.open()}, []
+        for sym, when in seen:
+            if sym in busy or time.time() - when > self.BIG_SEC:
+                continue
+            book = BookBot._one(api, sym)
+            got = big_order(book)
+            if got:
+                t = self._trade(sym, got[0], book, f"заявка ×{got[1]:.0f}", now_ms + int((time.time() - started) * 1000), big=round(got[1], 1))
+                trades += [t] if t else []
+        if trades:
+            self._tell(trades, now_ms)
+        return [t["s"] for t in trades]
+
     def _look(self, now_ms: int, fresh: bool = True) -> List[str]:
         api = self.api
         started, slot = time.time(), now_ms // M5_MS * M5_MS
         self.book.advance(api, slot)
+        quiet = bool(self.news_pause and self.news_pause(datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc)))
+        if quiet:
+            BinanceBot.big.clear()
+        entered = self._orders(api, now_ms, started)
         if slot <= self._seen or now_ms - slot > self.LATE_MS:
-            return []
+            return entered
         report = {"slot": now_ms, "paused": False, "checked": 0, "allowed": 0, "signals": 0, "stop": [False, False], "sec": 0}
-        if self.news_pause and self.news_pause(datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc)):
+        if quiet:
             self.journal.set_kv(self.variant.report, json.dumps({**report, "paused": True}))
-            return []
+            return entered
         if not self._symbols or time.monotonic() - self._symbols_at > SYMBOLS_SEC:
             self._symbols, self._symbols_at = list(api.symbols()), time.monotonic()
         turn, busy = api.turnovers(), {t["s"] for t in self.book.open()}
@@ -881,39 +950,31 @@ class SurgeBot(BinanceBot):
         self._seen = slot
         with ThreadPoolExecutor(max(self.cfg.workers, 1)) as pool:
             found = sorted((x for x in pool.map(lambda s: self._surge(api, s, slot, turn[s]), coins) if x), key=lambda x: -x[1])
-        trades, lines = [], []
+        trades = []
         for sym, times, close in found:
-            book = self._one(api, sym)
-            if not book or not book[0] or not book[1]:
-                continue
-            bid, ask = max(p for p, _q in book[0]), min(p for p, _q in book[1])
-            if (ask / bid - 1) * 100 > self.MAX_SPREAD or abs(ask / close - 1) * 100 > self.cfg.stop_pct / 2:
-                continue  # a wide gap, or the price has already left the close it was judged by
-            at = now_ms + int((time.time() - started) * 1000)
-            stop = ask * (1 - self.cfg.stop_pct / 100)
-            t = PB.trade(sym, 1, 5, f"объём ×{times:.0f}", at, ask, ask * 11, stop, leg=0, at=at, vol=round(times, 1), steps=list(self.STEPS))
-            t["next"] = at // M5_MS * M5_MS
-            trades.append(t)
-            lines.append(f"🟢 лонг {RS._link(sym)} <code>{RS._px(ask)}</code> · объём ×{times:.0f} · стоп {RS._px(stop)}, трейл с +5%")
-        self.book.add(trades)
-        when = datetime.fromtimestamp(now_ms / 1000, tz=RS.WARSAW).strftime("%d.%m %H:%M")
-        for i in range(0, len(lines), 20):
-            self.send_fn("\n".join([f"{self.variant.mark} <b>{when}</b> · объём · входов {len(lines)} · на бумаге"] + lines[i:i + 20]))
+            book = BookBot._one(api, sym)
+            if not book or not book[0] or not book[1] or abs(min(p for p, _q in book[1]) / close - 1) * 100 > self.cfg.stop_pct / 2:
+                continue  # no book, or the price has already left the close it was judged by
+            t = self._trade(sym, 1, book, f"объём ×{times:.0f}", now_ms + int((time.time() - started) * 1000), vol=round(times, 1))
+            trades += [t] if t else []
+        self._tell(trades, now_ms)
         self.journal.set_kv(self.variant.report, json.dumps({**report, "checked": len(coins), "allowed": len(found), "signals": len(trades), "sec": int(time.time() - started)}))
         self.journal.set_kv(self.variant.error, "")
-        return [t["s"] for t in trades]
+        return entered + [t["s"] for t in trades]
 
     def status(self) -> str:
         return super().status().replace("стаканов", "монет").replace("подошли", "всплесков")
 
     def stats(self) -> str:
         coins, dep = self.coins(), self.deposit()
-        wins, stops, hand = (sum(c[k] for c in coins.values()) for k in ("lt", "ls", "hand"))
+        wins, stops, hand = (sum(c[k] for c in coins.values() for k in ks) for ks in (("lt", "st"), ("ls", "ss"), ("hand",)))
         done = [r for r in self.paper()[1] if not r.get("manual")]
         mean = lambda rows, k: sum(r[k] for r in rows) / len(rows) if rows else 0.0
         up, down = [r for r in done if r["win"]], [r for r in done if not r["win"]]
+        way = lambda rows: f"в плюс {sum(r['win'] for r in rows)}, в минус {sum(not r['win'] for r in rows)}"
         return "\n".join([f"📊 <b>ИТОГИ {self.name} (на бумаге)</b>", f"Стоп {pct(self.cfg.stop_pct)}, на +5% встаёт в ноль, дальше идёт на 5% ниже вершины. Комиссии уже вычтены из депозита.", "",
                           f"Закрыто {wins + stops}: в плюс {wins}, в минус {stops}. Ещё открыто {self.coins_open()}",
+                          f"По объёму: {way([r for r in done if 'big' not in r])}", f"По большой заявке: {way([r for r in done if 'big' in r])}",
                           f"Средний плюс: +{mean(up, 'tp'):.1f}%", f"Средний минус: −{mean(down, 'sl'):.1f}%",
                           f"Лучшая сделка: +{max((r['tp'] for r in up), default=0.0):.1f}%",
                           f"Депозит: ${dep:.2f} ({(dep / KB.DEPOSIT - 1) * 100:+.2f}%)", f"Монет со сделками: {len(coins)}"] + ([f"Закрыто вручную: {hand}"] if hand else []))
@@ -921,13 +982,15 @@ class SurgeBot(BinanceBot):
     def panel_head(self) -> str:
         return (f"{self.variant.mark} <b>ОБЪЁМ: бумажный бот на Binance</b>\n\n"
                 "<b>Вход</b>\n"
-                "Каждые 5 минут смотрит все монеты Binance с оборотом от миллиона. Полок и стенок нет.\n"
-                f"Входит в лонг, если за 5 минут прошло в {self.SURGE_X:g} раз больше денег, чем обычно, и цена выросла на {self.RISE[0]:g}-{self.RISE[1]:g}%. Шортов нет.\n\n"
+                "Смотрит все монеты Binance с оборотом от миллиона. Входит в двух случаях:\n"
+                f"• <b>Объём.</b> За 5 минут прошло в {self.SURGE_X:g} раз больше денег, чем обычно, и цена выросла на {self.RISE[0]:g}-{self.RISE[1]:g}%. Это лонг. Проверяет каждые 5 минут.\n"
+                f"• <b>Большая заявка.</b> В стакане стоит заявка в {BIG_TIMES:g} раз больше обычной, не дальше {pct(BIG_NEAR * 100)} от цены. Большая покупка снизу: лонг. Большая продажа сверху: шорт. "
+                "Входит сразу, как увидел, но сначала проверяет, что заявку не сняли. Стаканы берёт у бота /binance, он обходит все монеты за 3-5 минут; если тот бот выключен, заявок не видно.\n\n"
                 "<b>Выход</b>\n"
                 f"1) Вошли: стоп −{pct(self.cfg.stop_pct)}\n"
                 "2) Пока цена не дошла до +5%, ничего не трогаем\n"
                 "3) Дошла до +5%: включился трейл, стоп встал в ноль\n"
-                "4) Дальше трейл идёт за ценой, на 5% ниже самой высокой. Цена +10%: трейл на +4,5%, цена +20%: на +14%, цена +50%: на +42,5%\n"
+                "4) Дальше трейл идёт за ценой, на 5% ниже самой высокой (в шорте зеркально). Цена +10%: трейл на +4,5%, цена +20%: на +14%, цена +50%: на +42,5%\n"
                 "Назад не отходит. Тейка нет: выходим по трейлу, когда цена пошла обратно.\n\n"
                 "<b>Остальное</b>\n"
                 f"Не берёт, если между покупкой и продажей больше {pct(self.MAX_SPREAD)}. Одна сделка на монету. Перед CPI/NFP/FOMC входов нет. Сделки на бирже не открываются.")
