@@ -129,3 +129,23 @@ def test_a_coin_that_hits_a_stop_leaves_the_work_at_once_and_the_coins_add_up_to
     assert "Уже убраны: 1 (WLD)" in b.panel_head() and "10% депозита" in b.coins_list()[1]
     b.journal.set_kv(b.book.kv_done, json.dumps(b.book.done() + [row("HAEDALUSDT", 4, 0)]))  # a later stop too
     assert b.removed_coins() == ["HAEDALUSDT", COIN]
+
+
+def test_no_new_longs_while_bitcoin_has_fallen_more_than_one_percent_in_15_minutes():
+    class Falling(Moving):
+        last = 98.9
+
+        def get(self, url, params=None, timeout=0):
+            got = super().get(url, params, timeout)
+            if url.endswith("klines") and params["interval"] == "1m" and params["symbol"] == KB.BTC:
+                got.body = [[*x[:4], "100", *x[5:]] for x in got.body[:-1]] + [[*got.body[-1][:4], str(self.last), *got.body[-1][5:]]]
+            return got
+
+    for last, entered in ((98.9, []), (99.1, ["HAEDALUSDT", COIN])):
+        session = Falling()
+        session.last = last
+        b = bot(api=BP.BinancePublic(session))
+        b.run(NOW)
+        session.mid = 99.7
+        assert sorted(b.run(NOW + 60_000)) == entered
+        assert ("лонги не открываем" in b.status()) == (not entered)
