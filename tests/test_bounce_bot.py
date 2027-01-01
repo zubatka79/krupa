@@ -88,7 +88,7 @@ def test_a_whole_look_takes_only_the_chosen_coins_and_one_trade_a_shelf():
 
 
 def test_its_coins_records_and_group():
-    assert len(BB.BOUNCE_COINS) == len(set(BB.BOUNCE_COINS)) == 60
+    assert len(BB.BOUNCE_COINS) == len(set(BB.BOUNCE_COINS)) == 69
     vs = (BB.MIKS, BB.MIKS2, BB.BINANCE, BB.BOUNCE)
     assert len({v.open for v in vs}) == len({v.done for v in vs}) == len({v.on for v in vs}) == 4
     bots = (BB.BookBot, BB.BookBot2, BB.BinanceBot, BB.BounceBot)
@@ -101,7 +101,7 @@ def test_its_coins_records_and_group():
     b = bot()
     ui = TG.VikaTelegramUI.__new__(TG.VikaTelegramUI)
     kb = str(ui._keys_kb(b))
-    assert "key_coins" in kb and "key_all" not in kb and "60 монет" in b.panel_head() and "10% депозита, плечо 15" in b.money() and "без ограничения" in b.money()
+    assert "key_coins" in kb and "key_all" not in kb and "69 монет" in b.panel_head() and "10% депозита, плечо 15" in b.money() and "без ограничения" in b.money()
 
 
 def test_a_tenth_of_the_deposit_goes_into_a_trade_and_no_limit():

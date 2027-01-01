@@ -57,7 +57,9 @@ BOUNCE = KB.Variant(KB.PACKS_FILE, "otsk_on", "otsk_slot", "otsk_open", "otsk_do
 BOUNCE_COINS = tuple(x + "USDT" for x in (
     "WLD TRUMP HANA FARTCOIN PONS VIRTUAL ZEN PIPPIN RESOLV FIGHT HAEDAL BLUR OPN AIO ACH AGT AKT APR ARIA ARKM BIO BLUAI BMT BREV CC "
     "CETUS CHILLGUY COW CYS DEXE DODOX EDGE ENJ F FHE G GMX H HEMI ICNT KMNO LIGHT MAGIC MMT MON NAORIS ONE OPG PHA PLAY PRL RAVE REZ "
-    "SHELL SYN TOSHI US VET WET ZKP").split())
+    "SHELL SYN TOSHI US VET WET ZKP "
+    # owner, 01.01.2027 16:10: from the night scan, 3 takes or more and not one stop
+    "BICO JELLYJELLY DOS TOWNS 1000CAT IRYS SUPER TAC ARX").split())
 
 # owner, 31.12 23:31: a robot as in the video he found, on Binance and on paper. Its group: /obem.
 SURGE = KB.Variant(KB.PACKS_FILE, "obem_on", "obem_slot", "obem_open", "obem_done", "obem_report", "obem_error",
@@ -876,7 +878,7 @@ class BounceBot(BinanceBot):
         return entered
 
     def panel_head(self) -> str:
-        return (f"{self.variant.mark} <b>ОТСКОК: бумажный бот на Binance</b>\n{len(BOUNCE_COINS)} монет, которые 31.12 отскочили от полки на 1,5%. "
+        return (f"{self.variant.mark} <b>ОТСКОК: бумажный бот на Binance</b>\n{len(BOUNCE_COINS)} монет, которые отскочили от полки на 1,5% (проверка 31.12 и ночной скан). "
                 "Полка: самая крупная заявка не дальше 0,5% от цены, от 3 обычных, на той стороне, где денег больше. Бот её запоминает, и когда цена подошла "
                 "к ней (0,15%), а полка ещё стоит, входит от неё: от нижней в лонг, от верхней в шорт. Полку сняли или цена не дошла за 30 минут: входа нет. "
                 f"Стенка впереди блокирует от 3 на всём пути до тейка. Тейк {pct(self.takes[0])}, стоп {pct(self.cfg.stop_pct)}. Перевес в 2 раза не нужен.\n"
