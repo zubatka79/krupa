@@ -95,6 +95,10 @@ class BinancePublic:
     def turnovers(self) -> Dict[str, float]:
         return {str(x["symbol"]): float(x.get("quoteVolume") or 0) for x in self._day()}
 
+    def turnover(self, symbol: str) -> float:
+        """The money traded in one coin in the last 24 hours, asked now."""
+        return float(self._ask("/fapi/v1/ticker/24hr", 1, symbol=symbol).get("quoteVolume") or 0)
+
     def day_changes(self) -> Dict[str, float]:
         return {str(x["symbol"]): float(x.get("priceChangePercent") or 0) for x in self._day()}
 

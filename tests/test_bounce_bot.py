@@ -58,6 +58,7 @@ def test_no_entry_without_the_shelf_behind_a_wall_or_too_late(monkeypatch):
 
 class Moving(Session):
     mid = 100.0
+    turnover = "5000000"
 
     def get(self, url, params=None, timeout=0):
         path = url.removeprefix(BP.BASE_URL)
@@ -65,6 +66,10 @@ class Moving(Session):
             row = lambda s: {"symbol": s, "baseAsset": s[:-4], "quoteAsset": "USDT", "contractType": "PERPETUAL", "status": "TRADING", "underlyingType": "COIN"}
             got = super().get(url, params, timeout)
             got.body["symbols"] += [row(COIN), row("MORPHOUSDT")]
+            return got
+        if path == "/fapi/v1/ticker/24hr" and (params or {}).get("symbol"):
+            got = super().get(url, params, timeout)
+            got.body = {"symbol": params["symbol"], "quoteVolume": self.turnover}
             return got
         if path == "/fapi/v1/depth":
             self.asked = (*self.asked, params["symbol"])
@@ -86,6 +91,16 @@ def test_a_whole_look_takes_only_the_chosen_coins_and_one_trade_a_shelf():
     assert len(b.book.open()) == 2 and "GOODUSDT" not in session.asked
     t = b.book.open()[0]
     assert (t["side"], t["tp"], t["sl"]) == (1, 1.5, 1.5) and "binance.com/en/futures/" in sent[0]
+
+
+def test_no_entry_while_the_coin_trades_less_than_a_million_a_day():
+    sent, session = [], Moving()
+    b = bot(sent, BP.BinancePublic(session))
+    assert b.run(NOW) == []
+    session.mid, session.turnover = 99.7, "999999"
+    assert b.run(NOW + 60_000) == [] and not b.book.open()
+    session.turnover = "1000000"  # asked anew at the next look
+    assert sorted(b.run(NOW + 120_000)) == [COIN, "MORPHOUSDT"]
 
 
 def test_its_coins_records_and_group():
