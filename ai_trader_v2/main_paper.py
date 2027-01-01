@@ -93,6 +93,7 @@ class TwoMarkets:
 
 
 class MainPaper(KB.KeyBot):
+    live: Any = None  # axis_live.AxisLive, set by the runner on a real Bybit account
     removed = frozenset(BINANCE_LEFT)  # out of the lists, the statistics and the deposit too (owner, 01:49). It has the coins of the main bot, NEAR too: the list of the key bots is not for it
 
     def __init__(self, cfg: KB.KeyConfig, journal: Any, send_fn: Any, news_pause: Any = None, api: Any = None,
@@ -128,6 +129,8 @@ class MainPaper(KB.KeyBot):
                 self._watched = now_ms // WATCH_MS
             self.recount_without_breakeven(now_ms)
             self.drop_last_stops()
+            if self.live is not None:
+                self.live.check_limit()
             if self.is_on():
                 self.look_books(now_ms)
                 self.look_binance(now_ms)
@@ -383,6 +386,10 @@ class MainPaper(KB.KeyBot):
             else:
                 found.append(row)
         self.book.add(found)
+        if self.live is not None:
+            for t in found:
+                if t["s"] in BOOK_COINS:
+                    self.live.enter(t)  # the real order of AXIS, if the owner has switched it on
         for text in KB.messages(found, slot, self.variant.mark, 15):
             self.send_fn("<b>Основной бот на бумаге</b>" + (f" · запасной вход, тейк {spare:g}%" if spare else "") + "\n" + self._links(text))
         return found
@@ -446,7 +453,7 @@ class MainPaper(KB.KeyBot):
                 f"Депозит ${KB.DEPOSIT:.0f}, сделка {SHARE * 100:.0f}%, плечо {self.variant.leverage}. Выключенные монеты тоже. Фильтры основного бота на его ключи не накладываются, сигнал берётся прямо с ключа. "
                 "После стопа по монете 72 часа без входов основных ключей (свои монеты без паузы), свои монеты закрываются через 72 часа, "
                 f"как в основном боте. AXIS без ключей, только по стакану (если {self.SPARE_LOOKS} проверки подряд до {self.cfg.take_pct:g}% мешает стенка, а до {self.SPARE_TAKE:g}% чисто, входит с тейком {self.SPARE_TAKE:g}%; после стопа паузы нет, с 5:00 до 6:30 по Варшаве новых сделок нет), её открытые сделки проверяются каждые 5 минут. "
-                "VELVET, IO и GMX тоже без ключей, по стакану и свечам Binance: перевес от 2 раз, полка от 5 в пределах 0,5%, стенка от 3 не пускает, тейк 1,5%, запасной 1%, стоп 1,5%, без безубытка, оборот не важен. На бирже ничего не открывается.")
+                "VELVET, IO и GMX тоже без ключей, по стакану и свечам Binance: перевес от 2 раз, полка от 5 в пределах 0,5%, стенка от 3 не пускает, тейк 1,5%, запасной 1%, стоп 1,5%, без безубытка, оборот не важен. На бирже ничего не открывается, кроме AXIS, если он включён кнопкой на живых деньгах.")
 
     def report(self) -> List[str]:
         """The open and the closed trades, then the deposit and what has been earned."""

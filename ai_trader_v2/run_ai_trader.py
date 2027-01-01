@@ -56,6 +56,7 @@ from ai_trader_v2 import news_watch as NW
 from ai_trader_v2 import pattern_scanner as PATS
 from ai_trader_v2 import book_bot as BOOKS
 from ai_trader_v2 import key_bot as KEYS
+from ai_trader_v2 import axis_live as AXL
 from ai_trader_v2 import main_paper as MPAPER
 from ai_trader_v2 import reversal_scanner as RS
 from ai_trader_v2 import rule_scanner as RULES
@@ -533,6 +534,8 @@ class VikaRunner:
         self.main_paper = MPAPER.MainPaper(KEYS.KeyConfig.from_cfg(cfg.get("main_paper")), self.journal, send_fn=lambda text: self.tg.send_paper(text),
                                            news_pause=lambda t: self.macro_guard.evaluate(t).in_blackout)
         self.tg.main_paper = self.main_paper
+        if self.exchange == "bybit" and not self.executor.dry_run and self.client.has_credentials:
+            self.main_paper.live = AXL.AxisLive(self.client, self.journal, self.tg.enqueue_message)  # off until switched on in /bumaga
         try:  # told once that it is in
             if not self.journal.get_kv("mp_notice", "") and self.main_paper.cfg.enabled:
                 self.journal.set_kv("mp_notice", "1")

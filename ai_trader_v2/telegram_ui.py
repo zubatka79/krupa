@@ -78,7 +78,8 @@ KEY_GROUPS = (("/miks", "miks_chat_id", "key_bot_miks"),
               ("/obem", "obem_chat_id", "key_bot_surge"))
 # the main bot on paper lives in the main chat, so its buttons have their own names: "stop" here stops the paper only
 PAPER_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки", "callback_data": "mp_panel"}, {"text": "📋 Сделки", "callback_data": "mp_trades"}, {"text": "📊 Итоги", "callback_data": "mp_stats"}],
-                                             [{"text": "⏯ Бумага вкл/выкл", "callback_data": "mp_toggle"}, {"text": "❌ Закрыть все (бумага)", "callback_data": "mp_close"}]]}
+                                             [{"text": "⏯ Бумага вкл/выкл", "callback_data": "mp_toggle"}, {"text": "❌ Закрыть все (бумага)", "callback_data": "mp_close"}],
+                                             [{"text": "🔴 AXIS живые деньги", "callback_data": "mp_live"}]]}
 KEYS_PANEL_KB: Dict[str, Any] = {"inline_keyboard": [[{"text": "⚙️ Настройки", "callback_data": "key_panel"}, {"text": "📋 Сделки", "callback_data": "key_trades"}, {"text": "📊 Итоги", "callback_data": "key_stats"}],
                                                    [{"text": "⏹ Остановить бота", "callback_data": "key_stop"}, {"text": "❌ Закрыть все", "callback_data": "key_close"}]]}
 
@@ -1952,6 +1953,21 @@ class VikaTelegramUI:
         bot = self.main_paper
         self._answer_callback(cq["id"])
         try:
+            if cdata.startswith("mp_live"):  # real money: only the owner
+                live = getattr(bot, "live", None)
+                if live is None:
+                    self.send_message("Живая торговля AXIS здесь недоступна.", chat_id=cid)
+                elif not self.is_owner(cq.get("from", {}) or {}):
+                    self.send_message("Эта кнопка только для владельца.", chat_id=cid)
+                elif cdata == "mp_live_on":
+                    self.send_message(live.turn_on(), chat_id=cid)
+                elif cdata == "mp_live_off":
+                    self.send_message(live.turn_off(), chat_id=cid)
+                else:
+                    on = live.is_on()
+                    self.send_message(live.status(), chat_id=cid, reply_markup={"inline_keyboard": [[
+                        {"text": "⏹ Выключить" if on else "✅ Включить на живых деньгах", "callback_data": "mp_live_off" if on else "mp_live_on"}]]})
+                return
             if cdata == "mp_toggle":
                 bot.set_on(not bot.is_on())
             if cdata in ("mp_panel", "mp_toggle"):

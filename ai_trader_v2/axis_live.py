@@ -1,0 +1,97 @@
+"""AXIS on real money (owner, 01.01.2027 05:28): the entries of AXIS of the main paper bot are repeated on the Bybit account,
+all the free money with leverage 10, take and stop stay on the exchange. Off until the owner switches it on in /bumaga.
+When the money of the account is LOSS_PCT % below what it was at the switch-on, it switches itself off."""
+from __future__ import annotations
+
+import html
+import logging
+import threading
+from typing import Any, Callable, Dict
+
+from bot.bybit_client import fmt_num, round_step_down, round_tick
+
+logger = logging.getLogger(__name__)
+SYMBOL = "AXISUSDT"
+LEVERAGE = 10
+SHARE = 0.98        # of the free money: the rest pays for the entry and the exit
+LOSS_PCT = 30.0     # owner, 05:29: "put 30" (about two stops in a row)
+KV_ON, KV_BASE = "axis_live_on", "axis_live_base"
+
+
+class AxisLive:
+    def __init__(self, client: Any, journal: Any, send_fn: Callable[[str], None]) -> None:
+        self.client, self.journal, self.send_fn = client, journal, send_fn
+        self._lock = threading.Lock()
+
+    def is_on(self) -> bool:
+        return self.journal.get_kv(KV_ON, "") == "1"
+
+    def _equity(self) -> float:
+        return float(self.client.get_wallet_balance()["total_equity"])
+
+    def turn_on(self) -> str:
+        with self._lock:
+            base = self._equity()
+            if base <= 0:
+                return "⚠️ На счёте нет денег, AXIS не включён."
+            self.journal.set_kv(KV_BASE, str(base))
+            self.journal.set_kv(KV_ON, "1")
+        return (f"🔴 <b>AXIS на живых деньгах ВКЛЮЧЁН</b>. Сейчас на счёте ${base:.2f}. Сделка: все свободные деньги, плечо {LEVERAGE}. "
+                f"Остановится сам, если на счёте станет ${base * (1 - LOSS_PCT / 100):.2f} (минус {LOSS_PCT:g}%). Входит вместе с бумажным AXIS.")
+
+    def turn_off(self) -> str:
+        self.journal.set_kv(KV_ON, "")
+        return "AXIS на живых деньгах выключен. Открытая сделка, если есть, останется со своими тейком и стопом на Bybit."
+
+    def status(self) -> str:
+        state = "ВКЛЮЧЁН" if self.is_on() else "выключен"
+        return (f"🔴 <b>AXIS на живых деньгах: {state}</b>\nВсе свободные деньги счёта, плечо {LEVERAGE}, тейк и стоп стоят на Bybit. "
+                f"Стоп торговли AXIS: минус {LOSS_PCT:g}% от денег на счёте при включении.")
+
+    def check_limit(self) -> bool:
+        """True: still on. Off by itself once the loss limit is reached. Never raises."""
+        try:
+            if not self.is_on():
+                return False
+            if self.client.get_positions(SYMBOL):
+                return True  # judged when the trade is closed, not on its unrealised swings
+            base = float(self.journal.get_kv(KV_BASE, "0") or 0)
+            equity = self._equity()
+            if base > 0 and equity <= base * (1 - LOSS_PCT / 100):
+                self.journal.set_kv(KV_ON, "")
+                self.send_fn(f"⛔ <b>AXIS на живых деньгах остановлен</b>: на счёте ${equity:.2f}, это минус {LOSS_PCT:g}% от ${base:.2f}.")
+                return False
+            return True
+        except Exception as exc:
+            logger.warning("AXIS live: balance check failed: %s", exc)
+            return False  # unknown money: no new trade
+
+    def enter(self, trade: Dict[str, Any]) -> bool:
+        """A market order to the side of the paper trade, with its take and stop on the exchange. Never raises, never repeats."""
+        with self._lock:
+            try:
+                if trade.get("s") != SYMBOL or self.journal.is_paused() or not self.check_limit():
+                    return False
+                if self.client.get_positions(SYMBOL):
+                    return False  # one AXIS trade at a time
+                spec = self.client.get_instrument_specs_for_symbols([SYMBOL])[SYMBOL]
+                price, side = float(trade["entry"]), int(trade["side"])
+                free = float(self.client.get_wallet_balance()["available"])
+                qty = round_step_down(free * SHARE * LEVERAGE / price, spec.qty_step)
+                if qty < spec.min_order_qty or qty * price < spec.min_notional:
+                    self.send_fn(f"⚠️ AXIS живой: не вошёл, свободных денег ${free:.2f} не хватает на сделку.")
+                    return False
+                self.client.ensure_isolated_margin_and_leverage(SYMBOL, LEVERAGE)
+                take, stop = round_tick(float(trade["take"]), spec.tick_size), round_tick(float(trade["stop"]), spec.tick_size)
+                resp = self.client._require_private().place_order(
+                    category="linear", symbol=SYMBOL, side="Buy" if side > 0 else "Sell", orderType="Market", qty=fmt_num(qty),
+                    timeInForce="IOC", positionIdx=0, tpslMode="Full", takeProfit=fmt_num(take), stopLoss=fmt_num(stop), slTriggerBy="MarkPrice")
+                if resp.get("retCode") != 0:
+                    raise RuntimeError(resp.get("retMsg", resp))
+                self.send_fn(f"🔴 <b>AXIS живой: {'лонг' if side > 0 else 'шорт'}</b> на ${qty * price:.0f}, плечо {LEVERAGE}. "
+                             f"Вход около {price:.4f}, тейк {take:.4f}, стоп {stop:.4f}.")
+                return True
+            except Exception as exc:
+                logger.error("AXIS live entry failed: %s", exc)
+                self.send_fn(f"⚠️ AXIS живой: вход не получился. {html.escape(str(exc)[:200])}")
+                return False
