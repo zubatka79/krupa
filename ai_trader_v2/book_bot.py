@@ -156,6 +156,10 @@ class BookBot(KB.KeyBot):
         """Asked at the entry itself. Only ОТСКОК looks at the day's turnover there."""
         return True
 
+    def _paused(self, sym: str, at: int) -> bool:
+        """Only ОТСКОК keeps a coin out for a while after its stop."""
+        return False
+
     # the volume of the last 5 minutes against the usual one that an entry needs, the spare one too; 0 = not looked at.
     # owner, 31.12 23:20: "and on Микс"; AXIS keeps its own rules
     volume_from = 1.0
@@ -402,7 +406,7 @@ class BookBot(KB.KeyBot):
                 continue
             _side, price, lean = now
             at = now_ms + int((time.time() - started) * 1000)
-            if KB.resting(sym, at):
+            if KB.resting(sym, at) or self._paused(sym, at):
                 continue
             if not self._liquid(api, sym):
                 continue
@@ -810,6 +814,11 @@ class BounceBot(BinanceBot):
             logger.warning("%s: turnover of %s did not load", self.name, sym, exc_info=True)
             return False
 
+    STOP_PAUSE_MS = 2 * 3_600_000  # owner, 01.01.2027 18:48: a coin that hit a stop is out for 2 hours
+
+    def _paused(self, sym: str, at: int) -> bool:
+        return any(r["s"] == sym and not r["win"] and not r.get("manual") and at - r["end"] < self.STOP_PAUSE_MS for r in self.book.done())
+
     def coins(self) -> Dict[str, Dict[str, Any]]:
         """The $ of a coin is what its trades gave the deposit: together they make its profit."""
         coins = super().coins()
@@ -885,7 +894,7 @@ class BounceBot(BinanceBot):
                 "к ней (0,15%), а полка ещё стоит, входит от неё: от нижней в лонг, от верхней в шорт. Полку сняли или цена не дошла за 30 минут: входа нет. "
                 f"Стенка впереди блокирует от 5 в пределах {self.CLEAR:g}%. Тейк {pct(self.takes[0])}, стоп {pct(self.cfg.stop_pct)}. Перевес в 2 раза не нужен. "
                 "Перед каждым входом смотрит оборот монеты за сутки: меньше $1 млн, входа нет.\n"
-                f"Одна сделка на монету. Монеты после стопа остаются в работе. Если биткоин за 15 минут упал больше чем на 1%, новые лонги не открывает. "
+                f"Одна сделка на монету. Монета, поймавшая стоп, 2 часа не берётся, потом снова в работе. Если биткоин за 15 минут упал больше чем на 1%, новые лонги не открывает. "
                 + f"Перед CPI/NFP/FOMC входов нет. "
                 "RSI 9 биткоина: выше 80 не берёт лонги, ниже 20 шорты. Сделки на бирже не открываются.")
 

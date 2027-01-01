@@ -143,7 +143,19 @@ def test_a_coin_stays_in_the_work_after_a_stop_and_the_coins_add_up_to_the_depos
     assert sorted(b.run(NOW + 60_000)) == [COIN, "MORPHOUSDT"]
     assert not any("убраны" in x for x in sent)
     assert abs(sum(c["usd"] for c in b.coins().values()) - (b.deposit() - 400)) < 0.01
-    assert "убраны" not in b.panel_head() and "остаются в работе" in b.panel_head() and "10% депозита" in b.coins_list()[1]
+    assert "убраны" not in b.panel_head() and "2 часа не берётся" in b.panel_head() and "10% депозита" in b.coins_list()[1]
+
+
+def test_a_coin_waits_two_hours_after_its_stop():
+    sent, session = [], Moving()
+    b = bot(sent, BP.BinancePublic(session))
+    b.journal.set_kv(b.ALL_SENT, "1")
+    stop = {"s": COIN, "side": 1, "tf": 5, "name": "x", "t": NOW - 7_000_000, "at": NOW - 7_000_000, "end": NOW - 3_600_000, "tp": 1.5, "sl": 1.5, "win": 0, "leg": 1.5, "counted": 2}
+    b.journal.set_kv(b.book.kv_done, json.dumps([stop]))
+    b.run(NOW)
+    session.mid = 99.7
+    assert b.run(NOW + 60_000) == ["MORPHOUSDT"]
+    assert not b._paused(COIN, stop["end"] + b.STOP_PAUSE_MS) and b._paused(COIN, stop["end"] + b.STOP_PAUSE_MS - 1)
 
 
 def test_no_new_longs_while_bitcoin_has_fallen_more_than_one_percent_in_15_minutes():
