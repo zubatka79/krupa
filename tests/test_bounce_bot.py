@@ -192,3 +192,23 @@ def test_the_way_ahead_has_to_be_clear_up_to_two_percent():
 def test_it_asks_for_a_thousand_levels_so_as_to_see_two_percent():
     b = BB.BounceBot(KB.KeyConfig(enabled=True, take_pct=1.5, stop_pct=1.5), Journal(), [].append)
     assert b.api.depth == 1000 and BP.BinancePublic().depth == 500
+
+
+def test_the_bot_of_the_85_coins_keeps_the_rules_they_worked_by():
+    c = BB.Bounce85Bot
+    assert len(set(BB.BOUNCE85_COINS)) == 85 and (c.shelf, c.wall, c.CLEAR, c.BTC_DROP, c.depth) == (3.0, 3.0, 2.0, 0.0, 1000)
+    assert c.own.leverage == 10 and c.own.done != BB.BOUNCE.done and c.coins_kv != BB.BounceBot.coins_kv
+    assert ("/otskok85", "otskok85_chat_id", "key_bot_bounce85") in TG.KEY_GROUPS
+    sent, session = [], Moving()
+    session.turnover = "10"  # no look at the turnover here
+    b = c(KB.KeyConfig(enabled=True, take_pct=1.5, stop_pct=1.5), Journal(), sent.append, api=BP.BinancePublic(session))
+    b.coin_list = (COIN,)
+    b.journal.set_kv(b.ALL_SENT, "1")
+    stop = {"s": COIN, "side": 1, "tf": 5, "name": "x", "t": NOW - 7_000_000, "at": NOW - 7_000_000, "end": NOW - 600_000, "tp": 1.5, "sl": 1.5, "win": 0, "leg": 1.5, "counted": 2}
+    b.journal.set_kv(b.book.kv_done, json.dumps([stop]))
+    b.run(NOW)
+    session.mid = 99.7
+    assert b.run(NOW + 60_000) == [COIN]  # nor any rest after a stop
+    t = b.book.open()[0]
+    assert t["entry"] > session.mid and abs(t["take"] / t["entry"] - 1.015) < 1e-9  # the seller's price, not the middle
+    assert "ОТСКОК 85" in b.panel_head() and "10% депозита, плечо 10" in b.money() and "$400" in b.money()

@@ -60,6 +60,20 @@ BOUNCE_COINS = tuple(x + "USDT" for x in (
     "4 ARX AXS BANANAS31 BIRB BMT BREV CHR COLLECT DEXE DIA DOS EIGEN ESP ETHFI EVAA FET FOGO GWEI HANA HEMI HUMA JASMY JUP MORPHO "
     "NEIRO OP PENGU PYTH Q RSR SANTOS SEI SIGN SOPH SUPER SYN SYRUP TA THE TLM TOWNS TST UAI USELESS VANA VELVET XAN XVG YGG").split())
 
+# owner, 01.01.2027 20:04: "bring back our 60 coins with the rules they worked by" before the changes of that day, as a bot
+# of its own. Its group: /otskok85. The state of /otskok from 31.12 19:55 to 01.01 15:26.
+BOUNCE85 = KB.Variant(KB.PACKS_FILE, "ots85_on", "ots85_slot", "ots85_open", "ots85_done", "ots85_report", "ots85_error",
+                      "Binance, отскок от полки, 85 монет", "🎾", tf=5, leverage=10)  # 10: owner, 01.01.2027 20:08
+# the 60 of the night and the 9 and 16 added on 01.01 at 16:11 and 16:50 (owner, 01.01.2027 20:05: all in one bot)
+BOUNCE85_COINS = tuple(x + "USDT" for x in (
+    "WLD TRUMP HANA FARTCOIN PONS VIRTUAL ZEN PIPPIN RESOLV FIGHT HAEDAL BLUR OPN AIO ACH AGT AKT APR ARIA ARKM BIO BLUAI BMT BREV CC "
+    "CETUS CHILLGUY COW CYS DEXE DODOX EDGE ENJ F FHE G GMX H HEMI ICNT KMNO LIGHT MAGIC MMT MON NAORIS ONE OPG PHA PLAY PRL RAVE REZ "
+    "SHELL SYN TOSHI US VET WET ZKP "
+    # owner, 01.01.2027 16:10: from the night scan, 3 takes or more and not one stop
+    "BICO JELLYJELLY DOS TOWNS 1000CAT IRYS SUPER TAC ARX "
+    # owner, 01.01.2027 16:49: the rest from the scan with shelf 4 and wall 3, 2 takes or more and not one stop
+    "ESP SOPH MAV Q RONIN BIRB SPACE TLM VANA SIGN XAN ATH NEIRO COLLECT TA GWEI").split())
+
 # owner, 31.12 23:31: a robot as in the video he found, on Binance and on paper. Its group: /obem.
 SURGE = KB.Variant(KB.PACKS_FILE, "obem_on", "obem_slot", "obem_open", "obem_done", "obem_report", "obem_error",
                    "Binance, всплеск объёма, стоп идёт за ценой", "🚀", tf=5, leverage=15)
@@ -790,6 +804,7 @@ class BounceBot(BinanceBot):
     a shelf below, down from one above. Shelf 4, wall 5 up to CLEAR (01.01 17:20), take and stop 1.5%."""
     name = "ОТСКОК"
     own = BOUNCE
+    coin_list, depth = BOUNCE_COINS, 1000
     shelf, wall, more = 4.0, 5.0, 0.0  # owner, 01.01.2027: the shelf from 4 since 16:49 (3, 5, 10 before), the wall from 5 since 17:20 (3)
     volume_from = 0.0
     SPARE_TAKE = 0.0
@@ -840,13 +855,13 @@ class BounceBot(BinanceBot):
     def __init__(self, *args: Any, **kw: Any) -> None:
         self._wait: Dict[str, Tuple[int, float, int]] = {}  # coin: (side of the trade, price of the shelf, when it was seen)
         # owner, 01.01.2027 17:37: 500 levels end before CLEAR on many coins, so this bot reads 1000
-        kw["api"] = kw.get("api") or BP.BinancePublic(depth=1000)
+        kw["api"] = kw.get("api") or BP.BinancePublic(depth=self.depth)
         super().__init__(*args, **kw)
 
     def books(self, api: Any, skip: Any = ()) -> Dict[str, Book]:
         if not self._symbols or time.monotonic() - self._symbols_at > SYMBOLS_SEC:
             live = set(api.symbols())
-            self._symbols, self._symbols_at = [s for s in BOUNCE_COINS if s in live], time.monotonic()
+            self._symbols, self._symbols_at = [s for s in self.coin_list if s in live], time.monotonic()
             if not self._symbols:
                 raise RuntimeError("монеты не загрузились")
         return super().books(api, skip)  # owner, 01.01.2027 18:23: a stop does not take a coin out
@@ -896,6 +911,41 @@ class BounceBot(BinanceBot):
                 "Перед каждым входом смотрит оборот монеты за сутки: меньше $1 млн, входа нет.\n"
                 f"Одна сделка на монету. Монета, поймавшая стоп, 2 часа не берётся, потом снова в работе. Если биткоин за 15 минут упал больше чем на 1%, новые лонги не открывает. "
                 + f"Перед CPI/NFP/FOMC входов нет. "
+                "RSI 9 биткоина: выше 80 не берёт лонги, ниже 20 шорты. Сделки на бирже не открываются.")
+
+
+class Bounce85Bot(BounceBot):
+    """The bounce as it was on 31.12 and the morning of 01.01, on 85 coins, shelf 3, wall 3, take and stop 1.5%,
+    10% of the deposit a trade at leverage 10 (his word at 20:08), the way ahead looked at up to 2% (added by him at 20:07), books of 1000 levels; no pause after a stop, no look at the turnover or at a fall of Bitcoin."""
+    name = "ОТСКОК 85"
+    own = BOUNCE85
+    coin_list = BOUNCE85_COINS
+    shelf, wall = 3.0, 3.0
+    CLEAR = 2.0  # owner, 01.01.2027 20:07: the look 2% ahead here too; hence books of 1000 levels
+    BTC_DROP = 0.0
+    coins_kv, ALL_KV, ALL_SENT = "ots85_coins", "ots85_coins_all", "ots85_all_sent"
+
+    def _liquid(self, api: Any, sym: str) -> bool:
+        return True
+
+    def _paused(self, sym: str, at: int) -> bool:
+        return False
+
+    def _judge(self, sym: str, book: Book, take_pct: float) -> Optional[Tuple[int, float, float]]:
+        """Owner, 01.01.2027 20:07: the entry is what the exchange would give, not the middle of the book: a buy at the best
+        price of the sellers, a sale at the best price of the buyers. Take and stop are counted from it."""
+        got = super()._judge(sym, book, take_pct)
+        if not got:
+            return None
+        side, _mid, lean = got
+        return side, min(p for p, _q in book[1]) if side > 0 else max(p for p, _q in book[0]), lean
+
+    def panel_head(self) -> str:
+        return (f"{self.variant.mark} <b>ОТСКОК 85: бумажный бот на Binance</b>\n{len(self.coin_list)} монет: 60 ночных и ещё 9 и 16, добавленных 01.01. "
+                "Полка: самая крупная заявка не дальше 0,5% от цены, от 3 обычных, на той стороне, где денег больше. Бот её запоминает, и когда цена подошла "
+                "к ней (0,15%), а полка ещё стоит, входит от неё: от нижней в лонг, от верхней в шорт. Полку сняли или цена не дошла за 30 минут: входа нет. "
+                f"Стенка впереди блокирует от 3 в пределах 2%. Тейк {pct(self.takes[0])}, стоп {pct(self.cfg.stop_pct)}. Перевес в 2 раза не нужен.\n"
+                "Вход по цене, по которой купила бы биржа по рынку, от неё тейк и стоп. Одна сделка на монету. После стопа монета остаётся в работе. Перед CPI/NFP/FOMC входов нет. "
                 "RSI 9 биткоина: выше 80 не берёт лонги, ниже 20 шорты. Сделки на бирже не открываются.")
 
 

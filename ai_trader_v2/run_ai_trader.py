@@ -541,6 +541,10 @@ class VikaRunner:
                                               news_pause=lambda t: self.macro_guard.evaluate(t).in_blackout,
                                               linked=lambda: bool(self.tg.keys_chat("otskok_chat_id")))
         self.tg.key_bot_bounce = self.key_bot_bounce
+        self.key_bot_bounce85 = BOOKS.Bounce85Bot(KEYS.KeyConfig.from_cfg(cfg.get("key_bot_bounce85")), self.journal, send_fn=self.tg.enqueue_bounce85,
+                                                  news_pause=lambda t: self.macro_guard.evaluate(t).in_blackout,
+                                                  linked=lambda: bool(self.tg.keys_chat("otskok85_chat_id")))
+        self.tg.key_bot_bounce85 = self.key_bot_bounce85
         self.key_bot_surge = BOOKS.SurgeBot(KEYS.KeyConfig.from_cfg(cfg.get("key_bot_surge")), self.journal, send_fn=self.tg.enqueue_surge,
                                             news_pause=lambda t: self.macro_guard.evaluate(t).in_blackout,
                                             linked=lambda: bool(self.tg.keys_chat("obem_chat_id")))
@@ -1207,7 +1211,7 @@ class VikaRunner:
         stall_guard.start()
 
         threading.Thread(target=RS.run_scheduler, name="reversal-clock", daemon=True,
-                         args=([self.rev_scanner, self.rev_scanner_1h, *self.rev_big.values(), self.rule_scanner, self.pattern_scanner, self.key_bot_miks, self.key_bot_binance, self.key_bot_bounce, self.key_bot_surge, self.main_paper], self._stop_evt)).start()
+                         args=([self.rev_scanner, self.rev_scanner_1h, *self.rev_big.values(), self.rule_scanner, self.pattern_scanner, self.key_bot_miks, self.key_bot_binance, self.key_bot_bounce, self.key_bot_bounce85, self.key_bot_surge, self.main_paper], self._stop_evt)).start()
 
         while not self._stop_evt.is_set():
             stall_guard.beat()
