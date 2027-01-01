@@ -435,7 +435,7 @@ def test_the_last_two_stops_of_axis_leave_the_statistics_once(monkeypatch):
     assert len(b.book.done()) == 4  # once
 
 
-def test_axis_does_not_chase_a_jump_of_more_than_two_percent(monkeypatch):
+def test_axis_does_not_chase_a_jump_of_more_than_one_percent(monkeypatch):
     class Api:
         was = 100.0
 
@@ -449,7 +449,7 @@ def test_axis_does_not_chase_a_jump_of_more_than_two_percent(monkeypatch):
     assert rushed(api, "AXISUSDT", 1, 100.0, SLOT) and not rushed(api, "AXISUSDT", -1, 100.0, SLOT)
     api.was = 102.1  # down 2.06%
     assert rushed(api, "AXISUSDT", -1, 100.0, SLOT) and not rushed(api, "AXISUSDT", 1, 100.0, SLOT)
-    api.was = 98.5  # up 1.5%: not a jump
+    api.was = 99.2  # up 0.8%: not a jump
     assert not rushed(api, "AXISUSDT", 1, 100.0, SLOT)
     b, _ = bot(monkeypatch, (0, 8.0))
     monkeypatch.setattr(MP.MainPaper, "_rushed", RUSHED)
