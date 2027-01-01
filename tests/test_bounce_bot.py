@@ -113,3 +113,18 @@ def test_a_tenth_of_the_deposit_goes_into_a_trade_and_no_limit():
     assert b.coins()[COIN]["lt"] == 2 and "$400" in b.money()
     b.settle()
     assert b.coins()[COIN]["lt"] == 2 and "Депозит: $" in b.stats()
+
+
+def test_a_coin_is_not_taken_for_two_hours_after_its_stop():
+    session = Moving()
+    b = bot(api=BP.BinancePublic(session))
+    b.journal.set_kv(b.ALL_SENT, "1")
+    row = {"s": COIN, "side": 1, "tf": 5, "name": "x", "t": NOW - 7_000_000, "at": NOW - 7_000_000, "end": NOW - 3_600_000, "tp": 1.5, "sl": 1.5, "win": 0, "leg": 1.5, "counted": 3}
+    b.journal.set_kv(b.book.kv_done, json.dumps([row]))
+    assert b.paused_coins(NOW) == {COIN} and b.paused_coins(NOW + 3_600_000) == set()
+    assert b.paused_coins(NOW - 1) == {COIN}
+    b.run(NOW)
+    session.mid = 99.7
+    assert b.run(NOW + 60_000) == ["HAEDALUSDT"]
+    b.journal.set_kv(b.book.kv_done, json.dumps([{**row, "win": 1}]))
+    assert b.paused_coins(NOW) == set()
