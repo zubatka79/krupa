@@ -24,7 +24,11 @@ class Candles:
         return np.array([[SLOT - KB.M15_MS * (40 - i), 100, 101, 99, 100 + i % 2, 1] for i in range(40)], float)
 
 
+RUSHED = MP.MainPaper.__dict__["_rushed"]  # the real one; the other tests have a price that stands still
+
+
 def bot(monkeypatch, walls):
+    monkeypatch.setattr(MP.MainPaper, "_rushed", staticmethod(lambda *a: False))
     monkeypatch.setattr(KB, "book_lean", lambda api, sym, *a: (0.4, 100.0, walls, (9.0, 9.0)))
     sent = []
     return MP.MainPaper(KB.KeyConfig(enabled=True), Journal(), sent.append, api=object(), candles=Candles()), sent
@@ -275,6 +279,7 @@ def test_axis_takes_one_percent_only_after_three_looks_with_the_long_way_closed(
         return b, sent
     monkeypatch.setattr(KB, "book_lean", lean)
     monkeypatch.setattr(KB, "resting", lambda sym, at: False)
+    monkeypatch.setattr(MP.MainPaper, "_rushed", staticmethod(lambda *a: False))
 
     b, sent = fresh()
     b.look_books(SLOT); b.look_books(SLOT + M)
@@ -428,3 +433,26 @@ def test_the_last_two_stops_of_axis_leave_the_statistics_once(monkeypatch):
     assert b.book.done() == [rows[0], rows[2], rows[4], rows[5]] and json.loads(b.journal.get_kv(MP.KV_STOPS, "")) == [rows[1], rows[3]]
     b.drop_last_stops()
     assert len(b.book.done()) == 4  # once
+
+
+def test_axis_does_not_chase_a_jump_of_more_than_two_percent(monkeypatch):
+    class Api:
+        was = 100.0
+
+        def klines(self, sym, tf, end, limit):
+            assert tf == 1 and limit == 1 and end % 60_000 == 0
+            return np.array([[end - 60_000, self.was, self.was, self.was, self.was, 1]], float)
+
+    api = Api()
+    rushed = RUSHED.__func__
+    api.was = 97.9  # up 2.1% in 15 minutes
+    assert rushed(api, "AXISUSDT", 1, 100.0, SLOT) and not rushed(api, "AXISUSDT", -1, 100.0, SLOT)
+    api.was = 102.1  # down 2.06%
+    assert rushed(api, "AXISUSDT", -1, 100.0, SLOT) and not rushed(api, "AXISUSDT", 1, 100.0, SLOT)
+    api.was = 98.5  # up 1.5%: not a jump
+    assert not rushed(api, "AXISUSDT", 1, 100.0, SLOT)
+    b, _ = bot(monkeypatch, (0, 8.0))
+    monkeypatch.setattr(MP.MainPaper, "_rushed", RUSHED)
+    b.api, api.was = api, 97.0  # the book leans up after a jump up of 3%
+    b.look_books(SLOT + 60_000)
+    assert b.book.open() == []
