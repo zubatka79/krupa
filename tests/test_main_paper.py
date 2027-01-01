@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 
 from ai_trader_v2 import key_bot as KB
@@ -382,9 +384,27 @@ def test_velvet_goes_beside_axis_on_the_book_of_binance_by_the_rules_of_the_bina
     b, *_ = fresh()
     b.look_binance(SLOT)
     assert b.book.open() == []                                        # Bitcoin's RSI holds it too
-    assert "VELVET, IO, USELESS и GMX" in b.panel() and MP.BOOK_COINS == ("AXISUSDT",)
+    assert "VELVET, IO и GMX" in b.panel() and MP.BOOK_COINS == ("AXISUSDT",)
     assert isinstance(MP.MainPaper(KB.KeyConfig(enabled=True), Journal(), sent.append).api, MP.TwoMarkets)
 
 
 def test_the_coins_of_binance_in_the_main_paper():
-    assert MP.BINANCE_COINS == ("VELVETUSDT", "IOUSDT", "USELESSUSDT", "GMXUSDT") and MP.NO_KEYS == ("AXISUSDT", *MP.BINANCE_COINS)
+    assert MP.BINANCE_COINS == ("VELVETUSDT", "IOUSDT", "GMXUSDT") and MP.NO_KEYS == ("AXISUSDT", *MP.BINANCE_COINS, "USELESSUSDT")
+    two = MP.TwoMarkets("bybit", "binance")
+    assert two._of("USELESSUSDT") == "binance" and two._of("AXISUSDT") == "bybit"  # an open trade of a coin taken out is still followed there
+
+
+class NoMarket:
+    def prices(self):
+        return {}
+
+
+def test_a_coin_taken_out_leaves_the_statistics_and_the_deposit():
+    j = Journal()
+    b = MP.MainPaper(KB.KeyConfig(enabled=True, take_pct=1.5, stop_pct=1.5), j, [].append, api=NoMarket())
+    row = {"side": 1, "tf": 15, "name": "k", "entry": 1.0, "tp": 1.5, "sl": 1.5, "key": "K1", "t": SLOT, "end": SLOT + 60_000, "win": 1}
+    j.set_kv(b.book.kv_done, json.dumps([{**row, "s": "AXISUSDT"}]))
+    alone = b.deposit()
+    j.set_kv(b.book.kv_done, json.dumps([{**row, "s": "AXISUSDT"}, {**row, "s": "USELESSUSDT", "win": 0}]))
+    assert b.deposit() == alone > KB.DEPOSIT and [t["s"] for t in b.paper()[1]] == ["AXISUSDT"]
+    assert "USELESS" not in "".join(b.report())
