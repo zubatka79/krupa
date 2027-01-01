@@ -34,7 +34,7 @@ SHARE = 0.10   # of the deposit in one trade
 BE = [1.0, 0.3]  # breakeven as on the main bot: at +1% the stop goes to +0.3%
 SL_PAUSE_MS = 72 * 3_600_000  # as on the main bot: after a stop no new entry by the main keys on the coin (own rules: no pause)
 OWN_MAX_MS = 72 * 3_600_000   # as on the main bot: an own-coin trade is closed by time
-TIMES = 3.0    # BOOK_COINS: "3-3" again, owner 30.12 12:47 (was "5-5" from 12:18)
+TIMES = 4.0    # BOOK_COINS: the shelf, owner 01.01.2027 02:20 (was 3)
 BOOK_WALL = 6.0  # BOOK_COINS, owner 31.12 16:38: the wall ahead blocks from 6 (was 3), the shelf stays 3 ...
 BOOK_BACK = 0.01  # ... and is looked for within 1% of the price (was half a percent)
 SHELF = 5.0      # owner, 30.12 12:15: "5-5" for every coin but BOOK_COINS (they stay 3-3); the shelf behind was 7 from 11:43
@@ -42,7 +42,7 @@ WALL = 3.0       # and the wall ahead that blocks; 3 since 30.12 14:31 ("5-3"), 
 MORE = 2.0       # owner, 30.12 13:02: twice the money on the trade's side again; not on BOOK_COINS (AXIS)
 BACK = KB.BOOK_BAND  # the shelf behind is looked for within half a percent again; owner, 30.12 18:38 (1% from 12:34)
 VARIANT = KB.Variant(KB.PACKS_FILE, "mp_on", "mp_slot", "mp_open", "mp_done", "mp_report", "mp_error",
-                     "Основной бот на бумаге", "📄", leverage=15, book_filter=True, wall_times=TIMES)
+                     "Основной бот на бумаге", "📄", leverage=15, book_filter=True, wall_times=3.0)
 
 Signal = Tuple[str, int, int, str]  # coin, side 1 / -1, candle minutes, key
 
@@ -59,6 +59,9 @@ REMOVED = (("DOTUSDT", 1_798_585_200_000, 1_798_627_500_000),)
 
 # owner, 30.12 11:55: (coin, from ms, to ms) of the exit counted again without breakeven: 30.12 05:20 - 05:35 Warsaw
 RECOUNT = ("AXISUSDT", 1_798_604_400_000, 1_798_605_300_000)
+# owner, 01.01.2027 02:21: the last two stops of AXIS entered before this minute leave the statistics, once; kept in the journal under KV_STOPS
+STOPS_OUT = ("AXISUSDT", 1_798_766_460_000, 2)
+KV_STOPS = "mp_stops_out_0101"
 
 
 class TwoMarkets:
@@ -124,6 +127,7 @@ class MainPaper(KB.KeyBot):
                 self.watch_open(now_ms)
                 self._watched = now_ms // WATCH_MS
             self.recount_without_breakeven(now_ms)
+            self.drop_last_stops()
             if self.is_on():
                 self.look_books(now_ms)
                 self.look_binance(now_ms)
@@ -187,6 +191,21 @@ class MainPaper(KB.KeyBot):
         with self.book._lock:
             rows = [fresh.get(self.book._key(t), t) if due(t) else t for t in self.book.done()]
             self.journal.set_kv(self.book.kv_done, json.dumps(rows))
+
+    def drop_last_stops(self) -> None:
+        """STOPS_OUT, done once. While a trade entered before that minute is still open it waits: that one may be the last stop."""
+        if self.journal.get_kv(KV_STOPS, ""):
+            return
+        sym, until, count = STOPS_OUT
+        due = lambda t: t["s"] == sym and (t.get("at") or t["t"]) < until
+        with self.book._busy, self.book._lock:
+            if any(due(t) for t in self.book.open()):
+                return
+            rows = self.book.done()
+            out = sorted((t for t in rows if due(t) and not t["win"]), key=lambda t: t["end"])[-count:]
+            self.journal.set_kv(KV_STOPS, json.dumps(out))
+            if out:
+                self.journal.set_kv(self.book.kv_done, json.dumps([t for t in rows if t not in out]))
 
     def drop_removed(self) -> None:
         """Takes the trades the owner had removed (REMOVED) out of the lists, and so out of the statistics and the money."""

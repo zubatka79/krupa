@@ -131,12 +131,12 @@ def test_the_keys_of_the_main_bot_come_with_none_of_its_filters():
 
 
 def test_the_shelf_behind_is_five_for_every_coin_but_axis():
-    assert MP.MainPaper.shelf_of(None, "DOTUSDT") == 5.0 and MP.MainPaper.shelf_of(None, "AXISUSDT") == 3.0
+    assert MP.MainPaper.shelf_of(None, "DOTUSDT") == 5.0 and MP.MainPaper.shelf_of(None, "AXISUSDT") == 4.0
     assert MP.MainPaper.wall_of(None, "DOTUSDT") == 3.0 and MP.MainPaper.wall_of(None, "AXISUSDT") == 6.0
     assert MP.MainPaper.back_of(None, "AXISUSDT") == 0.01 and MP.MainPaper.back_of(None, "DOTUSDT") == 0.0
-    assert not KB.book_blocks(-1, -0.2, (5.0, 1.0), MP.TIMES, 3.0)
-    assert KB.book_blocks(-1, -0.2, (5.0, 1.0), MP.TIMES, 7.0)
-    assert not KB.book_blocks(-1, -0.2, (8.0, 1.0), MP.TIMES, 7.0)
+    assert not KB.book_blocks(-1, -0.2, (5.0, 1.0), 3.0, 3.0)
+    assert KB.book_blocks(-1, -0.2, (5.0, 1.0), 3.0, 7.0)
+    assert not KB.book_blocks(-1, -0.2, (8.0, 1.0), 3.0, 7.0)
 
 
 def test_a_removed_trade_leaves_the_lists(monkeypatch):
@@ -408,3 +408,23 @@ def test_a_coin_taken_out_leaves_the_statistics_and_the_deposit():
     j.set_kv(b.book.kv_done, json.dumps([{**row, "s": "AXISUSDT"}, {**row, "s": "USELESSUSDT", "win": 0}]))
     assert b.deposit() == alone > KB.DEPOSIT and [t["s"] for t in b.paper()[1]] == ["AXISUSDT"]
     assert "USELESS" not in "".join(b.report())
+
+
+def test_the_last_two_stops_of_axis_leave_the_statistics_once(monkeypatch):
+    from ai_trader_v2 import paper_book as PB
+    b, _ = bot(monkeypatch, (0, 8.0))
+    until = MP.STOPS_OUT[1]
+
+    def row(sym, before, win):
+        t = PB.trade(sym, 1, 15, MP.BOOK_KEY, until - before * KB.M15_MS, 100.0, 101.5, 98.5, at=until - before * KB.M15_MS + 1)
+        return {**t, "win": win, "end": until - before * KB.M15_MS + 60_000}
+    rows = [row("AXISUSDT", 9, 0), row("AXISUSDT", 5, 0), row("AXISUSDT", 4, 1), row("AXISUSDT", 2, 0), row("IOUSDT", 1, 0), row("AXISUSDT", -3, 0)]
+    b.journal.set_kv(b.book.kv_done, json.dumps(rows))
+    b.journal.set_kv(b.book.kv_open, json.dumps([row("AXISUSDT", 1, 0)]))
+    b.drop_last_stops()
+    assert b.book.done() == rows  # the trade still open may be the last stop
+    b.journal.set_kv(b.book.kv_open, "[]")
+    b.drop_last_stops()
+    assert b.book.done() == [rows[0], rows[2], rows[4], rows[5]] and json.loads(b.journal.get_kv(MP.KV_STOPS, "")) == [rows[1], rows[3]]
+    b.drop_last_stops()
+    assert len(b.book.done()) == 4  # once
