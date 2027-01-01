@@ -159,3 +159,16 @@ def test_a_wall_within_two_percent_keeps_it_out():
     assert not live.enter(LONG) and live.client.orders == [] and "стенка" in sent[-1]
     live.api.wall = 2.5
     assert live.enter(LONG)
+
+
+def test_the_unlock_button_switches_axis_on_again():
+    from ai_trader_v2.telegram_ui import VikaTelegramUI
+
+    sent, called = [], []
+    live = type("L", (), {"turn_on": lambda self: called.append(1) or "on", "is_on": lambda self: False, "status": lambda self: "st"})()
+    ui = type("U", (), {"main_paper": type("B", (), {"live": live})(), "_answer_callback": lambda self, i: None,
+                        "is_owner": lambda self, u: True, "send_message": lambda self, text, **kw: sent.append((text, kw))})()
+    VikaTelegramUI._handle_paper(ui, {"id": 1, "from": {}}, "c", "mp_live")
+    assert "mp_live_unlock" in str(sent[-1][1]["reply_markup"])
+    VikaTelegramUI._handle_paper(ui, {"id": 2, "from": {}}, "c", "mp_live_unlock")
+    assert called == [1] and sent[-1][0] == "on"

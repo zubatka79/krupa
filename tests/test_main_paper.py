@@ -136,7 +136,7 @@ def test_the_keys_of_the_main_bot_come_with_none_of_its_filters():
 
 def test_the_shelf_behind_is_five_for_every_coin_but_axis():
     assert MP.MainPaper.shelf_of(None, "DOTUSDT") == 5.0 and MP.MainPaper.shelf_of(None, "AXISUSDT") == 4.0
-    assert MP.MainPaper.wall_of(None, "DOTUSDT") == 3.0 and MP.MainPaper.wall_of(None, "AXISUSDT") == 5.0
+    assert MP.MainPaper.wall_of(None, "DOTUSDT") == 3.0 and MP.MainPaper.wall_of(None, "AXISUSDT") == 3.0
     assert MP.MainPaper.back_of(None, "AXISUSDT") == 0.01 and MP.MainPaper.back_of(None, "DOTUSDT") == 0.0
     assert not KB.book_blocks(-1, -0.2, (5.0, 1.0), 3.0, 3.0)
     assert KB.book_blocks(-1, -0.2, (5.0, 1.0), 3.0, 7.0)
@@ -318,7 +318,7 @@ def test_a_spare_entry_never_waits_in_the_queue_and_only_axis_has_it(monkeypatch
     assert MP.BOOK_COINS == ("AXISUSDT",) or set(MP.BOOK_COINS) == {"AXISUSDT"}
 
 
-def test_the_shelf_of_axis_is_seen_up_to_one_percent_and_its_wall_blocks_from_five():
+def test_the_shelf_of_axis_is_seen_up_to_one_percent_and_its_wall_blocks_from_three():
     def book(shelf_at, wall):
         bids = [[100 - 0.01 * (i + 1), 1.0] for i in range(200)]
         asks = [[100 + 0.01 * (i + 1), 0.9] for i in range(200)]
@@ -329,8 +329,8 @@ def test_the_shelf_of_axis_is_seen_up_to_one_percent_and_its_wall_blocks_from_fi
     def blocked(sym, api):
         lean, _p, walls, _r = b.book_of(api, sym)
         return KB.book_blocks(1, lean, walls, b.wall_of(sym), b.shelf_of(sym), b.more_of(sym))
-    assert not blocked("AXISUSDT", book(79, 4.0))  # shelf 0.8% behind, wall of about four ahead
-    assert blocked("AXISUSDT", book(109, 4.0))     # 1.1% behind is too far
+    assert not blocked("AXISUSDT", book(79, 2.0))  # shelf 0.8% behind, wall of about two ahead
+    assert blocked("AXISUSDT", book(109, 2.0))     # 1.1% behind is too far
     assert blocked("AXISUSDT", book(79, 7.0))      # the wall is too big
 
 

@@ -1965,14 +1965,15 @@ class VikaTelegramUI:
                     self.send_message("Живая торговля AXIS здесь недоступна.", chat_id=cid)
                 elif not self.is_owner(cq.get("from", {}) or {}):
                     self.send_message("Эта кнопка только для владельца.", chat_id=cid)
-                elif cdata == "mp_live_on":
+                elif cdata in ("mp_live_on", "mp_live_unlock"):  # unlock: after the loss limit, on again and counted from today's money
                     self.send_message(live.turn_on(), chat_id=cid)
                 elif cdata == "mp_live_off":
                     self.send_message(live.turn_off(), chat_id=cid)
                 else:
                     on = live.is_on()
                     self.send_message(live.status(), chat_id=cid, reply_markup={"inline_keyboard": [[
-                        {"text": "⏹ Выключить" if on else "✅ Включить на живых деньгах", "callback_data": "mp_live_off" if on else "mp_live_on"}]]})
+                        {"text": "⏹ Выключить" if on else "✅ Включить на живых деньгах", "callback_data": "mp_live_off" if on else "mp_live_on"}],
+                        [{"text": "🔓 Разблокировать", "callback_data": "mp_live_unlock"}]]})
                 return
             if cdata == "mp_toggle":
                 bot.set_on(not bot.is_on())
