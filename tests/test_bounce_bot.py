@@ -16,7 +16,7 @@ def bot(sent=None, api=None):
     return BB.BounceBot(KB.KeyConfig(enabled=True, take_pct=1.5, stop_pct=1.5), Journal(), (sent if sent is not None else []).append, api=api or BP.BinancePublic(Session()))
 
 
-def book(mid, shelf=0.0, side=1, wall=0.0, size=16.0):
+def book(mid, shelf=0.0, side=1, wall=0.0, size=8.0):
     """0.05 a level; the shelf of `size` usual orders at its price, on the side of the trade; that side has more money."""
     row = lambda s: [(round(mid + s * (0.01 + 0.05 * i), 2), 1.2 if s == -side else 1.0) for i in range(60)]
     bids, asks = row(-1), row(1)
@@ -53,7 +53,7 @@ def test_no_entry_without_the_shelf_behind_a_wall_or_too_late(monkeypatch):
     b = bot()
     assert b._judge(COIN, book(100.0, 99.6, size=2.0), 1.5) is None and not b._wait  # smaller than three
     assert b._judge(COIN, book(99.7, 99.6), 1.5) is None and not b._wait             # it stood at the price from the start
-    assert b._judge(COIN, book(100.0, 99.6, size=9.0), 1.5) is None and not b._wait  # smaller than ten
+    assert b._judge(COIN, book(100.0, 99.6, size=3.5), 1.5) is None and not b._wait  # smaller than four
 
 
 class Moving(Session):
@@ -102,14 +102,14 @@ def test_its_coins_records_and_group():
     b = bot()
     ui = TG.VikaTelegramUI.__new__(TG.VikaTelegramUI)
     kb = str(ui._keys_kb(b))
-    assert "key_coins" in kb and "key_all" not in kb and "85 монет" in b.panel_head() and "10% депозита, плечо 15" in b.money() and "без ограничения" in b.money()
+    assert "key_coins" in kb and "key_all" not in kb and "85 монет" in b.panel_head() and "10% депозита, плечо 10" in b.money() and "без ограничения" in b.money()
 
 
 def test_a_tenth_of_the_deposit_goes_into_a_trade_and_no_limit():
     b = bot()
     row = lambda i, win: {"s": COIN, "side": 1, "tf": 5, "name": "x", "t": NOW + i, "at": NOW + i, "end": NOW + i + 1, "tp": 1.5, "sl": 1.5, "win": win, "leg": 1.5, "counted": 2}
     b.journal.set_kv(b.book.kv_done, json.dumps([row(1, 1), row(2, 1)]))
-    one = 1 + 0.1 * 15 * (1.5 - KB.COST_TAKE) / 100
+    one = 1 + 0.1 * 10 * (1.5 - KB.COST_TAKE) / 100
     assert abs(b.deposit() - 400 * one * one) < 1e-6 and b.most_open() > 10_000
     assert b.coins()[COIN]["lt"] == 2 and "$400" in b.money()
     b.settle()
@@ -150,3 +150,9 @@ def test_no_new_longs_while_bitcoin_has_fallen_more_than_one_percent_in_15_minut
         session.mid = 99.7
         assert sorted(b.run(NOW + 60_000)) == entered
         assert ("лонги не открываем" in b.status()) == (not entered)
+
+
+def test_the_removed_coins_stay_out_when_the_statistics_start_anew():
+    b = bot()
+    b.journal.set_kv(b.REMOVED_KV, '["WLDUSDT"]')  # stopped before the new start, no trade of it in the new lists
+    assert b.removed_coins() == [COIN] and not b.coins() and b.own.leverage == 10 and b.own.done == "otsk_done_2" and b.shelf == 4.0

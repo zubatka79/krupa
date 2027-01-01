@@ -51,8 +51,9 @@ MIKS2 = KB.Variant(KB.PACKS_FILE, "miks2_on", "miks2_slot", "miks2_open", "miks2
 BINANCE = KB.Variant(KB.PACKS_FILE, "bin_on", "bin_slot", "bin_open", "bin_done", "bin_report", "bin_error",
                      "Binance, только стакан, тейк 1,5%", "📙", tf=5, leverage=15, stake=2.0)  # $2 a trade: owner, 30.12 21:47
 # owner, 31.12 19:28: a bot of its own for the coins that bounced off their shelf. Its group: /otskok. Paper only.
-BOUNCE = KB.Variant(KB.PACKS_FILE, "otsk_on", "otsk_slot", "otsk_open", "otsk_done", "otsk_report", "otsk_error",
-                    "Binance, отскок от полки, тейк 1,5%", "🏓", tf=5, leverage=15)
+# owner, 01.01.2027 16:50: everything started anew (new lists of trades), $400, 10% a trade, leverage 10
+BOUNCE = KB.Variant(KB.PACKS_FILE, "otsk_on", "otsk_slot", "otsk_open_2", "otsk_done_2", "otsk_report", "otsk_error",
+                    "Binance, отскок от полки, тейк 1,5%", "🏓", tf=5, leverage=10)
 # the coins of the check of 31.12 18:24-19:25: the price came to the shelf, turned and made 1.5%, and never lost 1.5% through it
 BOUNCE_COINS = tuple(x + "USDT" for x in (
     "WLD TRUMP HANA FARTCOIN PONS VIRTUAL ZEN PIPPIN RESOLV FIGHT HAEDAL BLUR OPN AIO ACH AGT AKT APR ARIA ARKM BIO BLUAI BMT BREV CC "
@@ -780,10 +781,10 @@ class BinanceBot(BookBot):
 class BounceBot(BinanceBot):
     """Owner, 31.12 19:28: the rule by which BOUNCE_COINS worked. The shelf is the biggest order within half a percent on the side
     with more money. It is remembered; once the price has come to it and it still stands, the trade goes away from it: up from
-    a shelf below, down from one above. Shelf 10 (3, then 5 on 01.01), wall 3 up to the take (his word), take and stop 1.5%."""
+    a shelf below, down from one above. Shelf 4 since 01.01 16:49 (3, 5, 10 before), wall 3 up to the take (his word), take and stop 1.5%."""
     name = "ОТСКОК"
     own = BOUNCE
-    shelf, wall, more = 10.0, 3.0, 0.0  # owner, 01.01.2027 16:19: the shelf from 10 (3, then 5 from 16:13)
+    shelf, wall, more = 4.0, 3.0, 0.0  # owner, 01.01.2027 16:49: the shelf from 4 (3, then 5 from 16:13, 10 from 16:19)
     volume_from = 0.0
     SPARE_TAKE = 0.0
     BTC_DROP = 1.0           # owner, 01.01.2027 16:05: bitcoin down more than 1% in 15 minutes: no new longs
@@ -791,7 +792,7 @@ class BounceBot(BinanceBot):
     WAIT_MS = 30 * 60_000    # as in the check: a shelf the price has not reached by then is forgotten
     banned = removed = frozenset()  # "all these coins", the ones he had switched off on the other bots too
     out_since, since_text = 0, "С ЗАПУСКА"
-    coins_kv, ALL_KV, ALL_SENT = "otsk_coins_2", "otsk_coins_all", "otsk_all_sent"
+    coins_kv, ALL_KV, ALL_SENT = "otsk_coins_3", "otsk_coins_all_2", "otsk_all_sent"
     count_no = 3  # the coins counted again at the stake of Микс
     # owner, 31.12 19:55: 10% of the deposit a trade, leverage 15, no limit on the open ones, as on Микс
     deposit, money, most_open = BookBot.deposit, BookBot.money, BookBot.most_open
@@ -801,7 +802,9 @@ class BounceBot(BinanceBot):
     REMOVED_KV = "otsk_removed"  # the ones already told about
 
     def removed_coins(self) -> List[str]:
-        return sorted(s for s, c in self.coins().items() if c["ls"] + c["ss"])
+        """Those told about stay out for good, also after the statistics were started anew."""
+        told = json.loads(self.journal.get_kv(self.REMOVED_KV, "") or "[]")
+        return sorted(set(told) | {s for s, c in self.coins().items() if c["ls"] + c["ss"]})
 
     def _tell_removed(self) -> None:
         told = set(json.loads(self.journal.get_kv(self.REMOVED_KV, "") or "[]"))
@@ -881,7 +884,7 @@ class BounceBot(BinanceBot):
 
     def panel_head(self) -> str:
         return (f"{self.variant.mark} <b>ОТСКОК: бумажный бот на Binance</b>\n{len(BOUNCE_COINS)} монет, которые отскочили от полки на 1,5% (проверка 31.12 и ночной скан). "
-                "Полка: самая крупная заявка не дальше 0,5% от цены, от 10 обычных, на той стороне, где денег больше. Бот её запоминает, и когда цена подошла "
+                "Полка: самая крупная заявка не дальше 0,5% от цены, от 4 обычных, на той стороне, где денег больше. Бот её запоминает, и когда цена подошла "
                 "к ней (0,15%), а полка ещё стоит, входит от неё: от нижней в лонг, от верхней в шорт. Полку сняли или цена не дошла за 30 минут: входа нет. "
                 f"Стенка впереди блокирует от 3 на всём пути до тейка. Тейк {pct(self.takes[0])}, стоп {pct(self.cfg.stop_pct)}. Перевес в 2 раза не нужен.\n"
                 f"Одна сделка на монету. Монета, поймавшая стоп, убирается из работы сразу. Если биткоин за 15 минут упал больше чем на 1%, новые лонги не открывает. "
