@@ -16,7 +16,7 @@ def bot(sent=None, api=None):
     return BB.BounceBot(KB.KeyConfig(enabled=True, take_pct=1.5, stop_pct=1.5), Journal(), (sent if sent is not None else []).append, api=api or BP.BinancePublic(Session()))
 
 
-def book(mid, shelf=0.0, side=1, wall=0.0, size=8.0):
+def book(mid, shelf=0.0, side=1, wall=0.0, size=16.0):
     """0.05 a level; the shelf of `size` usual orders at its price, on the side of the trade; that side has more money."""
     row = lambda s: [(round(mid + s * (0.01 + 0.05 * i), 2), 1.2 if s == -side else 1.0) for i in range(60)]
     bids, asks = row(-1), row(1)
@@ -53,7 +53,7 @@ def test_no_entry_without_the_shelf_behind_a_wall_or_too_late(monkeypatch):
     b = bot()
     assert b._judge(COIN, book(100.0, 99.6, size=2.0), 1.5) is None and not b._wait  # smaller than three
     assert b._judge(COIN, book(99.7, 99.6), 1.5) is None and not b._wait             # it stood at the price from the start
-    assert b._judge(COIN, book(100.0, 99.6, size=4.5), 1.5) is None and not b._wait  # smaller than five
+    assert b._judge(COIN, book(100.0, 99.6, size=9.0), 1.5) is None and not b._wait  # smaller than ten
 
 
 class Moving(Session):
