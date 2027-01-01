@@ -152,6 +152,10 @@ class BookBot(KB.KeyBot):
     # a row find the way to it closed and the way to SPARE_TAKE clear, on one side, the coin is taken with SPARE_TAKE. The stop is the same.
     SPARE_TAKE, SPARE_LOOKS, SPARE_GAP_MS = 1.0, 3, 15 * 60_000
 
+    def _liquid(self, api: Any, sym: str) -> bool:
+        """Asked at the entry itself. Only ОТСКОК looks at the day's turnover there."""
+        return True
+
     # the volume of the last 5 minutes against the usual one that an entry needs, the spare one too; 0 = not looked at.
     # owner, 31.12 23:20: "and on Микс"; AXIS keeps its own rules
     volume_from = 1.0
@@ -399,6 +403,8 @@ class BookBot(KB.KeyBot):
             _side, price, lean = now
             at = now_ms + int((time.time() - started) * 1000)
             if KB.resting(sym, at):
+                continue
+            if not self._liquid(api, sym):
                 continue
             by_volume = self.volume_from and sym not in KB.ALWAYS_KEPT
             volume = self._volume(api, sym, at) if by_volume else None
@@ -798,6 +804,15 @@ class BounceBot(BinanceBot):
     # owner, 01.01.2027 15:31: "if a coin caught a stop, throw it out at once", for good. Before that (15:28) those that had one.
     REMOVED_KV = "otsk_removed"  # the ones already told about
 
+    def _liquid(self, api: Any, sym: str) -> bool:
+        """Owner, 01.01.2027 17:51: a coin is taken from $1M a day, looked at every time before the entry.
+        A turnover that did not load: no entry."""
+        try:
+            return api.turnover(sym) >= MIN_TURNOVER
+        except Exception:  # noqa: BLE001
+            logger.warning("%s: turnover of %s did not load", self.name, sym, exc_info=True)
+            return False
+
     def removed_coins(self) -> List[str]:
         """Those told about stay out for good, also after the statistics were started anew."""
         told = json.loads(self.journal.get_kv(self.REMOVED_KV, "") or "[]")
@@ -885,7 +900,8 @@ class BounceBot(BinanceBot):
         return (f"{self.variant.mark} <b>ОТСКОК: бумажный бот на Binance</b>\n{len(BOUNCE_COINS)} монет из ночного скана: два тейка и больше, ни одного стопа. "
                 "Полка: самая крупная заявка не дальше 0,5% от цены, от 4 обычных, на той стороне, где денег больше. Бот её запоминает, и когда цена подошла "
                 "к ней (0,15%), а полка ещё стоит, входит от неё: от нижней в лонг, от верхней в шорт. Полку сняли или цена не дошла за 30 минут: входа нет. "
-                f"Стенка впереди блокирует от 5 в пределах {self.CLEAR:g}%. Тейк {pct(self.takes[0])}, стоп {pct(self.cfg.stop_pct)}. Перевес в 2 раза не нужен.\n"
+                f"Стенка впереди блокирует от 5 в пределах {self.CLEAR:g}%. Тейк {pct(self.takes[0])}, стоп {pct(self.cfg.stop_pct)}. Перевес в 2 раза не нужен. "
+                "Перед каждым входом смотрит оборот монеты за сутки: меньше $1 млн, входа нет.\n"
                 f"Одна сделка на монету. Монета, поймавшая стоп, убирается из работы сразу. Если биткоин за 15 минут упал больше чем на 1%, новые лонги не открывает. "
                 + (f"Уже убраны: {len(self.removed_coins())} ({html.escape(', '.join(x.removesuffix('USDT') for x in self.removed_coins()))}). " if self.removed_coins() else "")
                 + f"Перед CPI/NFP/FOMC входов нет. "
