@@ -53,6 +53,7 @@ def test_no_entry_without_the_shelf_behind_a_wall_or_too_late(monkeypatch):
     b = bot()
     assert b._judge(COIN, book(100.0, 99.6, size=2.0), 1.5) is None and not b._wait  # smaller than three
     assert b._judge(COIN, book(99.7, 99.6), 1.5) is None and not b._wait             # it stood at the price from the start
+    assert b._judge(COIN, book(100.0, 99.6, size=4.5), 1.5) is None and not b._wait  # smaller than five
 
 
 class Moving(Session):
