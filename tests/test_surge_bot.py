@@ -57,7 +57,7 @@ def test_what_it_leaves_alone():
     assert bot().run(SLOT + 250_000) == []       # the candle closed too long ago
 
 
-def book(side=1, times=150, near=0.001, both=False):
+def book(side=1, times=1_000_000, near=0.001, both=False):
     """Two sides of 200 small orders and a big one."""
     bids, asks = [(99.99 - i * 0.01, 1.0) for i in range(200)], [(100.01 + i * 0.01, 1.0) for i in range(200)]
     big = lambda rows, sd: rows.insert(1, (round(100 * (1 - sd * near), 4), times * 1.8))
@@ -82,8 +82,8 @@ def nothing_seen():
     BB.BinanceBot.big.clear()
 
 
-def test_a_big_order_is_one_a_hundred_times_the_usual_close_to_the_price():
-    assert BB.big_order(book(1))[0] == 1 and BB.big_order(book(-1))[0] == -1 and BB.big_order(book(1))[1] >= 100
+def test_a_big_order_is_one_four_hundred_times_the_usual_close_to_the_price():
+    assert BB.big_order(book(1))[0] == 1 and BB.big_order(book(-1))[0] == -1 and BB.big_order(book(1))[1] >= 400
     assert BB.big_order(book(1, near=0.0025)) is None and BB.big_order(book(1, times=60)) is None and BB.big_order(None) is None
 
 
@@ -101,7 +101,7 @@ def test_the_trade_goes_the_way_of_the_big_order():
         assert "GOODUSDT" in BB.BinanceBot.big
         assert b.run(SLOT + 250_000) == ["GOODUSDT"] and not BB.BinanceBot.big
         t = b.book.open()[0]
-        assert (t["side"], t["sl"], t["steps"]) == (side, 2.0, [5.0, 5.0]) and t["big"] >= 100
+        assert (t["side"], t["sl"], t["steps"]) == (side, 2.0, [5.0, 5.0]) and t["big"] >= 400
         assert word in sent[0] and "заявка ×" in sent[0]
         BB.BinanceBot._one(b.api, "GOODUSDT")
         assert b.run(SLOT + 260_000) == [] and len(b.book.open()) == 1  # one trade a coin
@@ -203,7 +203,7 @@ def test_its_group_money_and_texts():
     b.settle()
     text = b.stats()
     assert "в плюс 1, в минус 8" in text and "+20.0%" in text and "По большой заявке: в плюс 0, в минус 0" in text and b.thrown() == b.throw_out(NOW) == {}
-    assert "10% депозита, плечо 15" in b.money() and "на 5% ниже самой высокой" in b.panel_head() and "в 100 раз" in b.panel_head() and "монет" in b.status()
+    assert "10% депозита, плечо 15" in b.money() and "на 5% ниже самой высокой" in b.panel_head() and "в 400 раз" in b.panel_head() and "монет" in b.status()
     assert ("/obem", "obem_chat_id", "key_bot_surge") in TG.KEY_GROUPS
     for name in ("config_ai_trader.json", "config_ai_trader_binance.json"):
         assert json.loads(KB.PACKS_FILE.with_name(name).read_text())["key_bot_surge"]["stop_pct"] == 2.0
